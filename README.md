@@ -2,6 +2,7 @@
 
 [![npm version](https://img.shields.io/npm/v/@aquex/reasonbook)](https://www.npmjs.com/package/@aquex/reasonbook)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache_2.0-blue.svg)](LICENSE)
+[![kneelinghorse/reasonbook MCP server](https://glama.ai/mcp/servers/kneelinghorse/reasonbook/badges/score.svg)](https://glama.ai/mcp/servers/kneelinghorse/reasonbook)
 
 Reasonbook keeps a local record of your project's decisions, reasons and lessons so the next agent session can pick up where you left off.
 You make the decisions; agents handle the bookkeeping. No dashboard account is required.
