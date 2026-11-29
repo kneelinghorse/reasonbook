@@ -10,9 +10,11 @@ import { authorForWrite, forgetAuthorForWrite } from './author-name';
 import type { RbookDatabaseClient } from './client';
 import { createError, createSuccess } from './errors';
 import { attachWarnings } from './format-warnings';
+import { ensureProjectIdentityRow } from './project-identity';
 import { readReplicaIdentity, REPLICA_ERROR_CODES } from './replica-identity';
 import { shareRecord } from './record-share';
 import { prepareForSharing } from './sharing-preconditions';
+import { asLazyRepair } from './tool-call-context';
 import type { RbookToolResult } from './types';
 
 export interface ShareResult {
@@ -118,6 +120,7 @@ export function shareProject(
         message: `This store is not ready to share: ${readiness.problems.join(' ')}`,
         suggestion: 'Fix what it names, then share again; nothing was shared.',
       });
+    warnings.push(...(asLazyRepair(() => ensureProjectIdentityRow(client)).warnings ?? []));
     const shared = shareRecord(client);
     return createSuccess({
       replicaId: shared.replicaId,

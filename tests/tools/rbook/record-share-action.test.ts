@@ -7,11 +7,15 @@ import fs from 'fs';
 import path from 'path';
 import { runCli } from '../../../src/cli';
 import type { CliIo } from '../../../src/cli/core';
+import { LEGACY } from '../../../src/intelligence/legacy-compat';
 import { readUserAuthor, writeUserAuthor } from '../../../src/intelligence/user-author';
+import { RbookDatabaseClient } from '../../../src/tools/rbook/client';
 import { rbookDbRestore } from '../../../src/tools/rbook/rbook-db-restore';
 import { answerJoin, applyJoin, requestJoin } from '../../../src/tools/rbook/record-join';
 import { inviteMember } from '../../../src/tools/rbook/record-membership';
+import { shareRecord } from '../../../src/tools/rbook/record-share';
 import { shareProject } from '../../../src/tools/rbook/record-share-action';
+import { establishReplica } from '../../../src/tools/rbook/replica-identity';
 import {
   dbOf,
   project,
@@ -50,12 +54,86 @@ async function cli(argv: string[]) {
 }
 
 describe('share', () => {
+  it.each(['init-only', 'legacy'])(
+    'direct share seeds the missing identity in the %s layout',
+    async (layout) => {
+      useMachine(fixture.tmp, 'owner');
+      const root = path.join(fixture.tmp, 'fresh-project');
+      fs.mkdirSync(root);
+      expect(
+        (await cli(['init', '--level', 'builder', '--no-hooks', '--project-root', root])).code
+      ).toBe(0);
+      let dbPath = dbOf(root);
+      if (layout === 'legacy') {
+        const legacy = path.join(root, LEGACY.recordDirectory);
+        fs.renameSync(path.join(root, 'rbook'), legacy);
+        dbPath = path.join(legacy, 'db', LEGACY.databaseFile);
+        fs.renameSync(path.join(legacy, 'db', 'rbook.sqlite'), dbPath);
+      }
+
+      const opened = await RbookDatabaseClient.create({ dbPath, replicaCheck: false });
+      expect(opened.success).toBe(true);
+      const client = opened.data!;
+      try {
+        const before = client.getOne("SELECT content FROM contexts WHERE id = 'project_identity'");
+        expect(before.success).toBe(true);
+        expect(before.data).toBeUndefined();
+        const outcome = shareProject(client, root, { authorName: 'Owner' });
+        expect(outcome).toMatchObject({ success: true, data: { block: 0, owner: 'Owner' } });
+        const identity = client.getOne<{ content: string }>(
+          "SELECT content FROM contexts WHERE id = 'project_identity'"
+        );
+        const content = JSON.parse(identity.data!.content) as { project_id: string };
+        expect(content).toMatchObject({
+          project_name: 'fresh-project',
+          project_id: client.getOne<{ value: string }>(
+            "SELECT value FROM metadata WHERE key = 'project_id'"
+          ).data!.value,
+        });
+        expect(
+          client.getOne("SELECT entity_id FROM record_changes WHERE kind = 'baseline'").data
+        ).toMatchObject({ entity_id: content.project_id });
+      } finally {
+        client.close();
+      }
+      if (layout === 'legacy') expect(fs.existsSync(dbOf(root))).toBe(false);
+    },
+    120000
+  );
+
+  it('reports the missing identity and a project-facing action when the share guard refuses', async () => {
+    const root = project(fixture.tmp, 'unready-project');
+    await onCopy(fixture.tmp, { root, machine: 'owner' }, (client) => {
+      expect(client.execute("DELETE FROM contexts WHERE id = 'project_identity'").success).toBe(
+        true
+      );
+      expect(() => shareRecord(client)).toThrow(/project identity row.*try sharing again/i);
+    });
+  });
+
+  it('reports the schema condition and a project-facing action when the replica guard refuses', async () => {
+    const root = project(fixture.tmp, 'unready-replica');
+    await onCopy(fixture.tmp, { root, machine: 'owner' }, (client) => {
+      expect(() => establishReplica(client, { block: 0 })).toThrow(
+        /firehose columns.*before this copy takes an identity/i
+      );
+    });
+  });
+
   it("makes the owner's copy the first authority in block 0, named by its author name, once", async () => {
     useMachine(fixture.tmp, 'air');
     writeUserAuthor('Derek');
     const root = project(fixture.tmp, 'p');
+    const readIdentity = () =>
+      read(
+        { root },
+        "SELECT content, source_path, updated_at FROM contexts WHERE id = 'project_identity'"
+      );
+    const identity = readIdentity();
+    expect(identity).toHaveLength(1);
     const shared = await share(root, 'air');
     expect(shared.data).toMatchObject({ block: 0, owner: 'Derek' });
+    expect(readIdentity()).toEqual(identity);
     expect(
       read(
         { root },

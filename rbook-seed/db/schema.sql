@@ -204,7 +204,7 @@ CREATE TABLE IF NOT EXISTS strategic_decisions (
   category TEXT,          -- architectural | process | tooling | design | business
   superseded_by INTEGER,  -- FK to newer decision that replaces this one
   status TEXT NOT NULL DEFAULT 'active',  -- active | superseded | archived
-  evidence TEXT,          -- JSON array of TraceLab evidence references [{type, id}]
+  evidence TEXT,          -- JSON array of evidence references [{type, id}], including TraceLab and local decisions
   content_hash TEXT,      -- SHA-256 hash for client-side dedup (decision_text + project_domain)
   -- Per-row event columns (nullable here; the lazy migration upgrades them).
   project_id TEXT,

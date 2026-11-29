@@ -86,6 +86,18 @@ describe('portable adapter installation contract', () => {
     }
   });
 
+  it('distinguishes Claude Code linkage evidence from the Desktop refusal fixtures and Copilot adapter', () => {
+    const guide = fs.readFileSync(path.join(root, 'docs/harnesses.md'), 'utf8');
+    const row = (name: string) =>
+      guide.split('\n').find((line) => line.split('|')[1]?.trim() === name) ?? '';
+    expect(row('Claude Code CLI')).toMatch(/\bLive\b/);
+    expect(row('Claude Code VS Code extension')).toMatch(/\bLive linkage\b.*\bfixture\b/);
+    for (const desktop of ['Claude Desktop Code tab', 'Claude Desktop chat']) {
+      expect(row(desktop)).toMatch(/APPROVAL_REQUIRED.*\bUnlinked process fixture\b.*unverified/i);
+    }
+    expect(row('VS Code Copilot Chat (Local)')).toMatch(/Direct decision record.*fixture/i);
+  });
+
   it('uses native nested commands for Codex and the unwrapped native Devin event map', () => {
     const codex = read('adapters/codex/hooks.json');
     expect(Object.keys(codex.hooks).sort()).toEqual(

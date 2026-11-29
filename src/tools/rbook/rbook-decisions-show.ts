@@ -7,13 +7,20 @@ import {
   spinOutDetails,
   spinOutPointerLines,
   type SpinOutDetails,
+  type SpinOutRead,
 } from './spin-out-read';
 import { frameForeignText } from '../../intelligence/provenance-frame';
 import { withClientAsync, type RbookDatabaseClient } from './client';
 import { createError, createSuccess, RbookErrors, RBOOK_ERROR_CODES } from './errors';
 import { appendWarnings } from './format-warnings';
 import { authorNamesSince, authorReading } from './author-name';
+import {
+  decisionEvidenceIds,
+  isLocalDecisionEvidence,
+  isBuildsOnTarget,
+} from './decision-builds-on';
 import { getProjectId, tableHasColumn } from './genesis-columns';
+import { previewText } from './text-preview';
 import type { RbookToolResult } from './types';
 
 export interface RbookDecisionsShowParams {
@@ -46,6 +53,9 @@ export interface RbookDecisionsShowResult extends SpinOutDetails {
   approvalMode?: string | null;
   approvalDraft?: string | null;
   approvalWords?: string | null;
+  buildsOn?: Array<{ id: number; status: string; preview: string }>;
+  builtOnBy?: number[];
+  unresolvedBuildsOn?: number;
 }
 
 interface DecisionRow {
@@ -77,6 +87,69 @@ function columnOrNull(client: RbookDatabaseClient, column: string): string {
   return tableHasColumn(client, 'strategic_decisions', column) ? column : `NULL AS ${column}`;
 }
 
+function readBuildsOn(
+  client: RbookDatabaseClient,
+  decision: DecisionRow,
+  optionalColumns: string,
+  local: string,
+  spinOut: SpinOutRead,
+  warnings: string[]
+): Pick<RbookDecisionsShowResult, 'buildsOn' | 'builtOnBy' | 'unresolvedBuildsOn'> {
+  if (decision.project_id !== null && decision.project_id !== local) return {};
+  const isLocalEvidence = (row: DecisionRow) =>
+    isLocalDecisionEvidence(row.evidence, spinOut.origin('decision', row.id));
+  const evidenceIds = decisionEvidenceIds(decision.evidence);
+  const targets = isLocalEvidence(decision) ? evidenceIds : [];
+  const rows = client.getMany<DecisionRow>(
+    `SELECT id, decision_text, status, created_at, ${optionalColumns}
+     FROM strategic_decisions
+     WHERE id IN (SELECT value FROM json_each(?))
+        OR EXISTS (
+          SELECT 1 FROM json_each(CASE WHEN json_valid(evidence) THEN evidence ELSE '[]' END) AS ref
+          WHERE CASE WHEN ref.type = 'object'
+            THEN json_extract(ref.value, '$.type') = 'decision'
+              AND json_extract(ref.value, '$.id') = ?
+            ELSE 0 END
+        )
+     ORDER BY id`,
+    [JSON.stringify(targets), String(decision.id)]
+  );
+  if (!rows.success) {
+    warnings.push('Builds-on links could not be read. Check the decision store before retrying.');
+    return {};
+  }
+  const candidates = rows.data ?? [];
+  const byId = new Map(candidates.map((row) => [row.id, row]));
+  const buildsOn = [];
+  let unresolved = evidenceIds.length - targets.length;
+  for (const id of targets) {
+    const target = byId.get(id);
+    if (!target || (target.project_id !== null && target.project_id !== local)) {
+      unresolved++;
+      continue;
+    }
+    if (isBuildsOnTarget(decision, target, local))
+      buildsOn.push({
+        id,
+        status: target.status ?? 'active',
+        preview: previewText(target.decision_text, 120).preview,
+      });
+  }
+  const builtOnBy = candidates
+    .filter(
+      (row) =>
+        isLocalEvidence(row) &&
+        isBuildsOnTarget(row, decision, local) &&
+        decisionEvidenceIds(row.evidence).includes(decision.id)
+    )
+    .map((row) => row.id);
+  return {
+    ...(buildsOn.length ? { buildsOn } : {}),
+    ...(builtOnBy.length ? { builtOnBy } : {}),
+    ...(unresolved ? { unresolvedBuildsOn: unresolved } : {}),
+  };
+}
+
 export async function rbookDecisionsShow(
   params: RbookDecisionsShowParams
 ): Promise<RbookToolResult<RbookDecisionsShowResult>> {
@@ -85,7 +158,7 @@ export async function rbookDecisionsShow(
   }
   return withClientAsync(
     async (client) => {
-      const optional = ['mission_id', 'category', 'project_domain', 'superseded_by', 'evidence']
+      const columns = ['mission_id', 'category', 'project_domain', 'superseded_by', 'evidence']
         .concat([
           'author_session_id',
           'project_id',
@@ -99,8 +172,8 @@ export async function rbookDecisionsShow(
           'author_name',
           'occurred_at',
         ])
-        .map((column) => columnOrNull(client, column))
-        .join(', ');
+        .map((column) => columnOrNull(client, column));
+      const optional = columns.join(', ');
       const row = client.getOne<DecisionRow>(
         `SELECT id, decision_text, status, sprint_id, created_at, ${optional}
            FROM strategic_decisions WHERE id = ?`,
@@ -137,9 +210,14 @@ export async function rbookDecisionsShow(
       };
       const alternatives = arrayField(d.alternatives, 'alternatives');
       const deciders = arrayField(d.deciders, 'deciders');
+      const local = getProjectId(client);
+      const spinOut = prepareSpinOutRead(client);
       return createSuccess<RbookDecisionsShowResult>(
         {
-          ...spinOutDetails(prepareSpinOutRead(client), 'decision', d.id),
+          ...spinOutDetails(spinOut, 'decision', d.id),
+          ...(columns.includes('evidence')
+            ? readBuildsOn(client, d, optional, local, spinOut, warnings)
+            : {}),
           id: d.id,
           decisionText: d.decision_text,
           status: d.status ?? 'active',
@@ -153,7 +231,7 @@ export async function rbookDecisionsShow(
           authorSessionId: d.author_session_id,
           author: authorReading(d.author_name, d.occurred_at, authorNamesSince(client)),
           projectId: d.project_id,
-          localProjectId: getProjectId(client),
+          localProjectId: local,
           context: d.context_text,
           alternatives,
           consequences: d.consequences,
@@ -203,6 +281,14 @@ export function formatDecisionsShowForLLM(
   } else {
     lines.push(d.decisionText);
     if (d.evidence) lines.push('', `Evidence: ${d.evidence}`);
+    if (d.buildsOn?.length)
+      lines.push(
+        `Builds on: ${d.buildsOn.map((target) => `#${target.id} (${target.status}) — ${target.preview}`).join('; ')}`
+      );
+    if (d.builtOnBy?.length)
+      lines.push(`Built on by: ${d.builtOnBy.map((id) => `#${id}`).join(', ')}`);
+    if (d.unresolvedBuildsOn)
+      lines.push(`Builds-on references skipped: ${d.unresolvedBuildsOn} unresolved.`);
   }
   lines.push(
     '',

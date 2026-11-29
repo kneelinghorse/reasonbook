@@ -472,7 +472,7 @@ it.each([
   ],
   [
     'DASHBOARD_NAME_MISMATCH',
-    'If this store is "meridian", give it that name with rbook_project(action="init", projectRoot="<project folder>", projectName="meridian") and close again.',
+    'If this store is "mainsail", give it that name with rbook_project(action="init", projectRoot="<project folder>", projectName="mainsail") and close again.',
   ],
   [
     'DASHBOARD_PROJECT_ALREADY_EXISTS',
@@ -525,8 +525,8 @@ describe('#907: a store the dashboard lists as owned uploads instead of register
     );
 
   it('with the folder’s project-scoped key, an owned listing of its id takes the registered path as a heal, its flag left for the upload', async () => {
-    const incumbent = remote('Meridian');
-    const project = await local('meridian', 'Meridian');
+    const incumbent = remote('Mainsail');
+    const project = await local('mainsail', 'Mainsail');
     known(project, incumbent);
     expect(metadata(project).dashboard_registered).toBeUndefined();
     const result = await checkAndRegister(project.root, client, 'project-scoped');
@@ -542,9 +542,9 @@ describe('#907: a store the dashboard lists as owned uploads instead of register
   it('with a user key, an owned id is refused before registration, never healed', async () => {
     // Round 2, verifier A, N1: a user key's sync is not held to one project, so a store holding a
     // record's id and name might be another store; only the folder's own project key heals.
-    const incumbent = remote('Meridian');
+    const incumbent = remote('Mainsail');
     const before = Buffer.from(incumbent.snapshot);
-    const project = await local('meridian', 'Meridian');
+    const project = await local('mainsail', 'Mainsail');
     known(project, incumbent);
     const result = await checkAndRegister(project.root, client, 'legacy-env');
     expect(result?.error?.code).toBe('DASHBOARD_PROJECT_ALREADY_EXISTS');
@@ -603,8 +603,8 @@ describe('#907: a store the dashboard lists as owned uploads instead of register
   it.each([false, undefined])(
     'a listing of its id with isOwner %s writes no flag, and a project-scoped key sends no registration',
     async (isOwner) => {
-      const incumbent = remote('Meridian', { isOwner });
-      const project = await local('meridian', 'Meridian');
+      const incumbent = remote('Mainsail', { isOwner });
+      const project = await local('mainsail', 'Mainsail');
       known(project, incumbent);
       const result = await checkAndRegister(project.root, client, 'project-scoped');
       expect(result?.error?.code).toBe('REGISTRATION_NEEDS_USER_KEY');
@@ -633,9 +633,9 @@ describe('#907: a store the dashboard lists as owned uploads instead of register
 
   it('a second store named like a record and holding its id, closed with a user key, never uploads over it', async () => {
     // Round 2, verifier A, N1: the old matcher's name tier could leave a store in exactly this state.
-    const incumbent = remote('Meridian');
+    const incumbent = remote('Mainsail');
     const before = Buffer.from(incumbent.snapshot);
-    const project = await local('meridian-second', 'Meridian');
+    const project = await local('mainsail-second', 'Mainsail');
     known(project, incumbent);
     const started = await call('rbook_session', {
       action: 'start',
@@ -655,30 +655,30 @@ describe('#907: a store the dashboard lists as owned uploads instead of register
     expect(syncs).toEqual([]);
     expect(registrations()).toEqual([]);
     expect(metadata(project).dashboard_registered).toBeUndefined();
-    expect(graph.readUploadState(project.id)?.lastError).toContain('Meridian');
+    expect(graph.readUploadState(project.id)?.lastError).toContain('Mainsail');
     expect(incumbent.snapshot).toEqual(before);
   });
 
   it('a store listed as owned under another name, with the project key, is refused by name, not as unregistered', async () => {
     // Round 2, verifier A, N2: "meridian" on the dashboard, "Meridian" here.
-    const incumbent = remote('meridian');
-    const project = await local('meridian-case', 'Meridian');
+    const incumbent = remote('mainsail');
+    const project = await local('mainsail-case', 'Mainsail');
     known(project, incumbent);
     const result = await checkAndRegister(project.root, client, 'project-scoped');
     expect(result?.error?.code).toBe('DASHBOARD_NAME_MISMATCH');
-    expect(result?.error?.message).toContain('"meridian"');
-    expect(result?.error?.message).toContain('"Meridian"');
+    expect(result?.error?.message).toContain('"mainsail"');
+    expect(result?.error?.message).toContain('"Mainsail"');
     expect(result?.error?.suggestion).toContain(
-      `rbook_project(action="init", projectRoot="${project.root}", projectName="meridian")`
+      `rbook_project(action="init", projectRoot="${project.root}", projectName="mainsail")`
     );
     expect(metadata(project).dashboard_registered).toBeUndefined();
     expect(registrations()).toEqual([]);
   });
 
   it('an explicit MCP session close with the folder’s project key uploads once and never registers', async () => {
-    const incumbent = remote('Meridian');
+    const incumbent = remote('Mainsail');
     const before = Buffer.from(incumbent.snapshot);
-    const project = await local('meridian-mcp', 'Meridian');
+    const project = await local('mainsail-mcp', 'Mainsail');
     known(project, incumbent);
     await useProjectKey(project.root);
     const started = await call('rbook_session', {
@@ -702,10 +702,10 @@ describe('#907: a store the dashboard lists as owned uploads instead of register
     expect(graph.readUploadState(project.id)?.lastError ?? null).toBeNull();
     // The one sync goes to the listed project and carries this store's own bytes (critic A, F6).
     expect(syncs.map((sync) => sync.slug)).toEqual([incumbent.slug]);
-    expect(witness(syncs[0]!.snapshot)).toBe('meridian-mcp');
+    expect(witness(syncs[0]!.snapshot)).toBe('mainsail-mcp');
     // The record now holds this store's bytes: the store is that project, signed by its own key.
     expect(incumbent.snapshot).not.toEqual(before);
-    expect(witness(incumbent.snapshot)).toBe('meridian-mcp');
+    expect(witness(incumbent.snapshot)).toBe('mainsail-mcp');
   });
 
   /** Meridian's credentials: a stored project-scoped key for this folder, which signs its closes. */
@@ -748,8 +748,8 @@ describe('#907: a store the dashboard lists as owned uploads instead of register
   }
 
   it('an MCP close signed by the project-scoped key uploads a listed store once and never registers', async () => {
-    const incumbent = remote('Meridian');
-    const project = await local('meridian-key', 'Meridian');
+    const incumbent = remote('Mainsail');
+    const project = await local('mainsail-key', 'Mainsail');
     known(project, incumbent);
     await useProjectKey(project.root);
     await closeSession(project.root);
@@ -793,8 +793,8 @@ describe('#907: a store the dashboard lists as owned uploads instead of register
   });
 
   it('a store with no recorded owner does not heal on that close; the next close, its owner confirmed, does', async () => {
-    const incumbent = remote('Meridian');
-    const project = await local('meridian-no-owner', 'Meridian');
+    const incumbent = remote('Mainsail');
+    const project = await local('mainsail-no-owner', 'Mainsail');
     known(project, incumbent);
     const db = new Database(project.file);
     try {
@@ -814,8 +814,8 @@ describe('#907: a store the dashboard lists as owned uploads instead of register
   });
 
   it('a flag of false heals as an absent one does', async () => {
-    const incumbent = remote('Meridian');
-    const project = await local('meridian-false', 'Meridian');
+    const incumbent = remote('Mainsail');
+    const project = await local('mainsail-false', 'Mainsail');
     known(project, incumbent);
     const db = new Database(project.file);
     try {
@@ -833,8 +833,8 @@ describe('#907: a store the dashboard lists as owned uploads instead of register
 
   it('a flag that cannot be saved after the upload is said, and the next close with the key marks it again', async () => {
     // Critic A, F3, as round 3 (NEW-1) moved the write after the upload.
-    const incumbent = remote('Meridian');
-    const project = await local('meridian-locked', 'Meridian');
+    const incumbent = remote('Mainsail');
+    const project = await local('mainsail-locked', 'Mainsail');
     known(project, incumbent);
     const db = new Database(project.file);
     try {
@@ -853,8 +853,8 @@ describe('#907: a store the dashboard lists as owned uploads instead of register
     expect(registrations()).toEqual([]);
   });
 
-  it('a store in the 2.1 schema, older than Meridian’s 2.4, heals the same way', async () => {
-    const incumbent = remote('Meridian');
+  it('a store in the 2.1 schema, older than Mainsail’s 2.4, heals the same way', async () => {
+    const incumbent = remote('Mainsail');
     const root = path.join(tmp, 'old-schema');
     const file = path.join(root, 'rbook', 'db', 'rbook.sqlite');
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -866,10 +866,10 @@ describe('#907: a store the dashboard lists as owned uploads instead of register
       );
       const upsert = db.prepare('INSERT INTO metadata(key,value) VALUES (?,?)');
       upsert.run('project_id', id);
-      upsert.run('project_name', 'Meridian');
+      upsert.run('project_name', 'Mainsail');
       db.prepare(
         "INSERT INTO contexts (id, source_path, content) VALUES ('project_identity', 'context/PROJECT_IDENTITY.json', ?)"
-      ).run(JSON.stringify({ project_id: id, project_name: 'Meridian' }));
+      ).run(JSON.stringify({ project_id: id, project_name: 'Mainsail' }));
     } finally {
       db.close();
     }
@@ -911,7 +911,7 @@ describe('#907: a store the dashboard lists as owned uploads instead of register
 
   it('a listing that names the id as owned but gives no name offers no rename to "" (round 3, NEW-3)', async () => {
     const incumbent = remote('');
-    const project = await local('meridian-unnamed', 'Meridian');
+    const project = await local('mainsail-unnamed', 'Mainsail');
     known(project, incumbent);
     const result = await checkAndRegister(project.root, client, 'project-scoped');
     expect(result?.error?.code).toBe('DASHBOARD_NAME_MISMATCH');
@@ -921,8 +921,8 @@ describe('#907: a store the dashboard lists as owned uploads instead of register
   });
 
   it('a registered flag that cannot be read is said, never taken for a store that is not registered (round 3, NEW-4)', async () => {
-    const incumbent = remote('Meridian');
-    const project = await local('meridian-unread', 'Meridian');
+    const incumbent = remote('Mainsail');
+    const project = await local('mainsail-unread', 'Mainsail');
     known(project, incumbent);
     const { RbookDatabaseClient } = await import('../../../src/tools/rbook/client');
     const original = RbookDatabaseClient.prototype.getOne;
@@ -949,10 +949,10 @@ describe('#907: a store the dashboard lists as owned uploads instead of register
   });
 
   it('a byte copy in another folder, holding the same ids, cannot open to close, so it never heals or uploads', async () => {
-    const incumbent = remote('Meridian');
-    const original = await local('meridian-original', 'Meridian');
+    const incumbent = remote('Mainsail');
+    const original = await local('mainsail-original', 'Mainsail');
     known(original, incumbent);
-    const copyRoot = path.join(tmp, 'meridian-copy');
+    const copyRoot = path.join(tmp, 'mainsail-copy');
     const copyFile = path.join(copyRoot, 'rbook', 'db', 'rbook.sqlite');
     fs.mkdirSync(path.dirname(copyFile), { recursive: true });
     fs.copyFileSync(original.file, copyFile);

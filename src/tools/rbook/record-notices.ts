@@ -85,7 +85,7 @@ export function sharedRecordNotices(
           .toISOString()
           .slice(0, 10);
         notices.push(
-          `${alias.plain_id} names two ${alias.entity}: ${alias.plain_id}, created first, and ${alias.renamed_id}, created on another copy that had not seen it. This notice shows until ${until}.`
+          `${alias.plain_id} names two ${alias.entity}: ${alias.plain_id}, which the shared record took first, and ${alias.renamed_id}, created on another copy that had not seen it. This notice shows until ${until}.`
         );
       }
   }

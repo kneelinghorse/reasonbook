@@ -381,7 +381,7 @@ export function peer(
   });
   return outcome.then((done) => ({
     ...done,
-    result: memberAnswer(done.result),
+    result: memberAnswer(done.result, method),
     ...(movedBack ? { movedBack: true as const } : {}),
   }));
 }

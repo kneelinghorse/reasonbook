@@ -34,7 +34,7 @@ it.each([
     ],
   },
   {
-    text: 'foreign project stage1 (decision #12), #13; local #14',
+    text: 'foreign project maple1 (decision #12), #13; local #14',
     expected: [
       ['blocked', 12],
       [null, 13],
@@ -60,7 +60,7 @@ it.each([
     ],
   },
   {
-    text: 'stage1 #12; tracelab’s #13; use #14; (#15)',
+    text: 'maple1 #12; tracelab’s #13; use #14; (#15)',
     expected: [
       ['blocked', 12],
       ['blocked', 13],

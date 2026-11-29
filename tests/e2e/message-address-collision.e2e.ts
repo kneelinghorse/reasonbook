@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // ABOUTME: s86-m07 — rbook_message send/list/directory over real MCP stdio against the BUILT dist/,
-// ABOUTME: driven by a loopback stub serving the dashboard's verbatim recorded bodies.
+// ABOUTME: driven by a loopback stub preserving the dashboard's recorded response shapes.
 
 /**
  * Sprint 86 m07 — the address-and-inbox surfaces, proven through the transport they ship over.
@@ -122,7 +122,7 @@ function scratchConfigDir(
   return configDir;
 }
 
-// ─── The stub dashboard: verbatim recorded bodies ────────────────────────────
+// ─── The stub dashboard: recorded response shapes ───────────────────────────
 
 /** GET /api/projects/directory/public in its August 2026 shape: no isOwner, no description. */
 const DIRECTORY_BODY = {
@@ -147,11 +147,11 @@ const DIRECTORY_BODY = {
     },
     {
       id: '9566f5ce-f171-4e95-a24e-ad756c2b8807',
-      name: `${LEGACY.proseName} Dashboard`,
-      slug: 'cmos-dashboard',
+      name: 'Demo Dashboard',
+      slug: 'demo-dashboard',
       owner: 'derek',
       ownerDisplayName: 'Derek',
-      [LEGACY.wireAddressKey]: `${LEGACY.addressScheme}derek/cmos-dashboard`,
+      [LEGACY.wireAddressKey]: `${LEGACY.addressScheme}derek/demo-dashboard`,
       createdAt: '2025-12-01T00:00:00.000Z',
     },
   ],
@@ -345,7 +345,7 @@ PRIVATE.describe('rbook_message address collision + unread badge over stdio (s86
 
       const res = await harness.callTool('rbook_message', {
         action: 'send',
-        targetAddress: 'rbook://derek/cmos-dashboard',
+        targetAddress: 'rbook://derek/demo-dashboard',
         type: 'question',
         summary: 'no collision here',
         projectRoot,
@@ -384,10 +384,10 @@ PRIVATE.describe('rbook_message address collision + unread badge over stdio (s86
 
       expect(text).toContain('AMBIGUOUS with rbook://derek/cmos-mcp-pro');
       expect(text).toContain('AMBIGUOUS with rbook://derek/cmos-mcp');
-      // The dashboard row for cmos-dashboard has no prefix sibling and must not claim one.
+      // The dashboard row has no prefix sibling and must not claim one.
       const dashboardLine = text
         .split('\n')
-        .find((l) => l.includes('rbook://derek/cmos-dashboard'))!;
+        .find((l) => l.includes('rbook://derek/demo-dashboard'))!;
       expect(dashboardLine).not.toContain('AMBIGUOUS');
 
       const data = harness.dataOf(res) as {

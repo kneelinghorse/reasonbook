@@ -73,6 +73,7 @@ describe('computed context view', () => {
         category TEXT, status TEXT NOT NULL DEFAULT 'active',
         sprint_id TEXT, session_id TEXT, mission_id TEXT, created_at TEXT NOT NULL
       );
+      CREATE TABLE next_steps (id INTEGER PRIMARY KEY, content TEXT, status TEXT, created_at TEXT);
       INSERT INTO metadata (key, value) VALUES ('project_name', 'Test');
       INSERT INTO sprints (id, title, status) VALUES ('sprint-1', 'Sprint 1', 'Active');
     `);
@@ -289,6 +290,9 @@ describe('computed context view', () => {
         working_memory: { next_steps: ['Fix tests'] },
       })
     );
+    db.prepare(
+      "INSERT INTO next_steps (content, status, created_at) VALUES ('Fix tests', 'pending', datetime('now'))"
+    ).run();
     db.close();
 
     const result = await rbookContextView({ projectRoot: tempDir });
@@ -309,7 +313,7 @@ describe('computed context view', () => {
     expect(agg.sessionCount).toBe(3);
     expect(agg.decisions).toContain('Test decision');
     expect(agg.constraints).toContain('No vendor lock-in');
-    expect(agg.nextSteps).toContain('Fix tests');
+    expect(agg.nextSteps).toEqual(['n:1 Fix tests']);
 
     // Standard top-level fields present
     expect(result.data).toHaveProperty('masterContext');
@@ -323,6 +327,7 @@ describe('computed context view', () => {
   describe('the digest is the default (s106-m03)', () => {
     const long = 'A long decision '.repeat(40).trim();
     const longConstraint = 'A constraint stated at length '.repeat(20).trim();
+    const longStep = 'A next step stated at length '.repeat(40).trim();
 
     beforeEach(() => {
       const db = new Database(dbPath);
@@ -350,11 +355,13 @@ describe('computed context view', () => {
       );
       db.prepare(
         `INSERT INTO contexts (id, source_path, content) VALUES ('project_context', 'p.json', ?)`
-      ).run(
-        JSON.stringify({
-          working_memory: { next_steps: Array.from({ length: 7 }, (_, i) => `Step ${i + 1}`) },
-        })
+      ).run(JSON.stringify({ working_memory: { next_steps: ['Historical entry'] } }));
+      const step = db.prepare(
+        "INSERT INTO next_steps (content, status, created_at) VALUES (?, 'pending', ?)"
       );
+      const now = Date.now();
+      for (let id = 1; id <= 7; id++)
+        step.run(id === 7 ? longStep : `Step ${id}`, new Date(now + id * 1_000).toISOString());
       db.close();
     });
 
@@ -367,9 +374,9 @@ describe('computed context view', () => {
       expect(digest.totals).toEqual({ decisions: 7, learnings: 7, constraints: 8, nextSteps: 7 });
       expect(digest.recentDecisions).toHaveLength(4);
       expect(digest.recentLearnings).toHaveLength(4);
-      // One whole entry of each document list a page: no other read returns them.
+      // A whole document constraint and an open-row preview share one page.
       expect(digest.activeConstraints).toEqual(['Constraint 1']);
-      expect(digest.pendingNextSteps).toEqual(['Step 1']);
+      expect(digest.pendingNextSteps).toEqual([previewText(`n:7 ${longStep}`).preview]);
       expect(digest).toMatchObject({ page: 1, pageSize: 1, hasMore: true, nextPage: 2 });
       // A foreign row is cut before it is framed, so its fence still closes.
       expect(digest.recentDecisions[0]).toBe(
@@ -382,14 +389,15 @@ describe('computed context view', () => {
         learnings: `rbook_learnings(action="list", ${at})`,
         everything: `rbook_context(action="view", compact=false, ${at})`,
       });
-      const text = formatContextViewForLLM(result);
+      const text = formatContextViewForLLM(result, tempDir);
       expect(text).toContain('the newest 4 of 7 active');
       expect(text).toContain(`${digest.reads.decisions} pages through every decision`);
       expect(text).toContain(digest.reads.learnings);
       expect(text).toContain(digest.reads.everything);
+      expect(text).toContain('nextStepAction="show"');
     });
 
-    it('reaches every constraint and next step whole through the digest pages (critic round 2)', async () => {
+    it('reaches every whole constraint and every next-step preview through shared pages', async () => {
       // Before m03 the compact view returned all of them; compact=false is too large to show on
       // most stores, so the digest itself must reach the rest.
       const constraints: string[] = [];
@@ -400,7 +408,9 @@ describe('computed context view', () => {
         const digest = result.data!.compact!;
         constraints.push(...digest.activeConstraints);
         steps.push(...digest.pendingNextSteps);
-        expect(JSON.stringify(result).length).toBeLessThan(20_000);
+        expect(JSON.stringify(result).length + formatContextViewForLLM(result).length).toBeLessThan(
+          20_000
+        );
         if (digest.nextPage !== null)
           expect(formatContextViewForLLM(result)).toContain(
             `Next page: rbook_context(action="view", projectRoot=${JSON.stringify(tempDir)}, page=${digest.nextPage}).`
@@ -410,7 +420,10 @@ describe('computed context view', () => {
       expect(constraints).toEqual(
         Array.from({ length: 8 }, (_, i) => (i === 4 ? longConstraint : `Constraint ${i + 1}`))
       );
-      expect(steps).toEqual(Array.from({ length: 7 }, (_, i) => `Step ${i + 1}`));
+      expect(steps).toEqual([
+        previewText(`n:7 ${longStep}`).preview,
+        ...[6, 5, 4, 3, 2, 1].map((id) => `n:${id} Step ${id}`),
+      ]);
     });
 
     it('counts and pages constraints kept as objects, and reads quality_standards when constraints is empty', async () => {

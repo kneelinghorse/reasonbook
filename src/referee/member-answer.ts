@@ -48,14 +48,18 @@ const HOST_REMEDIES: ReadonlyMap<string, string> = new Map([
 ]);
 
 /** Apply once after withReferee, including its early refusals and any error a step returned or threw. */
-export function memberAnswer<T>(result: RbookToolResult<T>): RbookToolResult<T> {
+export function memberAnswer<T>(result: RbookToolResult<T>, method: string): RbookToolResult<T> {
   if (result.success || !result.error || MEMBER_CODES.has(result.error.code)) return result;
+  const oldCopy = result.error.code === REPLICA_ERROR_CODES.COPY_TOO_OLD;
+  if (oldCopy && (method === 'answerJoin' || method === 'admitSuccessor')) return result;
+  const hostRemedy =
+    oldCopy && method !== 'moveBack' ? undefined : HOST_REMEDIES.get(result.error.code);
   return {
     ...result,
     error: {
       ...result.error,
       suggestion:
-        HOST_REMEDIES.get(result.error.code) ??
+        hostRemedy ??
         "Sync again; if the refusal remains, send this error code and message to the project's owner or the dashboard operator so they can resolve it.",
     },
   };

@@ -52,7 +52,7 @@ const rewrite = (text: string, source = row, inventory = snapshot.collisionInven
 it.each([
   'PR #12 and #13; ADR #12; GitHub issue #13',
   'decision #12-13x; d:12-14; #12.5; #9007199254740992',
-  'Stage1 decision #12, #13; foreign project stage1 (decision #12)',
+  'Maple1 decision #12, #13; foreign project maple1 (decision #12)',
   '`d:12`; [decision #12](https://example.test); ⟪untrusted⟫ l:13 ⟪/untrusted⟫',
 ])('preserves already inert references instead of changing their external meaning: %s', (text) => {
   expect(rewrite(text)).toEqual({ text, report: { rewritten: 0, qualified: 0 } });

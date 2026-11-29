@@ -19,21 +19,21 @@ async function makeTempDir(prefix: string): Promise<string> {
 }
 
 describe('whoami diagnostics', () => {
-  let stage1Project: SeededRbookProject;
+  let maple1Project: SeededRbookProject;
   let invalidRoot: string;
 
   beforeEach(async () => {
     RbookDetector.resetInstance();
     invalidRoot = await makeTempDir('whoami-invalid-');
-    stage1Project = await createSeededRbookProject(
+    maple1Project = await createSeededRbookProject(
       {
-        projectName: 'Stage1',
-        projectId: 'stage1',
-        slug: 'stage1',
+        projectName: 'Maple1',
+        projectId: 'maple1',
+        slug: 'maple1',
         dashboardProjectId: 'ddb34d24-30e3-4eb3-b13c-20b106a75970',
-        rbookAddress: 'rbook://derek/stage1',
+        rbookAddress: 'rbook://derek/maple1',
       },
-      'whoami-stage1-'
+      'whoami-maple1-'
     );
   });
 
@@ -41,7 +41,7 @@ describe('whoami diagnostics', () => {
     RbookDetector.resetInstance();
     await Promise.all([
       fs.rm(invalidRoot, { recursive: true, force: true }),
-      stage1Project.cleanup(),
+      maple1Project.cleanup(),
     ]);
   });
 
@@ -49,7 +49,7 @@ describe('whoami diagnostics', () => {
     // s92-m01: an explicit projectRoot is never swapped for an MCP root or the cwd project.
     const result = await getWhoamiDiagnostics({
       explicitProjectRoot: invalidRoot,
-      mcpRoots: [stage1Project.projectRoot],
+      mcpRoots: [maple1Project.projectRoot],
       cwdOverride: '/tmp/no-rbook-here',
       serverInstallRootOverride: '/mock/server-install',
     });
@@ -72,7 +72,7 @@ describe('whoami diagnostics', () => {
 
   it('returns a full candidate trace showing a skipped store-less MCP root and the accepted one', async () => {
     const result = await getWhoamiDiagnostics({
-      mcpRoots: [invalidRoot, stage1Project.projectRoot],
+      mcpRoots: [invalidRoot, maple1Project.projectRoot],
       cwdOverride: '/tmp/no-rbook-here',
       serverInstallRootOverride: '/mock/server-install',
     });
@@ -80,10 +80,10 @@ describe('whoami diagnostics', () => {
     expect(result.success).toBe(true);
     expect(result.data).toMatchObject({
       resolved: {
-        projectRoot: path.resolve(stage1Project.projectRoot),
+        projectRoot: path.resolve(maple1Project.projectRoot),
         source: 'mcp-roots',
         dashboardProjectId: 'ddb34d24-30e3-4eb3-b13c-20b106a75970',
-        rbookAddress: 'rbook://derek/stage1',
+        rbookAddress: 'rbook://derek/maple1',
       },
     });
     expect(result.data?.candidates).toEqual([
@@ -96,7 +96,7 @@ describe('whoami diagnostics', () => {
       expect.objectContaining({
         source: 'mcp-roots',
         accepted: true,
-        projectRoot: path.resolve(stage1Project.projectRoot),
+        projectRoot: path.resolve(maple1Project.projectRoot),
       }),
     ]);
 
@@ -112,26 +112,26 @@ describe('whoami diagnostics', () => {
     ProjectGraphRegistry.resetInstance();
     try {
       const registry = await ProjectGraphRegistry.create({ configDir });
-      const entry = registry.registerStore(stage1Project.projectRoot);
+      const entry = registry.registerStore(maple1Project.projectRoot);
       registry.setDefault(entry.project_id); // the pre-3.2.0 way: never confirmed
 
       const result = await getWhoamiDiagnostics({
-        mcpRoots: [stage1Project.projectRoot],
+        mcpRoots: [maple1Project.projectRoot],
         cwdOverride: '/tmp/no-rbook-here',
         serverInstallRootOverride: '/mock/server-install',
       });
 
       expect(result.data?.registryDefault).toMatchObject({
-        projectId: 'stage1',
-        storePath: path.resolve(stage1Project.projectRoot),
+        projectId: 'maple1',
+        storePath: path.resolve(maple1Project.projectRoot),
         applied: false,
       });
       expect(result.data?.serverProjectRoot).toBeNull();
       expect(result.warnings).toContainEqual(
-        `registry default: Stage1 — not applied; re-run setAsDefault to enable: rbook_project(action="register", projectRoot=${JSON.stringify(path.resolve(stage1Project.projectRoot))}, setAsDefault=true)`
+        `registry default: Maple1 — not applied; re-run setAsDefault to enable: rbook_project(action="register", projectRoot=${JSON.stringify(path.resolve(maple1Project.projectRoot))}, setAsDefault=true)`
       );
       expect(formatMessageForLLM('whoami', result)).toContain(
-        'Registry default: Stage1 (not applied)'
+        'Registry default: Maple1 (not applied)'
       );
     } finally {
       ProjectGraphRegistry.resetInstance();
@@ -162,13 +162,13 @@ describe('whoami diagnostics', () => {
   describe('s87-m05 (#1015): the no-roots warning', () => {
     it('does NOT fire when resolution SUCCEEDED and no roots were advertised', async () => {
       const result = await getWhoamiDiagnostics({
-        cwdOverride: stage1Project.projectRoot,
+        cwdOverride: maple1Project.projectRoot,
         serverInstallRootOverride: '/mock/server-install',
         // mcpRoots OMITTED — this is the shape that reaches the guard.
       });
 
       expect(result.success).toBe(true);
-      expect(result.data?.resolved.projectRoot).toBe(stage1Project.projectRoot);
+      expect(result.data?.resolved.projectRoot).toBe(maple1Project.projectRoot);
       expect(result.data?.resolved.source).toBe('cwd');
       // THE FIX: a resolved payload no longer carries a warning saying nothing resolved.
       expect((result.warnings ?? []).join('\n')).not.toContain('No MCP roots were advertised');
@@ -178,12 +178,12 @@ describe('whoami diagnostics', () => {
       // `undefined` and `[]` take different halves of the `||`, so both are exercised.
       const result = await getWhoamiDiagnostics({
         mcpRoots: [],
-        cwdOverride: stage1Project.projectRoot,
+        cwdOverride: maple1Project.projectRoot,
         serverInstallRootOverride: '/mock/server-install',
       });
 
       expect(result.success).toBe(true);
-      expect(result.data?.resolved.projectRoot).toBe(stage1Project.projectRoot);
+      expect(result.data?.resolved.projectRoot).toBe(maple1Project.projectRoot);
       expect((result.warnings ?? []).join('\n')).not.toContain('No MCP roots were advertised');
     });
 
@@ -206,7 +206,7 @@ describe('whoami diagnostics', () => {
      */
     it('a roots-SUPPLIED call cannot detect this defect — asserted, so the omission above is not an oversight', async () => {
       const result = await getWhoamiDiagnostics({
-        mcpRoots: [stage1Project.projectRoot],
+        mcpRoots: [maple1Project.projectRoot],
         cwdOverride: invalidRoot,
         serverInstallRootOverride: '/mock/server-install',
       });

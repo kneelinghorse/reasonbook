@@ -122,7 +122,7 @@ describe('rbook_decisions(action="record") — s91-m04', () => {
     const project = await seeded();
 
     const result = await record(project.projectRoot, {
-      content: 'The decision Stage1 lost when ma-1 completed.',
+      content: 'The decision Maple1 lost when ma-1 completed.',
       missionId: 'ma-1',
     });
 

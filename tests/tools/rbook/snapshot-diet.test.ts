@@ -446,7 +446,7 @@ const BODY = (id: number): string => `{"snapshot":${id},"pad":"${'x'.repeat(400)
  * decisions. Sources mix close copies, legacy runtime copies, milestones, named snapshots and
  * pre-mutation copies, some recent.
  */
-function seedStage1Shape(): void {
+function seedMaple1Shape(): void {
   withDb((db) => {
     const insert = db.prepare(
       `INSERT INTO context_snapshots (id, context_id, source, content_hash, content, created_at,
@@ -521,9 +521,9 @@ function fingerprint(): string {
   );
 }
 
-describe('s92-m09 — rbook_db(action="prune_snapshots") on a Stage1-shaped store', () => {
+describe('s92-m09 — rbook_db(action="prune_snapshots") on a Maple1-shaped store', () => {
   it('a dry run reports bytes per context, keeps all 23 referenced snapshots, and changes nothing', async () => {
-    seedStage1Shape();
+    seedMaple1Shape();
     const before = fingerprint();
     const { data, text } = await prune();
     expect(fingerprint()).toBe(before);
@@ -542,7 +542,7 @@ describe('s92-m09 — rbook_db(action="prune_snapshots") on a Stage1-shaped stor
   });
 
   it('applying empties only automatic copies outside every keep rule, and keeps every row and event', async () => {
-    seedStage1Shape();
+    seedMaple1Shape();
     const dry = (await prune()).data;
     const eventColumns = (): string =>
       withDb(
@@ -651,8 +651,8 @@ describe('s92-m09 — rbook_db(action="prune_snapshots") on a Stage1-shaped stor
     expect(again.tombstoned).toBe(0);
   });
 
-  it("Stage1's own keep rule holds: keepIds, keepSince and keepSources", async () => {
-    seedStage1Shape();
+  it("Maple1's own keep rule holds: keepIds, keepSince and keepSources", async () => {
+    seedMaple1Shape();
     withDb((db) =>
       db.prepare(`UPDATE context_snapshots SET created_at = ? WHERE id IN (210, 212)`).run(iso(10))
     );
@@ -678,7 +678,7 @@ describe('s92-m09 — rbook_db(action="prune_snapshots") on a Stage1-shaped stor
   });
 
   it('FAIL CLOSED: an unreadable context refuses the apply and changes nothing; the dry run warns', async () => {
-    seedStage1Shape();
+    seedMaple1Shape();
     withDb((db) =>
       db.prepare(`UPDATE contexts SET content = '{not json' WHERE id = 'project_context'`).run()
     );
@@ -694,7 +694,7 @@ describe('s92-m09 — rbook_db(action="prune_snapshots") on a Stage1-shaped stor
   });
 
   it('no backup, no prune: a failed database snapshot refuses the apply', async () => {
-    seedStage1Shape();
+    seedMaple1Shape();
     const before = fingerprint();
     jest.spyOn(dbSnapshotModule, 'rbookDbSnapshot').mockResolvedValue({
       success: false,
@@ -1028,7 +1028,7 @@ describe('s92-m09 — what the prune counts and keeps', () => {
   });
 
   it('honours a reference stored as a string of digits', async () => {
-    seedStage1Shape();
+    seedMaple1Shape();
     expect(await prunableNow()).toContain(151);
     withDb((db) => {
       const row = db.prepare(`SELECT content FROM contexts WHERE id = 'master_context'`).get() as {
@@ -1048,7 +1048,7 @@ describe('s92-m09 — what the prune counts and keeps', () => {
   });
 
   it('re-reads under the write lock: a reference added after the dry run holds, and a row the backup lacks is left alone', async () => {
-    seedStage1Shape();
+    seedMaple1Shape();
     expect(await prunableNow()).toContain(201);
     const dry = (await prune()).data;
     const realSnapshot = dbSnapshotModule.rbookDbSnapshot;
@@ -1099,7 +1099,7 @@ describe('s92-m09 — what the prune counts and keeps', () => {
   });
 
   it('the sprint-close growth advisory counts content, names the prune, and clears once it has run', async () => {
-    seedStage1Shape();
+    seedMaple1Shape();
     withDb((db) => {
       const insert = db.prepare(
         `INSERT INTO context_snapshots (id, context_id, source, content_hash, content, created_at)

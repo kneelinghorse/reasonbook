@@ -79,6 +79,28 @@ it('positively expands outgoing and incoming decisions from source text, without
   expect(fs.readdirSync(root)).toEqual(['rbook.sqlite']);
 });
 
+it('orders chains in their selected slots without expanding the top five', () => {
+  for (let id = 1; id <= 6; id++) row(id, `Alchemy protocol choice version ${id}.`, 1);
+  index();
+  db.exec('ALTER TABLE strategic_decisions ADD COLUMN evidence TEXT');
+  const ids = () =>
+    recallFirstPrompt(dbPath, 'Alchemy protocol', { nowMs: now }).items.map((item) => item.id);
+  const original = ids();
+  expect(original).toEqual([1, 2, 3, 4, 5]);
+  const buildOn = db.prepare('UPDATE strategic_decisions SET evidence = ? WHERE id = ?');
+  const link = (source: number, target: number) =>
+    buildOn.run(JSON.stringify([{ type: 'decision', id: String(target) }]), source);
+  link(3, 1);
+  link(5, 3);
+  link(6, 5); // Stronger precedence cannot promote an unselected decision.
+  link(1, 5); // An old forward pointer cannot create a cycle.
+  const before = fs.readFileSync(dbPath);
+  const ordered = ids();
+  expect(ordered).toEqual([5, 2, 3, 4, 1]);
+  expect(new Set(ordered)).toEqual(new Set(original));
+  expect(fs.readFileSync(dbPath)).toEqual(before);
+});
+
 it('filters superseded and foreign origins before the keyword pool can be filled', () => {
   for (let id = 1; id <= 30; id++)
     row(id, 'Alchemy', 1, id < 16 ? 'superseded' : 'active', id < 16 ? null : 'foreign-project');

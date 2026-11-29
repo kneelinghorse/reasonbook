@@ -35,6 +35,8 @@ export interface SpinOutSourceSnapshot {
   readonly selectionDescriptor: Readonly<Record<string, unknown>>;
   readonly columns: Readonly<Record<SpinOutKind, readonly string[]>>;
   readonly rows: readonly SpinOutSourceRow[];
+  /** Earlier copies whose numeric decision evidence has unverified source scope. */
+  readonly legacyCopiedDecisionIds?: readonly number[];
   /** Include all edges incident on the selection, including uncopied boundary endpoints. */
   readonly dependencies: readonly SpinOutDependency[];
   /** Full five-table identity inventory; changes to uncopied collisions invalidate the proof. */

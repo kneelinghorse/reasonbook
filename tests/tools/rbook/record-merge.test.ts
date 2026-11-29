@@ -676,7 +676,9 @@ describe('what every answer from a shared copy says', () => {
     expect(warnings).toMatch(
       /missions w-m02's objective shows .* one of "The owner says\." \(Owner\)/
     );
-    expect(warnings).toMatch(/w-m01 names two missions: w-m01, created first, and w-m01~1/);
+    expect(warnings).toMatch(
+      /w-m01 names two missions: w-m01, which the shared record took first, and w-m01~1/
+    );
     // A solo store's answers carry neither.
     useMachine(fixture.tmp, 'solo-machine');
     const { project } = await import('../../helpers/replica-fixture');

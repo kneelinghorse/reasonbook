@@ -47,7 +47,7 @@ describe('storedTimeMs reads every stored spelling as UTC, as julianday() does',
 });
 
 describe('compareStoredTimes orders as ORDER BY julianday() does', () => {
-  it('the meridian case: a space-spelled time is later than an earlier ISO one on the same day', () => {
+  it('the mainsail case: a space-spelled time is later than an earlier ISO one on the same day', () => {
     const later = '2026-06-30 03:10:21'; // #480
     const earlier = '2026-06-30T02:14:08.987Z'; // #475
     expect(later.localeCompare(earlier)).toBeLessThan(0); // text gets it backwards

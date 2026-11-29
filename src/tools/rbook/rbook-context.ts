@@ -715,7 +715,8 @@ export async function rbookContext(
 export function formatContextForLLM(
   action: string | undefined,
   result: RbookToolResult<RbookContextResult>,
-  contextType?: string
+  contextType?: string,
+  projectRoot?: string
 ): string {
   if (!result.success && result.error?.code === 'INVALID_ACTION') {
     const availableActions =
@@ -746,7 +747,10 @@ export function formatContextForLLM(
           result as RbookToolResult<ProjectIdentityViewResult>
         );
       }
-      return formatContextViewForLLM(result as RbookToolResult<RbookContextViewResult>);
+      return formatContextViewForLLM(
+        result as RbookToolResult<RbookContextViewResult>,
+        projectRoot
+      );
     case 'update':
       if (contextType === 'project_identity') {
         return formatProjectIdentityUpdateForLLM(

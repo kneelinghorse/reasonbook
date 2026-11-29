@@ -8,7 +8,9 @@ import os from 'os';
 import path from 'path';
 import { seedRbookDb } from '../../helpers/seedRbookDb';
 import { ProjectGraphRegistry } from '../../../src/intelligence/project-graph-registry';
+import { rbookDecisionsShow } from '../../../src/tools/rbook/rbook-decisions-show';
 import { spinOut } from '../../../src/tools/rbook/spin-out';
+import * as spinOutMapping from '../../../src/tools/rbook/spin-out-mapping';
 let dir: string, source: string, target: string;
 let previousConfig: string | undefined;
 const file = (root: string) => path.join(root, 'rbook/db/rbook.sqlite');
@@ -208,6 +210,236 @@ it('uses the declared source owner/project address without inventing a target-lo
     type: LEGACY.evidenceType,
     id: 'rbook://operator/umbrella#decision-1',
   });
+});
+
+it('moves a builds-on link with its target and qualifies links to decisions left behind', async () => {
+  const evidence = [
+    { type: 'decision', id: '1' },
+    { type: 'decision', id: '5' },
+    { type: 'decision', id: '1e0' },
+    { type: 'decision-source', id: 'rbook://operator/archive#decision-4' },
+  ];
+  dbUse(source, (db) => {
+    const insert = db.prepare(
+      "INSERT INTO strategic_decisions(id,context_id,decision_text,mission_id,created_at,evidence) VALUES(?,'master_context',?,?,?,?)"
+    );
+    insert.run(5, 'Remains in the source', null, new Date(Date.now() - 45_000).toISOString(), null);
+    insert.run(
+      9,
+      'Build on the earlier choices',
+      'm1',
+      new Date(Date.now() - 15_000).toISOString(),
+      JSON.stringify(evidence)
+    );
+  });
+  mutate(
+    target,
+    "INSERT INTO strategic_decisions(id,context_id,decision_text,created_at) VALUES(1,'master_context','Unrelated occupied id',datetime('now')),(5,'master_context','Other unrelated occupied id',datetime('now'))"
+  );
+
+  const result = await run();
+  expect(result.error).toBeUndefined();
+  const copied = rows(
+    target,
+    "SELECT id,evidence,superseded_by FROM strategic_decisions WHERE decision_text='Build on the earlier choices'"
+  ) as { id: number; evidence: string; superseded_by: number | null }[];
+  expect(copied).toHaveLength(1);
+  expect(JSON.parse(copied[0].evidence)).toEqual([
+    { type: 'decision', id: '6' },
+    { type: 'decision-source', id: 'rbook://operator/umbrella#decision-5' },
+    evidence[2],
+    evidence[3],
+    {
+      type: LEGACY.evidenceType,
+      id: 'rbook://operator/umbrella#decision-9',
+      decisionEvidenceMapped: result.data?.operationId,
+    },
+  ]);
+  expect(
+    rows(target, 'SELECT id,superseded_by FROM strategic_decisions WHERE id >= 6 ORDER BY id')
+  ).toEqual([
+    { id: 6, superseded_by: null },
+    { id: copied[0].id, superseded_by: null },
+  ]);
+  expect(rows(source, 'SELECT id,status FROM strategic_decisions WHERE id=5')).toEqual([
+    { id: 5, status: 'active' },
+  ]);
+  expect(await rbookDecisionsShow({ projectRoot: target, decisionId: copied[0].id })).toMatchObject(
+    {
+      success: true,
+      data: { buildsOn: [{ id: 6 }] },
+    }
+  );
+});
+
+it('finishes an earlier reserved copy using its committed evidence and original target proof', async () => {
+  mutate(
+    source,
+    `INSERT INTO strategic_decisions(id,context_id,decision_text,mission_id,created_at,evidence)
+     VALUES(9,'master_context','Build on the earlier choice','m1',datetime('now'),'[{"type":"decision","id":"1"}]')`
+  );
+  mutate(
+    target,
+    "INSERT INTO strategic_decisions(id,context_id,decision_text,created_at) VALUES(1,'master_context','Unrelated earlier target',datetime('now','-2 minutes'))"
+  );
+  const mapSpinOutRows = spinOutMapping.mapSpinOutRows;
+  const legacyMapping = jest
+    .spyOn(spinOutMapping, 'mapSpinOutRows')
+    .mockImplementation((snapshot, mapping, context) =>
+      mapSpinOutRows(snapshot, mapping, context, { preserveDecisionEvidence: true })
+    );
+  try {
+    await pending();
+  } finally {
+    legacyMapping.mockRestore();
+  }
+  const before = rows(target, 'SELECT id,evidence FROM strategic_decisions ORDER BY id') as {
+    id: number;
+    evidence: string | null;
+  }[];
+  expect(before).toEqual([
+    { id: 1, evidence: null },
+    { id: 2, evidence: expect.any(String) },
+    {
+      id: 3,
+      evidence: JSON.stringify([
+        { type: 'decision', id: '1' },
+        { type: LEGACY.evidenceType, id: 'rbook://operator/umbrella#decision-9' },
+      ]),
+    },
+  ]);
+  originalSource();
+
+  mutate(target, "UPDATE strategic_decisions SET evidence='[]' WHERE id=3");
+  const refused = await run();
+  expect(refused.error?.message).toMatch(/Committed target rows.*changed; source marking refused/);
+  originalSource();
+  dbUse(target, (db) =>
+    db.prepare('UPDATE strategic_decisions SET evidence=? WHERE id=3').run(before[2].evidence)
+  );
+
+  const resumed = await run();
+  expect(resumed.error).toBeUndefined();
+  expect(resumed.success).toBe(true);
+  expect(rows(target, 'SELECT id,evidence FROM strategic_decisions ORDER BY id')).toEqual(before);
+  expect(rows(source, 'SELECT status FROM missions ORDER BY id')).toEqual([
+    { status: 'Dropped' },
+    { status: 'Dropped' },
+  ]);
+
+  const legacyDecision = await rbookDecisionsShow({ projectRoot: target, decisionId: 3 });
+  const unrelatedDecision = await rbookDecisionsShow({ projectRoot: target, decisionId: 1 });
+
+  const onward = path.join(dir, 'onward');
+  seedRbookDb(onward, { projectId: 'onward' });
+  ProjectGraphRegistry.getInstance().register({
+    project_id: 'target',
+    store_path: target,
+    name: 'First destination',
+  });
+  mutate(
+    onward,
+    "INSERT INTO strategic_decisions(id,context_id,decision_text,created_at) VALUES(1,'master_context','Unrelated onward destination',datetime('now','-3 minutes'))"
+  );
+  const recopied = await spinOut({
+    from: target,
+    to: onward,
+    missionIds: ['m1', 'm2'],
+    decisionIds: [1],
+    apply: true,
+  });
+  expect(recopied.error).toBeUndefined();
+  const onwardDecision = rows(
+    onward,
+    "SELECT id,evidence FROM strategic_decisions WHERE decision_text='Build on the earlier choice'"
+  ) as { id: number; evidence: string }[];
+  expect(onwardDecision).toHaveLength(1);
+  const onwardEvidence = JSON.parse(onwardDecision[0].evidence);
+  expect(onwardEvidence).toContainEqual({ type: 'decision', id: '1' });
+  expect(onwardEvidence).not.toContainEqual(
+    expect.objectContaining({ decisionEvidenceMapped: expect.anything() })
+  );
+  const onwardShow = await rbookDecisionsShow({
+    projectRoot: onward,
+    decisionId: onwardDecision[0].id,
+  });
+  expect(legacyDecision.success).toBe(true);
+  expect(legacyDecision.data).not.toHaveProperty('buildsOn');
+  expect(unrelatedDecision.success).toBe(true);
+  expect(unrelatedDecision.data).not.toHaveProperty('builtOnBy');
+  expect(onwardShow.success).toBe(true);
+  expect(onwardShow.data).not.toHaveProperty('buildsOn');
+});
+
+it('rejects an inherited remap marker after an older client copies the decision again', async () => {
+  mutate(
+    source,
+    `INSERT INTO strategic_decisions(id,context_id,decision_text,mission_id,created_at,evidence)
+     VALUES(9,'master_context','Build across versions','m1',datetime('now'),'[{"type":"decision","id":"1"}]')`
+  );
+  expect((await run()).success).toBe(true);
+  const firstShow = await rbookDecisionsShow({ projectRoot: target, decisionId: 2 });
+  expect(firstShow.data).toMatchObject({ buildsOn: [{ id: 1 }] });
+
+  const onward = path.join(dir, 'onward');
+  seedRbookDb(onward, { projectId: 'onward' });
+  ProjectGraphRegistry.getInstance().register({
+    project_id: 'target',
+    store_path: target,
+    name: 'First destination',
+  });
+  mutate(
+    onward,
+    "INSERT INTO strategic_decisions(id,context_id,decision_text,created_at) VALUES(1,'master_context','Unrelated older target',datetime('now','-2 minutes'))"
+  );
+  const mapSpinOutRows = spinOutMapping.mapSpinOutRows;
+  const oldClient = jest
+    .spyOn(spinOutMapping, 'mapSpinOutRows')
+    .mockImplementation((snapshot, mapping, context) =>
+      mapSpinOutRows(snapshot, mapping, context, { preserveDecisionEvidence: true })
+    );
+  try {
+    expect(
+      (await spinOut({ from: target, to: onward, missionIds: ['m1', 'm2'], apply: true })).success
+    ).toBe(true);
+  } finally {
+    oldClient.mockRestore();
+  }
+
+  const onwardShow = await rbookDecisionsShow({ projectRoot: onward, decisionId: 3 });
+  expect(onwardShow.success).toBe(true);
+  expect(onwardShow.data).not.toHaveProperty('buildsOn');
+  expect(onwardShow.data).toHaveProperty('unresolvedBuildsOn', 1);
+  const collision = await rbookDecisionsShow({ projectRoot: onward, decisionId: 1 });
+  expect(collision.success).toBe(true);
+  expect(collision.data).not.toHaveProperty('builtOnBy');
+  const historical = await rbookDecisionsShow({ projectRoot: target, decisionId: 2 });
+  expect(historical.data).toMatchObject({ buildsOn: [{ id: 1 }] });
+
+  const final = path.join(dir, 'final');
+  seedRbookDb(final, { projectId: 'final' });
+  ProjectGraphRegistry.getInstance().register({
+    project_id: 'onward',
+    store_path: onward,
+    name: 'Legacy destination',
+  });
+  const finalCopy = await spinOut({
+    from: onward,
+    to: final,
+    missionIds: ['m1', 'm2'],
+    decisionIds: [1],
+    apply: true,
+  });
+  expect(finalCopy.success).toBe(true);
+  const finalRow = rows(
+    final,
+    "SELECT id,evidence FROM strategic_decisions WHERE decision_text='Build across versions'"
+  ) as { id: number; evidence: string }[];
+  expect(JSON.parse(finalRow[0].evidence)).toContainEqual({ type: 'decision', id: '1' });
+  const finalShow = await rbookDecisionsShow({ projectRoot: final, decisionId: finalRow[0].id });
+  expect(finalShow.success).toBe(true);
+  expect(finalShow.data).not.toHaveProperty('buildsOn');
+  expect(finalShow.data).toHaveProperty('unresolvedBuildsOn', 1);
 });
 
 it('reports only affected sprints left entirely parked and resolves every provenance entry through the source graph', async () => {

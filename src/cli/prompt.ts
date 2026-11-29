@@ -19,6 +19,7 @@ import { recallLaterPrompt, skipLaterPrompt } from './later-prompt-recall';
 import type { PreparedOffer } from './drafts-hook';
 import { harnessPrompt } from './prompt-origin';
 import { observeDrafts } from './telemetry';
+import { cliCommand } from '../utils/cli-remedy';
 
 /** The recalled decisions within the cap, their conflict marks naming a field where that fits. */
 export function renderFirstPrompt(
@@ -100,13 +101,22 @@ export async function run(ctx: HookVerbContext): Promise<string | HookDelivery |
       // carve-out proposals table, so it is classified as the write it is (the plan critic, N8).
       offer = (
         await captureToolCall('write', async () =>
-          drafts.prepareOffer({
-            dbPath: store.dbPath,
-            rawSessionId,
-            message: ctx.input.prompt ?? '',
-            env: ctx.io.env,
-            deadlineAtMs,
-          })
+          drafts.prepareOffer(
+            {
+              dbPath: store.dbPath,
+              rawSessionId,
+              message: ctx.input.prompt ?? '',
+              env: ctx.io.env,
+              deadlineAtMs,
+            },
+            {
+              projectRoot: store.projectRoot,
+              command:
+                ctx.hookSource === 'rbook-plugin' || ctx.hookSource === 'rbook-codex-plugin'
+                  ? cliCommand()
+                  : undefined,
+            }
+          )
         )
       ).value;
     } catch (error) {

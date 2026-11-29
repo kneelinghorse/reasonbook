@@ -384,8 +384,9 @@ const EXPECTED_WRITER_KEYS: readonly WriterKeySite[] = sortSourceSites([
     // s98-m09: down 12 lines (capture validates before its handler); writer and key unchanged.
     // s108-m02: down 6 lines (capture passes --check-after and refuses it bare); writer and key
     // unchanged.
+    // s112-m05: down 2 lines after bounding the CLI capture refusal. The key is unchanged.
     file: 'cli/commands.ts',
-    line: 395,
+    line: 397,
     role: 'ambient',
     callee: 'metadata.execute',
     key: 'AMBIENT_METADATA_KEY',

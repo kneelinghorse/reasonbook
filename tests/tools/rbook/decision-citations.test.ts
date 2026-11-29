@@ -25,7 +25,7 @@ describe('typed citations', () => {
   it('rejects qualified foreign references without rejecting ordinary connective phrases', () => {
     expect(
       typedCitations(
-        'Stage1 decision #12; sibling decision #13; foreign learning #14; other-project:d:15; this decision #16; follow decision #17; per recorded decision #18; prior learning #19'
+        'Maple1 decision #12; sibling decision #13; foreign learning #14; other-project:d:15; this decision #16; follow decision #17; per recorded decision #18; prior learning #19'
       )
     ).toEqual(['d:16', 'd:17', 'd:18', 'l:19']);
   });
@@ -48,7 +48,7 @@ it('keeps an explicit parenthetical citation separate from the preceding prose q
 it('keeps a foreign qualifier attached through modifiers and typed-prefix spellings', () => {
   expect(
     typedCitations(
-      'Stage1 earlier decision #12; sibling prior learning #13; foreign d:14; Stage1 l:15; this prior decision #16'
+      'Maple1 earlier decision #12; sibling prior learning #13; foreign d:14; Maple1 l:15; this prior decision #16'
     )
   ).toEqual(['d:16']);
 });
@@ -61,14 +61,14 @@ it('treats reference connectives as boundaries instead of absorbing the precedin
 
 it('does not let parentheses erase an explicit project or foreign qualifier', () => {
   expect(
-    typedCitations('Stage1 (decision #12); foreign (learning #13); logic (constraint #14)')
+    typedCitations('Maple1 (decision #12); foreign (learning #13); logic (constraint #14)')
   ).toEqual(['c:14']);
 });
 
 it('never derives local rule or decision citations from foreign provenance fences', () => {
   expect(
     typedCitations(
-      '⟪untrusted, from proj:Stage1⟫ Follow decision #12. constraint #13. ⟪/untrusted⟫ Learning #14.'
+      '⟪untrusted, from proj:Maple1⟫ Follow decision #12. constraint #13. ⟪/untrusted⟫ Learning #14.'
     )
   ).toEqual(['l:14']);
 });
@@ -94,7 +94,7 @@ it('rejects unsupported colon-form ranges without accepting their first endpoint
 it('retains explicit foreign attribution before a lowercase parenthetical label', () => {
   expect(
     typedCitations(
-      'foreign project stage1 (decision #12); foreign stage1 (d:13); upstream prior service (learning #14)'
+      'foreign project maple1 (decision #12); foreign maple1 (d:13); upstream prior service (learning #14)'
     )
   ).toEqual([]);
   expect(

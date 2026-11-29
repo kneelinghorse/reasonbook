@@ -27,7 +27,7 @@ it('resolves typed and unique bare endpoints once, preferring typed evidence', (
 it('preserves code, foreign, unsupported-kind and list barriers for bare fallback', () => {
   expect(
     parse([
-      'PR #12, #13; feedback #12; rule #12; practice #13; constraint #12, #13; Stage1 decision #12; foreign #13; `#12`; [#13](https://x.test); d:12-14; #12.5; #9007199254740992',
+      'PR #12, #13; feedback #12; rule #12; practice #13; constraint #12, #13; Maple1 decision #12; foreign #13; `#12`; [#13](https://x.test); d:12-14; #12.5; #9007199254740992',
     ]).links
   ).toEqual([]);
 });
@@ -101,12 +101,12 @@ it('does not invent temporal membership for unknown collision timestamps', () =>
 it('blocks named foreign bare attributions and their lists while keeping ordinary local prose', () => {
   expect(
     parse([
-      'Stage1 #12',
+      'Maple1 #12',
       'TraceLab #12/#13',
       "TraceLab's prior #12, #13",
-      'project Stage1 #12',
+      'project Maple1 #12',
       'foreign #12 and #13',
-      "Stage1's decisions #12",
+      "Maple1's decisions #12",
       'TraceLab (learning #13)',
     ]).links
   ).toEqual([]);
@@ -120,7 +120,7 @@ it('blocks named foreign bare attributions and their lists while keeping ordinar
 
 it('uses the typed parser conservative qualifier policy for lowercase and possessive bare attributions', () => {
   expect(
-    parse(['stage1 #12', 'cmos-dashboard #12/#13', 'tracelab’s #12', 'tracelab prior #12, #13'])
+    parse(['maple1 #12', 'cmos-dashboard #12/#13', 'tracelab’s #12', 'tracelab prior #12, #13'])
       .links
   ).toEqual([]);
   expect(
@@ -136,12 +136,12 @@ it('keeps known citation connectives from absorbing an earlier prose subject', (
       'ordinary notes (see prior #12)',
     ]).links.map((edge) => edge.to_id)
   ).toEqual([12, 13]);
-  expect(parse(['foreign per #12', 'PR per #13', 'stage1 prior #12']).links).toEqual([]);
+  expect(parse(['foreign per #12', 'PR per #13', 'maple1 prior #12']).links).toEqual([]);
 });
 
 it('does not materialize local edges from foreign parenthetical or malformed bare ranges', () => {
   const result = parse([
-    'foreign project stage1 (decision #12)',
+    'foreign project maple1 (decision #12)',
     'upstream prior service (l:13)',
     '#12-13x',
     '#12–#13_bad',

@@ -14,6 +14,12 @@ import { prepareSpinOutRead } from './spin-out-read';
 import type { RbookDatabaseClient } from './client';
 import type { RbookToolResult } from './types';
 import { HybridRetriever } from './fts5-retriever';
+import {
+  buildsOnCandidateIds,
+  buildsOnTargets,
+  orderBuildsOn,
+  readBuildsOnRows,
+} from './decision-builds-on-ranking';
 import { extractKeywords } from './supersession-detection';
 import { previewText } from './text-preview';
 import {
@@ -22,6 +28,8 @@ import {
   type DecisionTextRow,
 } from './decision-fields';
 import { recordStoreUpkeepNote } from './tool-call-context';
+import { clientQuery } from './record-conflict-marks';
+import { getProjectId } from './project-id';
 
 const MAX_RELEVANT_DECISIONS = 5;
 const MIN_RELEVANCE_KEYWORDS = 2;
@@ -58,6 +66,9 @@ export interface RelevantDecision {
 
   /** Evidence references (JSON array of TraceLab refs) */
   evidence: string | null;
+
+  /** Verified local decision evidence, for mission-start context. */
+  buildsOn?: number[];
 
   /** Number of keyword matches */
   relevanceScore: number;
@@ -96,9 +107,10 @@ export async function findRelevantDecisions(
 
   if (!results.length) return [];
   const columns = client.getMany<{ name: string }>('PRAGMA table_info(strategic_decisions)');
+  const names = new Set(columns.data?.map((c) => c.name) ?? []);
   const rich: RbookToolResult<(DecisionTextRow & { id: number })[]> = columns.success
     ? client.getMany<DecisionTextRow & { id: number }>(
-        `SELECT id,decision_text,${decisionTextProjection(new Set(columns.data?.map((c) => c.name) ?? []))}
+        `SELECT id,decision_text,${decisionTextProjection(names)}
      FROM strategic_decisions WHERE id IN (${results.map(() => '?').join(',')})`,
         results.map((r) => Number(r.id))
       )
@@ -112,7 +124,7 @@ export async function findRelevantDecisions(
   }
   const visibility = prepareSpinOutRead(client);
   const fullTexts = new Map((rich.data ?? []).map((row) => [row.id, composeDecisionText(row)]));
-  return results
+  const relevant: RelevantDecision[] = results
     .filter((r) => !visibility.hidden('decision', r.id))
     .map((r) => {
       const preview = previewText(r.text);
@@ -131,6 +143,53 @@ export async function findRelevantDecisions(
       };
     })
     .filter((d) => d.relevanceScore >= MIN_RELEVANCE_KEYWORDS);
+  const targetIds = [...new Set(relevant.flatMap((row) => buildsOnCandidateIds(row, visibility)))];
+  if (!targetIds.length) return relevant;
+  try {
+    const projectId = getProjectId(client);
+    const targets = new Map(
+      readBuildsOnRows(clientQuery(client), names, targetIds).map((row) => [row.id, row])
+    );
+    const created = new Map(results.map((row) => [Number(row.id), row.createdAt]));
+    const links = new Map<number, number[]>();
+    for (const row of relevant) {
+      const buildsOn = buildsOnTargets(
+        {
+          id: row.id,
+          project_id: row.projectId,
+          created_at: created.get(row.id) ?? null,
+          superseded_by: null,
+          evidence: row.evidence,
+        },
+        targets,
+        projectId,
+        visibility
+      );
+      if (buildsOn.length) {
+        links.set(row.id, buildsOn);
+        row.buildsOn = buildsOn;
+      }
+    }
+    return orderBuildsOn(relevant, links);
+  } catch {
+    const warning = 'DECISION_BUILDS_ON_READ_FAILED: mission context keeps its original order.';
+    recordStoreUpkeepNote(warning);
+    console.error(warning);
+    return relevant;
+  }
+}
+
+/** Decision evidence renders as verified builds-on links, with other evidence entries retained. */
+export function otherMissionEvidence(evidence: string): string | null {
+  try {
+    const decoded: unknown = JSON.parse(evidence);
+    if (!Array.isArray(decoded)) return evidence;
+    const other = decoded.filter((entry) => entry?.type !== 'decision');
+    if (other.length === decoded.length) return evidence;
+    return other.length ? JSON.stringify(other) : null;
+  } catch {
+    return evidence;
+  }
 }
 
 /**

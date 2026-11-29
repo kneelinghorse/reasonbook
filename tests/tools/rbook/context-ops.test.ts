@@ -93,6 +93,11 @@ function createTestDb(): TestDb {
       status TEXT NOT NULL DEFAULT 'active',
       created_at TEXT NOT NULL
     );
+    CREATE TABLE next_steps (
+      id INTEGER PRIMARY KEY, content TEXT, status TEXT, created_at TEXT
+    );
+    INSERT INTO next_steps (content, status, created_at)
+    VALUES ('Step 1', 'pending', datetime('now')), ('Step 2', 'completed', datetime('now'));
     INSERT INTO strategic_decisions (decision_text, status, created_at)
     VALUES
       ('Use TypeScript', 'active', '2024-01-10T10:00:00Z'),
@@ -249,7 +254,10 @@ describe('rbook_context_view', () => {
       expect(agg?.decisions).toContain('Use TypeScript');
       expect(agg?.constraints).toContain('No external services');
       expect(agg?.learnings).toContain('Finding 1');
-      expect(agg?.nextSteps).toContain('Step 1');
+      expect(agg?.nextSteps).toEqual(['n:1 Step 1']);
+      expect(result.data?.projectContext?.content.working_memory).toMatchObject({
+        next_steps: ['Step 1', 'Step 2'],
+      });
     });
 
     it('should return updatedAt timestamps', async () => {

@@ -185,7 +185,9 @@ export const rbookSessionSchema = z
     evidence: z
       .array(z.object({ type: z.string(), id: z.string() }))
       .optional()
-      .describe('Array of TraceLab evidence references [{type, id}] for decision captures'),
+      .describe(
+        'References [{type, id}] for a decision capture. Use {type:"decision", id:"123"} to build on decision 123 in the same project. TraceLab references cite research.'
+      ),
     citesLearningIds: z
       .array(z.number().int().positive())
       .optional()
@@ -325,7 +327,8 @@ export const rbookSessionToolDefinition = {
           },
           required: ['type', 'id'],
         },
-        description: 'Array of TraceLab evidence references [{type, id}] for decision captures',
+        description:
+          'References [{type, id}] for a decision capture. Use {type:"decision", id:"123"} to build on decision 123 in the same project. TraceLab references cite research.',
       },
       citesLearningIds: {
         type: 'array',

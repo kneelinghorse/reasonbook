@@ -21,6 +21,7 @@ import {
   readExcerpt,
 } from '../../../src/tools/rbook/draft-runtime';
 import { DRAFTS_ASK } from '../../../src/tools/rbook/digest-v2';
+import { remedyCommand } from '../../../src/utils/cli-remedy';
 import { rbookDecisions } from '../../../src/tools/rbook/rbook-decisions';
 import { setExternalSessionOwner } from '../../../src/tools/rbook/session-owner';
 import { reidentifyRbookTestStore, seedRbookDb } from '../../helpers/seedRbookDb';
@@ -90,13 +91,19 @@ describe('answered decisions are connected privately and open choices are asked 
     await hook('prompt', { prompt: 'Let us look at the export command', prompt_id: 'a' });
     const reminder = await hook('prompt', { prompt: 'Now the import command', prompt_id: 'b' });
     expect(reminder).toContain('Still pending: P1');
-    expect(reminder).toContain('drafts settle --draft P1 --decision N --project-root DIR');
+    expect(reminder).toContain(
+      `${remedyCommand()} drafts settle --draft P<n> --decision N --project-root '${projectRoot}'`
+    );
+    expect(reminder).toMatch(/unless a recorded decision already answers it/i);
     expect(reminder).toContain(QUESTION);
     expect(reminder).not.toContain('Settled:');
   });
 
   it('the digest’s ask', () => {
-    expect(DRAFTS_ASK).toContain('drafts settle --draft');
+    expect(DRAFTS_ASK).toMatch(/^For a decision draft,/);
+    expect(DRAFTS_ASK).toContain('If a recorded decision answers it');
+    expect(DRAFTS_ASK).toContain('settle with the command a reminder or a refusal prints');
+    expect(DRAFTS_ASK).toContain('Unbound: get a named choice before recording');
     expect(DRAFTS_ASK).toContain(QUESTION);
     expect(DRAFTS_ASK).not.toContain('Settled:');
   });
@@ -108,8 +115,10 @@ describe('answered decisions are connected privately and open choices are asked 
     const result = await rbookDecisions({ action: 'record', fromDraft: 'P1', projectRoot });
     expect(result.error?.code).toBe('APPROVAL_REQUIRED');
     const suggestion = result.error?.suggestion ?? '';
-    expect(suggestion).toContain('drafts settle --draft P1 --decision N --project-root DIR');
-    expect(suggestion).toContain(QUESTION);
+    expect(suggestion).toContain(
+      `${remedyCommand()} drafts settle --draft P1 --decision N --project-root '${projectRoot}'`
+    );
+    expect(result.error?.message).toContain(QUESTION);
     expect(suggestion).not.toContain('Settled:');
     // Within error-bounds.ts's limit, so no layer cuts it to a preview.
     expect(JSON.stringify(suggestion).length).toBeLessThanOrEqual(512);
@@ -126,7 +135,7 @@ describe('answered decisions are connected privately and open choices are asked 
     setExternalSessionOwner('other-hooked-session');
     const result = await rbookDecisions({ action: 'record', fromDraft: 'P1', projectRoot });
     expect(result.error?.code).toBe('APPROVAL_REQUIRED');
-    expect(result.error?.suggestion).toMatch(/without fromDraft/i);
+    expect(result.error?.message).toMatch(/without fromDraft/i);
   });
 
   it('the record-decision skill', () => {
@@ -134,11 +143,14 @@ describe('answered decisions are connected privately and open choices are asked 
       path.join(__dirname, '../../../plugins/reasonbook/skills/record-decision/SKILL.md'),
       'utf8'
     );
-    expect(skill).toContain('drafts settle --draft');
+    expect(skill).toContain('exact settle command a refusal or reminder prints');
     expect(skill).toContain(QUESTION);
     expect(skill).toMatch(/shell|CLI is unavailable/);
     expect(skill).not.toMatch(/name it to the operator.*draft P<n>/);
     expect(skill).toMatch(/`settled`,\s+which is a draft's mode and never a decision's/);
+    expect(skill).toMatch(
+      /refuses the pair,[\s\S]*leave the draft pending\s+until it expires; do not ask the operator about\s+it again/
+    );
   });
 });
 

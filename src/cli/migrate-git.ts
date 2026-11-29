@@ -95,9 +95,17 @@ export interface GitContext {
 }
 
 /** The nearest folder at or above root that holds a .git entry, as git looks for one. */
-export function gitMarker(root: string): string | null {
+export function gitMarker(
+  root: string,
+  options: { readonly boundary?: string; readonly ignore?: string } = {}
+): string | null {
   for (let folder = path.resolve(root); ; folder = path.dirname(folder)) {
-    if (fs.lstatSync(path.join(folder, '.git'), { throwIfNoEntry: false })) return folder;
+    if (folder === options.boundary) return null;
+    if (
+      folder !== options.ignore &&
+      fs.lstatSync(path.join(folder, '.git'), { throwIfNoEntry: false })
+    )
+      return folder;
     if (path.dirname(folder) === folder) return null;
   }
 }

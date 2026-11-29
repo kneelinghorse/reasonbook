@@ -15,6 +15,7 @@ import { storedTimeMs } from './stored-time';
 import { previewText } from './text-preview';
 import { getProjectId } from './project-id';
 import { markConflicts, rawQuery } from './record-conflict-marks';
+import { rankSelectedBuildsOn } from './decision-builds-on-ranking';
 import type { RbookDatabaseClient, QueryParams } from './client';
 import type { RbookToolResult } from './types';
 
@@ -102,7 +103,8 @@ export function recallFirstPrompt(
     localProjectId = getProjectId(identityReader);
     const where = [cols.has('status') ? "(d.status IS NULL OR d.status <> 'superseded')" : '1'];
     const params: (string | null)[] = [];
-    const visible = prepareSpinOutRead(identityReader).predicate('decision', 'd.id');
+    const spinOut = prepareSpinOutRead(identityReader);
+    const visible = spinOut.predicate('decision', 'd.id');
     where.push(visible.sql);
     params.push(...visible.params);
     if (cols.has('project_id')) {
@@ -177,8 +179,11 @@ export function recallFirstPrompt(
         via: citation?.via ?? [],
       };
     });
+    const read = rawQuery(db);
+    const ordered = rankSelectedBuildsOn(read, cols, items, localProjectId, spinOut);
+    deadline(options);
     return {
-      items: markConflicts(rawQuery(db), items),
+      items: markConflicts(read, ordered),
       localProjectId,
       warnings: citations.warnings,
       available: true,

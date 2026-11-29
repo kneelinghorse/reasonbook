@@ -166,6 +166,19 @@ it('fills only rows without a boolean from /me, never claiming one /me marks nei
   expect(warnings).toEqual([]);
 });
 
+it('keeps an id-less directory entry foreign even when /me marks another id-less entry as owned', async () => {
+  const address = 'rbook://another-owner/uncatalogued';
+  directory = [{ name: 'uncatalogued', slug: 'uncatalogued', owner: 'another-owner', address }];
+  me.projects = [{ name: 'mine', address: 'rbook://tester/mine', isOwner: true }];
+
+  const { byId, warnings } = await directoryAnswer();
+
+  expect(paths).toContain('/api/projects/me');
+  expect(byId.get('')).toMatchObject({ address, provenance: { trust: 'foreign' } });
+  expect(byId.get('')).not.toHaveProperty('isOwner');
+  expect(warnings).toEqual([]);
+});
+
 // At 7d7a3c28, with /me failing, rows kept the directory route's isOwner under a warning that said none
 // was claimed as yours (s109-m05's critic round 1, finding 1).
 it('with /me failing, claims no unmarked row as yours, and its warning covers only those rows', async () => {

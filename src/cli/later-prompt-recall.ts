@@ -15,6 +15,7 @@ import type { RbookDatabaseClient, QueryParams } from '../tools/rbook/client';
 import type { RbookToolResult } from '../tools/rbook/types';
 import type { RecallItem, RecallResult } from '../tools/rbook/first-prompt-recall';
 import { markConflicts, rawQuery } from '../tools/rbook/record-conflict-marks';
+import { rankSelectedBuildsOn } from '../tools/rbook/decision-builds-on-ranking';
 import { previewText } from '../tools/rbook/text-preview';
 
 export const LATER_MIN_KEYWORD_MATCHES = 3;
@@ -79,7 +80,8 @@ export function recallLaterPrompt(
     });
     if (!keywords.length) return empty();
     const match = keywords.map((word) => `"${word.replace(/"/g, '""')}"`).join(' OR ');
-    const visible = prepareSpinOutRead(spinOutSqliteReader(db)).predicate('decision', 'd.id');
+    const spinOut = prepareSpinOutRead(spinOutSqliteReader(db));
+    const visible = spinOut.predicate('decision', 'd.id');
     const where = [
       visible.sql,
       columns.has('status') ? "(d.status IS NULL OR d.status <> 'superseded')" : '1',
@@ -125,8 +127,11 @@ export function recallLaterPrompt(
       if (items.length === 3) break;
     }
     check();
+    const read = rawQuery(db);
+    const ordered = rankSelectedBuildsOn(read, columns, items, localProjectId, spinOut);
+    check();
     return {
-      items: markConflicts(rawQuery(db), items),
+      items: markConflicts(read, ordered),
       localProjectId,
       warnings: [],
       available: true,

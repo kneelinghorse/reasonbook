@@ -17,7 +17,7 @@ import { acknowledgeUnkept, readUnkept } from '../tools/rbook/draft-runtime-unke
 import { drainDeclines } from './drafts-decline';
 import { bindPrompt, type PromptOptions } from './drafts-prompt-binding';
 import { unkeptNotes } from './drafts-unkept-notes';
-import { renderOffer } from './drafts-offer-text';
+import { renderOffer, type OfferRemedyTarget } from './drafts-offer-text';
 
 export { OFFER_TEXT_MAX } from './drafts-offer-text';
 export const OFFERS_PER_START = 3;
@@ -89,7 +89,7 @@ function notesOnly(
  * `commit`. Writes: the session's runtime words and window, and in the store a decline or a first
  * offer's time (the prompt hook's one store write, named in SECURITY.md).
  */
-export function prepareOffer(options: PromptOptions): PreparedOffer {
+export function prepareOffer(options: PromptOptions, target?: OfferRemedyTarget): PreparedOffer {
   if (isReadOnlyAgentSession(options.env)) return NO_OFFER;
   const now = options.now ?? Date.now();
   const session = harnessSessionHash(options.rawSessionId);
@@ -133,7 +133,15 @@ export function prepareOffer(options: PromptOptions): PreparedOffer {
       text,
       ids: offeredIds,
       positions,
-    } = renderOffer(unkeptNotes(read), bound, carried, reminders, reply, binding.retainedDecline);
+    } = renderOffer(
+      unkeptNotes(read),
+      bound,
+      carried,
+      reminders,
+      reply,
+      binding.retainedDecline,
+      target
+    );
     if (!text) return NO_OFFER;
     checkDeadline(options.deadlineAtMs);
     let committed = false;

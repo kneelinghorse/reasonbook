@@ -41,7 +41,7 @@ function createMockDashboardClient() {
   };
 
   client.resolveAddress.mockResolvedValue(
-    createSuccess({ resolved: true, projectName: 'oods-foundry' })
+    createSuccess({ resolved: true, projectName: 'loom-foundry' })
   );
   client.getMyProjects.mockResolvedValue(
     createSuccess({
@@ -60,8 +60,8 @@ function createMockDashboardClient() {
         },
         {
           id: 'ddb34d24-30e3-4eb3-b13c-20b106a75970',
-          name: 'stage1',
-          address: 'rbook://derek/stage1',
+          name: 'maple1',
+          address: 'rbook://derek/maple1',
           owner: 'derek',
         },
       ],
@@ -86,7 +86,7 @@ function createMockDashboardClient() {
 
 describe('multi-project attribution', () => {
   let rbookMcpProject: SeededRbookProject;
-  let stage1Project: SeededRbookProject;
+  let maple1Project: SeededRbookProject;
 
   beforeEach(async () => {
     jest.clearAllMocks();
@@ -100,20 +100,20 @@ describe('multi-project attribution', () => {
       },
       'multi-project-rbook-'
     );
-    stage1Project = await createSeededRbookProject(
+    maple1Project = await createSeededRbookProject(
       {
-        projectName: 'Stage1',
-        projectId: 'stage1',
-        slug: 'stage1',
+        projectName: 'Maple1',
+        projectId: 'maple1',
+        slug: 'maple1',
         dashboardProjectId: 'ddb34d24-30e3-4eb3-b13c-20b106a75970',
-        rbookAddress: 'rbook://derek/stage1',
+        rbookAddress: 'rbook://derek/maple1',
       },
-      'multi-project-stage1-'
+      'multi-project-maple1-'
     );
   });
 
   afterEach(async () => {
-    await Promise.all([rbookMcpProject.cleanup(), stage1Project.cleanup()]);
+    await Promise.all([rbookMcpProject.cleanup(), maple1Project.cleanup()]);
   });
 
   it('different stores keep their registered sender IDs without consulting the dashboard directory', async () => {
@@ -132,7 +132,7 @@ describe('multi-project attribution', () => {
       )
       .mockResolvedValueOnce(
         createSuccess({
-          id: 'msg-stage1',
+          id: 'msg-maple1',
           type: 'question',
           summary: 'Second send',
           status: 'pending',
@@ -143,14 +143,14 @@ describe('multi-project attribution', () => {
     const first = await rbookMessage({
       action: 'send',
       projectRoot: rbookMcpProject.projectRoot,
-      targetAddress: 'rbook://derek/oods-foundry',
+      targetAddress: 'rbook://derek/loom-foundry',
       type: 'question',
       summary: 'First send',
     });
     const second = await rbookMessage({
       action: 'send',
-      projectRoot: stage1Project.projectRoot,
-      targetAddress: 'rbook://derek/oods-foundry',
+      projectRoot: maple1Project.projectRoot,
+      targetAddress: 'rbook://derek/loom-foundry',
       type: 'question',
       summary: 'Second send',
     });
@@ -169,7 +169,7 @@ describe('multi-project attribution', () => {
       2,
       expect.objectContaining({
         senderProjectId: 'ddb34d24-30e3-4eb3-b13c-20b106a75970',
-        senderAddress: 'rbook://derek/stage1',
+        senderAddress: 'rbook://derek/maple1',
       })
     );
   });

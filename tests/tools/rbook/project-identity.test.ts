@@ -266,12 +266,12 @@ describe('backfillUnknownRbookAddress', () => {
     const db = new Database(dbPath);
     db.exec(`
       INSERT INTO metadata (key, value)
-      VALUES ('project_name', 'Stage1'), ('dashboard_slug', 'stage1'), ('owner', 'derek');
+      VALUES ('project_name', 'Maple1'), ('dashboard_slug', 'maple1'), ('owner', 'derek');
       INSERT INTO contexts (id, source_path, content, updated_at)
       VALUES (
         'project_identity',
         'rbook/contexts/project-identity.json',
-        '{"project_id":"stage1","project_name":"Stage1","${LEGACY.identityAddressKey}":"${LEGACY.addressScheme}derek/stage1-2","platform":"aquex.ai","domain":"","project_type":"build","tier":"build","status":"active_development","description":"","objectives":[],"related_projects":[],"foundational_docs":[],"tracelab_refs":[],"type_fields":{},"identity_contract_version":"v1","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-01-01T00:00:00Z"}',
+        '{"project_id":"maple1","project_name":"Maple1","${LEGACY.identityAddressKey}":"${LEGACY.addressScheme}derek/maple1-2","platform":"aquex.ai","domain":"","project_type":"build","tier":"build","status":"active_development","description":"","objectives":[],"related_projects":[],"foundational_docs":[],"tracelab_refs":[],"type_fields":{},"identity_contract_version":"v1","created_at":"2025-01-01T00:00:00Z","updated_at":"2025-01-01T00:00:00Z"}',
         datetime('now')
       );
     `);
@@ -280,11 +280,11 @@ describe('backfillUnknownRbookAddress', () => {
 
     const result = backfillUnknownRbookAddress(client);
     expect(result.rewritten).toBe(false);
-    expect(result.previous).toBe('rbook://derek/stage1-2');
-    expect(result.next).toBe('rbook://derek/stage1-2');
+    expect(result.previous).toBe('rbook://derek/maple1-2');
+    expect(result.next).toBe('rbook://derek/maple1-2');
 
     const identity = getProjectIdentity(client);
-    expect(identity?.rbook_address).toBe('rbook://derek/stage1-2');
+    expect(identity?.rbook_address).toBe('rbook://derek/maple1-2');
   });
 
   it('Sprint 65 m02: leaves a manually flipped fork address (rbook://derek/cmos-mcp-pro) alone', async () => {

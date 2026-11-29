@@ -121,16 +121,17 @@ or decline.
   proposal is too long to repeat within that limit, offer a shorter decision for confirmation.
 
 **When a recorded decision already answers a pending decision draft**, read the existing
-decision and draft privately. With the full edition installed, run
-`reasonbook drafts settle --draft P<n> --decision N --project-root DIR` with their identifiers
-and project directory. Add `--dry-run` to preview. Check the returned outcome and recorded target.
+decision and draft privately. Run the exact settle command a refusal or reminder prints in the
+shell with their identifiers and project directory. Add `--dry-run` to preview. Check the returned
+outcome and recorded target.
 A successful link marks the draft `settled`, which is a draft's mode and never a decision's.
 The command checks the identities, timing and wording. It may decline a link whose meaning is
 clear to a person. If the CLI is unavailable or refuses the pair, report a settlement only if a
-receipt confirms one. Resolve any open choice with the operator in ordinary words. For a clear
-answer, use the normal recording workflow. Where hooks run, the next prompt also reports draft
-lines that took no effect. Explain any choice the operator still needs to make. When the prompt
-reports omitted entries, rely only on the individual drafts and reasons it actually shows.
+receipt confirms one, and leave the draft pending until it expires; do not ask the operator about
+it again. Ask in ordinary words only about a choice no recorded decision answers. Where hooks run,
+the next prompt also reports draft lines that took no effect. Explain any choice the operator still
+needs to make. When the prompt reports omitted entries, rely only on the individual drafts and reasons
+it actually shows.
 
 A draft ends approved (recorded with `fromDraft`), declined, replaced by a revision, expired, or
 answered, by a record that covered it automatically or by a settle that named it. Only a Would
@@ -154,9 +155,10 @@ A headline over 600 UTF-16 units warns but still records; split separate choices
 these fields. Approved drafts are exempt from that headline warning. A `fromDraft` call cannot
 add mode or these fields because they were not part of the approved draft.
 
-Add `missionId` when the choice belongs to a mission, and use structured `evidence` only for real
-TraceLab references supported by the tool. Put ordinary source paths and URLs in `context` or
-`consequences`. With the package installed globally, the CLI uses the same handler:
+Add `missionId` when the choice belongs to a mission. When a choice builds on decision 123 in the
+same project, pass `evidence=[{type: "decision", id: "123"}]`. The earlier decision keeps its status.
+For research, pass supported TraceLab references in the same array. Put ordinary source paths and
+URLs in `context` or `consequences`. With the package installed globally, the CLI uses the same handler:
 `reasonbook decisions record --session-id <harness-id> --content "<headline>" --context "<why>" --mode autonomous`.
 Pass `--alternatives` and `--deciders` as JSON arrays; `--project-root` selects the store and
 `--format json` returns the structured receipt. A retry preserves existing metadata; if supplied

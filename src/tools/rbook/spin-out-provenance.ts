@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // ABOUTME: Preserve exact approval and reference values separately from the new copy's local identity.
-// ABOUTME: Evidence and mission metadata point back to the unchanged source record and its store.
+// ABOUTME: Evidence follows copied local decisions and retains source addresses for provenance.
 import { isSpinOutReferenceColumn } from './spin-out-columns';
-import { spinOutSourceAddress } from './spin-out-citations';
+import { sourceLocal, spinOutSourceAddress } from './spin-out-citations';
+import { decisionEvidenceId } from './decision-builds-on';
 import { LEGACY } from '../../intelligence/legacy-compat';
 import type {
   SpinOutSourceRow,
@@ -47,7 +48,8 @@ export function spinOutProvenance(
 export function spinOutEvidence(
   value: SpinOutSqlValue,
   row: SpinOutSourceRow,
-  context: SpinOutMappingContext
+  context: SpinOutMappingContext,
+  localMapping?: (kind: 'decision', id: number) => SpinOutIdMapping | undefined
 ): string {
   let original: unknown[] = [];
   if (typeof value === 'string' && value.length) {
@@ -58,11 +60,31 @@ export function spinOutEvidence(
       original = [{ type: 'source-evidence', id: value }];
     }
   }
+  const local = sourceLocal(row.values.project_id, context.source.projectId);
+  let decisionEvidenceMapped = false;
+  const evidence = localMapping
+    ? original.map((entry) => {
+        const decisionId = decisionEvidenceId(entry);
+        if (decisionId === undefined) return entry;
+        decisionEvidenceMapped = true;
+        const copied = local ? localMapping('decision', decisionId)?.target : undefined;
+        return {
+          ...(entry as Record<string, unknown>),
+          ...(copied?.kind === 'decision'
+            ? { id: String(copied.id) }
+            : {
+                type: 'decision-source',
+                id: spinOutSourceAddress(context.sourceUri, 'decision', decisionId),
+              }),
+        };
+      })
+    : original;
   return JSON.stringify([
-    ...original,
+    ...evidence,
     {
       type: LEGACY.evidenceType,
       id: spinOutSourceAddress(context.sourceUri, row.key.kind, row.key.id),
+      ...(decisionEvidenceMapped ? { decisionEvidenceMapped: context.operationId } : {}),
     },
   ]);
 }

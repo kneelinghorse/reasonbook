@@ -278,6 +278,29 @@ describe('the local stable digest', () => {
 
 // s93-m06: pending drafts get their own room, and a full digest still never throws because of them.
 describe('pending drafts in the digest', () => {
+  it.each([2, 5])(
+    'keeps the teaching above the fallback for %i pending drafts in a real store',
+    async (count) => {
+      for (let i = 0; i < count; i++)
+        write(
+          'INSERT INTO proposals(id,kind,text,created_at) VALUES(?,?,?,?)',
+          9998 + i,
+          i === 1 ? 'constraint' : 'decision',
+          'Keep a copy of the project export for reviewers.',
+          date()
+        );
+      const { text } = await render();
+      const heading = count === 2 ? 'Pending drafts:' : 'Pending drafts: (2 of 5)';
+      expect(text).toContain(`${heading}\n  • P9998 [decision]`);
+      expect(text).toContain('P9999 [constraint]');
+      expect(text).not.toContain('P10000');
+      expect(text).toContain('\nFor a decision draft, read drafts list.');
+      expect(text).toContain('If a recorded decision answers it');
+      expect(text).toContain('settle with the command a reminder or a refusal prints');
+      expect(text).toContain('Unbound: get a named choice before recording');
+    }
+  );
+
   const row = (id: string, chars: number) => ({
     id,
     text: `${'Decide a thing. '.repeat(chars / 16)}`,

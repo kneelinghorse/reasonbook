@@ -4,7 +4,7 @@
 
 import * as path from 'path';
 import { currentCodexRequest } from '../../codex-request-context';
-import { formatCliRemedy } from '../../utils/cli-remedy';
+import { formatCliRemedy, remedyCommand } from '../../utils/cli-remedy';
 import { sanitizeContentField } from '../../intelligence/content-sanitizer';
 import type { RbookDatabaseClient } from './client';
 import { CONTENT_FLOOR, draftCoverage, recordStatesDraft } from './draft-grammar';
@@ -33,6 +33,7 @@ import {
 } from './proposals';
 import { currentSessionOwner } from './session-owner';
 import { storedTimeMs } from './stored-time';
+import { currentToolProjectResolution } from './tool-call-context';
 import type { RbookToolError } from './types';
 
 export interface DraftEvaluation {
@@ -111,17 +112,38 @@ function notPending(
   };
 }
 
-/** The one refusal for a draft the operator has not plainly approved here; its remedy re-proposes. */
-function approvalRequired(draft: DraftRow, label: string, why: string): RbookToolError {
+/** The refusal for a draft the operator has not plainly approved here. */
+function approvalRequired(
+  draft: DraftRow,
+  label: string,
+  why: string,
+  projectRoot: string
+): RbookToolError {
   const codexRemedy = currentCodexRequest()
     ? ' Keep one Codex conversation running. Separate codex exec / codex exec resume runs end the session.'
     : '';
-  const again = (text: string) =>
-    `end a reply with "Would record${draft.kind === 'decision' ? '' : ` (${draft.kind})`}: ${text}" (revised if needed), and ask for “I approve this ${draft.kind}:” followed by the full choice.${codexRemedy}`;
-  const suggestion = (text: string): string =>
-    draft.kind === 'decision'
-      ? `Already answered? Privately use drafts settle --draft ${label} --decision N --project-root DIR. Read the full text with drafts list. Send it, a blank line and "${DRAFT_QUESTIONS.decision}". If unbound, require a named choice before recording without fromDraft. Choice begins "${text}".${codexRemedy}`
-      : `${again(text).charAt(0).toUpperCase()}${again(text).slice(1)}`;
+  let message = `Draft ${label} (${draft.kind}) was not recorded: ${why}`;
+  let suggestion = (text: string) =>
+    `End a reply with "Would record (${draft.kind}): ${text}" (revised if needed), and ask for “I approve this ${draft.kind}:” followed by the full choice.${codexRemedy}`;
+  if (draft.kind === 'decision') {
+    const verb = `drafts settle --draft ${label} --decision N`;
+    const prefix = 'If a recorded decision already answers it, try ';
+    let remedy = formatCliRemedy(verb, { projectRoot, resolvedBy: 'explicit' });
+    if (
+      projectRoot.length > 120 ||
+      JSON.stringify(prefix + remedy + '.' + codexRemedy).length > ERROR_FIELD_LIMIT
+    ) {
+      const hasProjectLine = currentToolProjectResolution() !== undefined;
+      const slot = hasProjectLine ? "the root on this answer's Project: line" : 'the project root';
+      remedy = `\`${remedyCommand()} ${verb} --project-root "<${slot}>"\` (POSIX shell)`;
+      message += hasProjectLine
+        ? ' Use the exact root on this answer’s Project: line, shell-quoted.'
+        : ' Use the exact project root, shell-quoted.';
+    }
+    message += ` If settlement refuses, leave the draft pending until it expires. For a choice still open, read the full text with drafts list. Send it, a blank line and "${DRAFT_QUESTIONS.decision}". If unbound, get a named choice before recording without fromDraft.`;
+    suggestion = (text) =>
+      `${prefix}${remedy}.${codexRemedy}${text ? ` Choice begins "${text}".` : ''}`;
+  }
   // A suggestion past error-bounds.ts's limit is cut to a short preview, which lost the Codex remedy
   // at the end: the draft's own words give way first, down to none, never the guidance. Control
   // characters, up to six characters each in JSON, are quoted as spaces (the budget's verifier, B1).
@@ -133,7 +155,7 @@ function approvalRequired(draft: DraftRow, label: string, why: string): RbookToo
     room -= 10;
   return {
     code: RBOOK_ERROR_CODES.APPROVAL_REQUIRED,
-    message: `Draft ${label} (${draft.kind}) was not recorded: ${why}`,
+    message,
     suggestion: suggestion(quoted.slice(0, Math.max(room, 0))),
   };
 }
@@ -289,7 +311,8 @@ export function evaluateDraft(
         error: approvalRequired(
           draft,
           label,
-          'this conversation has no current operator approval naming that choice.'
+          'this conversation has no current operator approval naming that choice.',
+          path.resolve(client.path, '../../..')
         ),
       };
     if (draft.kind !== 'decision' && excerpt.late)
@@ -298,7 +321,8 @@ export function evaluateDraft(
         error: approvalRequired(
           draft,
           label,
-          `the earlier approval of this ${draft.kind} arrived late.`
+          `the earlier approval of this ${draft.kind} arrived late.`,
+          path.resolve(client.path, '../../..')
         ),
       };
     const mode: ApprovalMode =

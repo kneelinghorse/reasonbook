@@ -14,6 +14,7 @@ import {
 } from '../tools/rbook/rbook-decisions';
 import type { RbookDecisionsParams } from '../tools/rbook/rbook-decisions';
 import { validateRbookArguments } from '../tools/rbook/tool-validation';
+import { boundErrorFields } from '../tools/rbook/error-bounds';
 
 export async function decisions(
   projectRoot: string,
@@ -51,10 +52,11 @@ export async function decisions(
   const checked = validateRbookArguments(rbookDecisionsSchema, args);
   if (!checked.success) {
     observeCliResult(io, 'rbook_decisions', args, checked);
-    if (flags.format === 'json') io.stdout(`${JSON.stringify(checked)}\n`);
+    const bounded = boundErrorFields(checked);
+    if (flags.format === 'json') io.stdout(`${JSON.stringify(bounded)}\n`);
     else
       io.stderr(
-        `reasonbook decisions record: ${checked.error!.message}. ${checked.error!.suggestion ?? ''}`
+        `reasonbook decisions record: ${bounded.error!.message}. ${bounded.error!.suggestion ?? ''}`
       );
     return 1;
   }
@@ -63,8 +65,9 @@ export async function decisions(
     rbookDecisions(checked.data! as RbookDecisionsParams)
   );
   observeCliResult(io, 'rbook_decisions', args, result.value);
+  const bounded = boundErrorFields(result.value);
   io.stdout(
-    `${flags.format === 'json' ? JSON.stringify(result.value) : formatDecisionsForLLM('record', result.value)}\n`
+    `${flags.format === 'json' ? JSON.stringify(bounded) : formatDecisionsForLLM('record', bounded)}\n`
   );
   return result.value.success ? 0 : 1;
 }

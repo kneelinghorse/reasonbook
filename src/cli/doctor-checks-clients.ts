@@ -6,6 +6,10 @@ import * as path from 'path';
 import { LEGACY } from '../intelligence/legacy-compat';
 import type { CheckContext, DoctorInputs } from './doctor-checks';
 import type { PluginRecord, ServerEntry } from './doctor-read';
+import {
+  claudeProjectPluginChecks,
+  describeUserPluginOverrides,
+} from './doctor-checks-claude-project';
 
 /** Release order of two versions, or null when either is not x.y.z[-pre]. */
 export function compareVersions(a: string, b: string): number | null {
@@ -101,13 +105,19 @@ export function serverChecks(
  * Whether a project's .mcp.json server runs: approved, and not refused (/mcp), by ~/.claude.json,
  * the user settings or the project's own settings files.
  */
-function approvedServer(inputs: DoctorInputs, root: string, name: string): boolean {
+function approvedServer(
+  inputs: DoctorInputs,
+  root: string,
+  name: string,
+  requireTrust = false
+): boolean {
   const { claude } = inputs;
   const project = inputs.projects.find((found) => found.root === root);
-  const sources = [claude.switches[root]?.mcpjson, claude.mcpjson, ...(project?.mcpjson ?? [])];
-  const known = sources.filter((source) => source !== undefined);
-  if (known.some((source) => source.disabled.includes(name))) return false;
-  return known.some((source) => source.all || source.enabled.includes(name));
+  const switches = claude.switches[root];
+  const sources = [switches?.mcpjson, claude.mcpjson, ...(project?.mcpjson ?? [])];
+  if (sources.some((source) => source?.disabled.includes(name))) return false;
+  const approvals = requireTrust && !switches?.trustAccepted ? [claude.mcpjson] : sources;
+  return approvals.some((source) => source?.all || source?.enabled.includes(name));
 }
 
 /**
@@ -183,7 +193,7 @@ export function claudeChecks(inputs: DoctorInputs, ctx: CheckContext): boolean |
   const installed = claude.installed.ok ? claude.installed.value : [];
   const records = installed.filter((entry) => EDITIONS.includes(entry.name));
   const runs = (entry: PluginRecord) => entry.enabled !== false;
-  // A user install runs in every project; a project or local one only in its own.
+  // Keep the installed-scope approximation for the existing manual and duplicate-server checks.
   const everywhere = records.some((entry) => entry.scope === 'user' && runs(entry));
   const roots = new Set(
     records
@@ -215,9 +225,8 @@ export function claudeChecks(inputs: DoctorInputs, ctx: CheckContext): boolean |
       order: 2,
     });
   }
-  // One edition on and the other off is the documented setup, not drift; with records off that run
-  // in a common place (a user install runs everywhere) the fix enables one of them, never one each
-  // (s107-m03 rounds 4 and 5).
+  // The existing disabled-install check groups overlapping install scopes and enables one edition
+  // (s107-m03 rounds 4 and 5). Project settings are checked separately.
   const overlap = (a: PluginRecord, b: PluginRecord) =>
     a.scope === 'user' || b.scope === 'user' || a.projectPath === b.projectPath;
   const lone = records.filter(
@@ -248,10 +257,14 @@ export function claudeChecks(inputs: DoctorInputs, ctx: CheckContext): boolean |
     };
     const full = edition(FULL);
     const chat = edition(CHAT);
+    const description =
+      entry.scope === 'user'
+        ? `installed but disabled at user scope.${describeUserPluginOverrides(inputs.projects, off)}`
+        : 'installed but disabled, so Reasonbook does not run in that project.';
     ctx.add({
       id: 'claude-plugin-disabled',
       severity: 'fix',
-      summary: `Claude Code has ${[...new Set(off.map((found) => found.name))].join(' and ')} installed but disabled, so Reasonbook does not run ${entry.scope === 'user' ? 'in any project' : 'in that project'}.`,
+      summary: `Claude Code has ${[...new Set(off.map((found) => found.name))].join(' and ')} ${description}`,
       evidence: off.map((found) => `${found.name}, ${scopeOf(found)}`),
       fix:
         full && chat
@@ -260,6 +273,9 @@ export function claudeChecks(inputs: DoctorInputs, ctx: CheckContext): boolean |
       order: 2,
     });
   }
+  claudeProjectPluginChecks(inputs, ctx, records, EDITIONS, (state, root, name) =>
+    approvedServer(state, root, name, true)
+  );
   const full = records.filter((found) => found.name === FULL && runs(found));
   const chat = records.filter((found) => found.name === CHAT && runs(found));
   if (

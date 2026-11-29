@@ -31,6 +31,8 @@ import {
 } from './schema-migrations';
 import { type SupersessionCandidate } from './supersession-detection';
 import { findExistingDecisionId, insertDecisionRow, followDecisionInsert } from './decision-write';
+import { decisionEvidenceId, isBuildsOnTarget } from './decision-builds-on';
+import { validateDecisionEvidence } from './decision-evidence-write';
 import { applyLearningReaffirm, sanitizeLearningIds } from './learning-reaffirm';
 import { recordEmbedding, learningEmbeddingInput } from '../../intelligence/embedding-pipeline';
 import { appendWarnings, appendWriteFailures, attachWarnings } from './format-warnings';
@@ -152,6 +154,8 @@ export interface RbookSessionCaptureResult {
 
   /** Evidence references stored with the decision */
   evidenceStored?: Array<{ type: string; id: string }>;
+  /** Stored decision evidence that resolves as an earlier local decision. */
+  buildsOn?: number[];
 
   /**
    * Whether a learning was extracted to the learnings table.
@@ -244,7 +248,9 @@ export const rbookSessionCaptureSchema = z.object({
       })
     )
     .optional()
-    .describe('Array of TraceLab evidence references [{type, id}] to link with a decision capture'),
+    .describe(
+      'References [{type, id}] for a decision capture. Use {type:"decision", id:"123"} to build on decision 123 in the same project. TraceLab references cite research.'
+    ),
 
   /** Optional expiry date for constraint captures (ISO 8601) */
   expiresAt: z
@@ -359,7 +365,7 @@ export const rbookSessionCaptureToolDefinition = {
           required: ['type', 'id'],
         },
         description:
-          'Array of TraceLab evidence references [{type, id}] to link with a decision capture',
+          'References [{type, id}] for a decision capture. Use {type:"decision", id:"123"} to build on decision 123 in the same project. TraceLab references cite research.',
       },
       expiresAt: {
         type: 'string',
@@ -653,6 +659,14 @@ export async function rbookSessionCapture(
           }
           session = current.data;
         }
+        const verifiedEvidence =
+          category === 'decision'
+            ? validateDecisionEvidence(client, params.evidence, [], warnings)
+            : undefined;
+        if (verifiedEvidence && !verifiedEvidence.success) {
+          sessionRefusal = verifiedEvidence.error!;
+          throw new Error(sessionRefusal.message);
+        }
         // Parse existing captures
         let captures: Array<{
           timestamp: string;
@@ -839,6 +853,25 @@ export async function rbookSessionCapture(
               }
               if (written.decisionId !== undefined) {
                 resultData.decisionId = written.decisionId;
+                const targets = verifiedEvidence?.data ?? [];
+                if (targets.length) {
+                  const local = getProjectId(client);
+                  const source = {
+                    id: written.decisionId,
+                    project_id: local,
+                    created_at: now,
+                    superseded_by: null,
+                    evidence: null,
+                  };
+                  const links = targets
+                    .filter((target) => isBuildsOnTarget(source, target, local))
+                    .map((target) => target.id);
+                  if (links.length) resultData.buildsOn = links;
+                  if (links.length !== targets.length)
+                    warnings.push(
+                      'Decision evidence was stored. Builds-on views skip targets that do not resolve as earlier local decisions.'
+                    );
+                }
               }
               resultData.structuredMaterialization.outcome = 'materialized';
 
@@ -1355,7 +1388,13 @@ export function formatSessionCaptureForLLM(
   }
 
   if (data.evidenceStored?.length) {
-    lines.push(`**Evidence**: ${data.evidenceStored.map((e) => `${e.type}:${e.id}`).join(', ')}`);
+    const links = data.buildsOn ?? [];
+    if (links.length) lines.push(`Builds on ${links.map((id) => `#${id}`).join(', ')}`);
+    const other = data.evidenceStored.filter(
+      (entry) => !links.includes(decisionEvidenceId(entry) ?? 0)
+    );
+    if (other.length)
+      lines.push(`**Evidence**: ${other.map((e) => `${e.type}:${e.id}`).join(', ')}`);
   }
 
   if (data.sourceChunkIds?.length) {

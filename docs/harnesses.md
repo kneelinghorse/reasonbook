@@ -10,7 +10,7 @@ The Codex plugin below installs its own pinned runtime. For the other adapters,
 install the CLI before enabling hooks:
 
 ```sh
-npm install -g @aquex/reasonbook@4.13.0
+npm install -g @aquex/reasonbook@4.14.0
 reasonbook --version
 npm root -g
 ```
@@ -30,18 +30,27 @@ hooks, not an MCP server. See [getting started](getting-started.md).
 
 “Start” means the adapter can provide the project digest. “Prompt” means it can
 inject recall and a pending draft offer before a user turn. “Reply” means it can
-read the next user reply through a hook. These describe the implemented adapter
-contract, subject to the live-verification limitation above.
+read the next user reply through a hook. The evidence column gives the scope of the
+live observations and local fixtures.
 
-| Harness                                      | Start         | Prompt / draft offer                                     | Reply observation                | Close                          | Decision approval through MCP                                         |
-| -------------------------------------------- | ------------- | -------------------------------------------------------- | -------------------------------- | ------------------------------ | --------------------------------------------------------------------- |
-| Claude Code plugin                           | Yes           | Yes                                                      | Yes                              | SessionEnd                     | Hook evidence when the MCP server shares the verified harness session |
-| Codex developer plugin                       | Yes           | Yes; Stop captures a draft from `last_assistant_message` | Yes                              | SessionEnd                     | Hook evidence bound to the MCP conversation and enclosing project     |
-| Cursor IDE / CLI adapter                     | Yes           | No                                                       | No                               | Manual                         | Direct decision record                                                |
-| Devin CLI / Devin Local adapter              | Yes           | Yes for existing drafts; no automatic Stop draft capture | Observed; no named-draft binding | Hook cleanup; manual MCP close | Direct decision record; no linked draft approval                      |
-| Copilot CLI / cloud adapter                  | Yes           | No                                                       | No                               | Manual                         | Direct decision record                                                |
-| VS Code Local adapter                        | Yes           | No                                                       | No                               | Manual                         | Direct decision record                                                |
-| Zed / Warp / goose, using the fallback below | Agent-invoked | Agent-invoked                                            | Agent judgment                   | Agent-invoked                  | Direct decision record                                                |
+| Harness                                      | Start              | Prompt / draft offer                                          | Reply observation                     | Close                             | Decision approval through MCP                                              | Evidence                                                                                               |
+| -------------------------------------------- | ------------------ | ------------------------------------------------------------- | ------------------------------------- | --------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Claude Code CLI                              | Yes                | Yes                                                           | Yes                                   | SessionEnd                        | Hook evidence when the MCP server shares the verified harness session      | **Live** plugin sessions ([handoff demo](getting-started.md))                                          |
+| Claude Code VS Code extension                | Yes                | Yes, with draft capture on Stop                               | Yes, with conversation binding        | SessionEnd                        | Hook evidence when the MCP server shares the verified harness session      | **Live linkage**, draft capture, reply binding and close. Current named approval covered by a fixture. |
+| Claude Desktop Code tab                      | Unverified         | Unverified                                                    | Unverified                            | Unverified                        | `APPROVAL_REQUIRED` when the MCP server lacks a verified conversation link | **Unlinked process fixture**. Live behavior unverified.                                                |
+| Claude Desktop chat                          | No Reasonbook hook | No Reasonbook hook                                            | No Reasonbook hook                    | Manual                            | `APPROVAL_REQUIRED` when the MCP server lacks a verified conversation link | **Unlinked process fixture**. Live behavior unverified.                                                |
+| Codex developer plugin                       | Yes                | Yes, with draft capture from `last_assistant_message` on Stop | Yes                                   | SessionEnd                        | Hook evidence bound to the MCP conversation and enclosing project          | **Live** bundled Codex CLI and app-server (see [Codex](#codex))                                        |
+| Cursor IDE / CLI adapter                     | Yes                | No                                                            | No                                    | Manual                            | Direct decision record                                                     | **Fixture**                                                                                            |
+| Devin CLI / Devin Local adapter              | Yes                | Yes for existing drafts                                       | Observed, without named-draft binding | Hook cleanup and manual MCP close | Direct decision record                                                     | **Fixture**                                                                                            |
+| Copilot CLI / cloud adapter                  | Yes                | No                                                            | No                                    | Manual                            | Direct decision record                                                     | **Fixture**                                                                                            |
+| VS Code Copilot Chat (Local)                 | Yes                | No                                                            | No                                    | Manual                            | Direct decision record                                                     | **Fixture**                                                                                            |
+| Zed / Warp / goose, using the fallback below | Agent-invoked      | Agent-invoked                                                 | Agent judgment                        | Agent-invoked                     | Direct decision record                                                     | **Fixture**                                                                                            |
+
+The unlinked-process fixture covers approval attempts for decision, constraint, rule and profile
+drafts. Each receives `APPROVAL_REQUIRED` with no new record row or profile line. Whether
+Desktop pools a Reasonbook server across Code tab conversations remains unverified. If a shared
+server carried one conversation's ID, a call from another conversation could be evaluated against
+the first conversation's reply evidence.
 
 Recording from a draft requires a named approval bound to the MCP session.
 With a hookless or unlinked client, ask the operator to name the choice and
@@ -129,8 +138,7 @@ tool refresh were probed with `codex-cli 0.159.0-alpha.12.1`.
 
 Earlier live two-turn tests verified that Stop captured a `Would record:` draft and
 linked its author session to the Codex conversation. SessionEnd completed that session.
-Those releases accepted a literal `yes` as approval. VS Code extension-host and
-Claude Desktop linkage remain unverified.
+Those releases accepted a literal `yes` as approval.
 
 The current Claude and Codex prompt hooks identify the new message but cannot verify which
 question immediately preceded it. Name the choice in your approval, even during an uninterrupted
@@ -201,7 +209,7 @@ decision directly by its content through MCP.
 
 ## GitHub Copilot and VS Code Local
 
-Choose **one** of these alternatives for `.github/hooks/rbook.json`:
+Choose **one** Copilot session target for `.github/hooks/rbook.json`:
 
 - **Copilot CLI or cloud agent:** [`adapters/copilot/rbook.json`](../adapters/copilot/rbook.json).
   Uses `version: 1`, `sessionStart`, `sessionId`, and top-level `additionalContext`.
@@ -210,7 +218,7 @@ Choose **one** of these alternatives for `.github/hooks/rbook.json`:
   restricted and their filesystem is ephemeral. No prompt hook is wired because
   config-file prompt output is discarded. **Live runtime: UNVERIFIED.**
   [Copilot hooks](https://docs.github.com/en/copilot/reference/hooks-reference)
-- **VS Code Local session target:** [`adapters/vscode/rbook.json`](../adapters/vscode/rbook.json).
+- **VS Code Copilot Chat (Local):** [`adapters/vscode/rbook.json`](../adapters/vscode/rbook.json).
   Uses `SessionStart` without a numeric `version`, optional `session_id`, and nested
   `hookSpecificOutput.additionalContext`. Local hook support is preview. Enable
   `chat.useHooks`, trust the workspace, and leave `chat.useClaudeHooks` off when using
@@ -257,7 +265,6 @@ Code from loading these adapters, but they do not prevent another harness from a
 importing existing Claude hooks.
 
 Repository fixture tests cover native config structure, shipped files, payload
-normalization and output envelopes. A live verification must additionally show that
-the selected harness discovers the configuration, executes the installed CLI, and
-delivers the digest exactly once. None of the non-Claude rows above claims that
-verification has happened.
+normalization and output envelopes. For the fixture-only adapters, verifying live delivery
+requires observing the harness discover the configuration, execute the installed CLI and
+deliver the digest exactly once.

@@ -107,6 +107,13 @@ describe('rbook_agent_onboard', () => {
         project_domain TEXT
       );
 
+      CREATE TABLE next_steps (
+        id INTEGER PRIMARY KEY, content TEXT, status TEXT, created_at TEXT, sprint_id TEXT,
+        carried_to_sprint TEXT, mission_id TEXT
+      );
+      INSERT INTO next_steps (content, status, created_at)
+      VALUES ('Start the next mission', 'pending', datetime('now'));
+
       -- Insert test data
       INSERT INTO sprints (id, title, status, focus)
       VALUES ('sprint-14', 'Sprint 14 - Agent Tools', 'Current', 'Implement agent utility tools');
@@ -221,11 +228,11 @@ describe('rbook_agent_onboard', () => {
       expect(result.data?.recentDecisions[0].decision).toContain('TypeScript');
     });
 
-    it('should include next steps from project_context', async () => {
+    it('includes open next-step rows from the table', async () => {
       const result = await rbookAgentOnboardWithDb(dbPath);
 
       expect(result.success).toBe(true);
-      expect(result.data?.nextSteps.length).toBeGreaterThan(0);
+      expect(result.data?.nextSteps).toEqual(['n:1 Start the next mission']);
     });
 
     it('should include session statistics', async () => {
@@ -319,17 +326,14 @@ describe('rbook_agent_onboard', () => {
       expect(result.data?.currentSprint?.status).toBe('Active');
     });
 
-    it('should filter stale next steps tied to completed work and old session residue', async () => {
+    it('keeps open rows by status when historical context still has completed next steps', async () => {
       const db = new Database(dbPath);
       db.exec(`
-        INSERT INTO sprints (id, title, status, focus)
-        VALUES ('sprint-13', 'Sprint 13 - Closed', 'Completed', 'Closed work');
-
-        INSERT INTO sessions (id, type, title, sprint_id, started_at, completed_at, status, captures)
-        VALUES ('PS-2024-01-01-001', 'review', 'Old review', 'sprint-13', '2024-01-01T09:00:00Z', '2024-01-01T10:00:00Z', 'completed', '[]');
-
+        INSERT INTO next_steps (content, status, created_at) VALUES
+          ('Follow up on completed mission s14-m01', 'carried', datetime('now')),
+          ('Prepare release notes', 'completed', datetime('now'));
         UPDATE contexts
-        SET content = '{"working_memory":{"next_steps":["Complete mission s14-m01","Prepare release notes"]},"next_session_context":{"when_we_resume":["PS-2024-01-01-001: revisit sprint 13 planning","PS-2024-01-15-001: investigate current regression","Plan Sprint 13 closeout"]}}'
+        SET content = '{"working_memory":{"next_steps":["Prepare release notes"]}}'
         WHERE id = 'project_context';
       `);
       db.close();
@@ -337,11 +341,10 @@ describe('rbook_agent_onboard', () => {
       const result = await rbookAgentOnboardWithDb(dbPath);
 
       expect(result.success).toBe(true);
-      expect(result.data?.nextSteps).toContain('Prepare release notes');
-      expect(result.data?.nextSteps).toContain('PS-2024-01-15-001: investigate current regression');
-      expect(result.data?.nextSteps).not.toContain('Complete mission s14-m01');
-      expect(result.data?.nextSteps).not.toContain('PS-2024-01-01-001: revisit sprint 13 planning');
-      expect(result.data?.nextSteps).not.toContain('Plan Sprint 13 closeout');
+      expect(result.data?.nextSteps).toEqual([
+        'n:2 Follow up on completed mission s14-m01',
+        'n:1 Start the next mission',
+      ]);
     });
   });
 

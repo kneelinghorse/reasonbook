@@ -100,7 +100,8 @@ export function allocateSpinOutIds(
 export function mapSpinOutRows(
   snapshot: SpinOutSourceSnapshot,
   mapping: readonly SpinOutIdMapping[],
-  context: SpinOutMappingContext
+  context: SpinOutMappingContext,
+  options: { readonly preserveDecisionEvidence?: boolean } = {}
 ): RbookToolResult<SpinOutCopyPlan> {
   try {
     validateSpinOutSnapshot(snapshot);
@@ -129,6 +130,7 @@ export function mapSpinOutRows(
       targets.add(target);
     }
     if (bySource.size !== sourceRows.size) throw new Error('Incomplete source row mapping');
+    const legacyCopied = new Set(snapshot.legacyCopiedDecisionIds);
     const localMapping = (kind: SpinOutKind, id: SpinOutSqlValue): SpinOutIdMapping | undefined => {
       const key = `${kind}:${id}`,
         row = sourceRows.get(key);
@@ -208,9 +210,18 @@ export function mapSpinOutRows(
           case 'text-array':
             values[column] = typeof value === 'string' ? rewriteArray(value) : value;
             break;
-          case 'evidence':
-            values[column] = spinOutEvidence(value, row, context);
+          case 'evidence': {
+            const preserve =
+              options.preserveDecisionEvidence ||
+              (row.key.kind === 'decision' && legacyCopied.has(row.key.id));
+            values[column] = spinOutEvidence(
+              value,
+              row,
+              context,
+              preserve ? undefined : localMapping
+            );
             break;
+          }
           case 'metadata':
             values[column] = spinOutMissionMetadata(value, row, context);
             break;

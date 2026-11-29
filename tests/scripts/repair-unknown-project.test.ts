@@ -72,9 +72,9 @@ afterEach(() => {
 
 describe('OC-1 repair — restamping the sentinel', () => {
   it('counts the sentinel rows per table and resolves the identity from the store itself', () => {
-    seedStore({ identity: 'derekn.com' });
+    seedStore({ identity: 'atlas.test' });
     const plan = buildPlan(root);
-    expect(plan.targetProjectId).toBe('derekn.com');
+    expect(plan.targetProjectId).toBe('atlas.test');
     expect(plan.total).toBe(3);
     expect(plan.counts).toEqual([
       { table: 'missions', rows: 2 },
@@ -86,14 +86,14 @@ describe('OC-1 repair — restamping the sentinel', () => {
   });
 
   it('BUILDING THE PLAN DOES NOT WRITE — the dry run exists to be looked at', () => {
-    seedStore({ identity: 'derekn.com' });
+    seedStore({ identity: 'atlas.test' });
     const before = projectIdsOf('missions');
     buildPlan(root);
     expect(projectIdsOf('missions')).toEqual(before);
   });
 
   it('applies the plan and leaves a correctly-stamped row alone', () => {
-    seedStore({ identity: 'derekn.com' });
+    seedStore({ identity: 'atlas.test' });
     const changed = applyPlan(buildPlan(root));
     expect(changed).toEqual([
       { table: 'missions', rows: 2 },
@@ -101,14 +101,14 @@ describe('OC-1 repair — restamping the sentinel', () => {
     ]);
     // 'already-correct' is the negative control. A predicate of `project_id != target` would
     // rewrite it too and the row counts alone would not show it.
-    expect(projectIdsOf('missions')).toEqual(['derekn.com', 'derekn.com', 'already-correct']);
+    expect(projectIdsOf('missions')).toEqual(['atlas.test', 'atlas.test', 'already-correct']);
   });
 
   it('treats the EMPTY STRING as a sentinel too — both spellings of "no identity" exist', () => {
-    seedStore({ identity: 'derekn.com', sentinel: '' });
+    seedStore({ identity: 'atlas.test', sentinel: '' });
     expect(buildPlan(root).total).toBe(3);
     applyPlan(buildPlan(root));
-    expect(projectIdsOf('sprints')).toEqual(['derekn.com']);
+    expect(projectIdsOf('sprints')).toEqual(['atlas.test']);
   });
 
   it('REFUSES a store whose own identity is missing, rather than inventing one', () => {
@@ -148,7 +148,7 @@ describe('OC-1 repair — restamping the sentinel', () => {
   });
 
   it('SNAPSHOTS THROUGH THE WAL — a file copy would silently drop uncommitted-to-main rows', async () => {
-    seedStore({ identity: 'derekn.com' });
+    seedStore({ identity: 'atlas.test' });
     const dbPath = storeDbPath(root);
     // Put a row in the WAL sidecar and leave it there: this is exactly the state in which `cp`
     // produces a short, openable, wrong copy.
@@ -172,7 +172,7 @@ describe('OC-1 repair — restamping the sentinel', () => {
   });
 
   it('the snapshot is taken BEFORE the write, so it holds the pre-repair values', async () => {
-    seedStore({ identity: 'derekn.com' });
+    seedStore({ identity: 'atlas.test' });
     const snap = await snapshotStore(storeDbPath(root), '2026-08-28T00:00:01.000Z');
     applyPlan(buildPlan(root));
 
@@ -188,6 +188,6 @@ describe('OC-1 repair — restamping the sentinel', () => {
     } finally {
       copy.close();
     }
-    expect(projectIdsOf('missions')).toEqual(['derekn.com', 'derekn.com', 'already-correct']);
+    expect(projectIdsOf('missions')).toEqual(['atlas.test', 'atlas.test', 'already-correct']);
   });
 });

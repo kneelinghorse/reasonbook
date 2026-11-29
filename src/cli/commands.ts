@@ -29,6 +29,7 @@ import {
 } from '../tools/rbook/record-conflict-marks';
 import { observeCliResult, observeInjected, observeRelevantIds } from './telemetry';
 import { captureToolCall } from '../tools/rbook/tool-call-context';
+import { boundErrorFields } from '../tools/rbook/error-bounds';
 
 /** A hand-run write names its harness session; the CLI never opens a session per process (fork 8). */
 export const NO_SESSION_REMEDY =
@@ -277,10 +278,11 @@ async function capture(
   const checked = validateRbookArguments(sessions.rbookSessionSchema, args);
   if (!checked.success) {
     observeCliResult(io, 'rbook_session', args, checked);
-    if (flags.format === 'json') io.stdout(`${JSON.stringify(checked)}\n`);
+    const bounded = boundErrorFields(checked);
+    if (flags.format === 'json') io.stdout(`${JSON.stringify(bounded)}\n`);
     else
       io.stderr(
-        `reasonbook capture: ${checked.error!.message}. ${checked.error!.suggestion ?? ''}`
+        `reasonbook capture: ${bounded.error!.message}. ${bounded.error!.suggestion ?? ''}`
       );
     return 1;
   }
@@ -479,7 +481,7 @@ async function init(flags: Readonly<Record<string, string>>, io: CliIo): Promise
   );
   observeCliResult(io, 'rbook_project', { action: 'init' }, result);
   if (!result.success || !result.data) {
-    io.stderr(`reasonbook init: ${result.error?.message ?? 'init failed'}`);
+    io.stderr(`reasonbook init: ${oneLine(result.error?.message ?? 'init failed')}`);
     return 1;
   }
   const rulesFiles = result.data.created.files

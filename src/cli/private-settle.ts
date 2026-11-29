@@ -9,18 +9,34 @@ import { harnessSessionOf } from '../tools/rbook/draft-evaluation';
 import { openDraftRuntime, draftStoreKey, type DraftRuntime } from '../tools/rbook/draft-runtime';
 import { EXCERPT_TTL_MS } from '../tools/rbook/draft-runtime-excerpts';
 import { ensureSettledBy } from '../tools/rbook/draft-settle';
-import { privateAnswerMatches } from '../tools/rbook/private-answer-match';
 import { isExpired, rawRunner } from '../tools/rbook/proposals';
 import { isReadOnlyAgentSession } from '../tools/rbook/read-only-agent-guard';
 import { assertJestDbPathIsolated } from '../tools/rbook/real-store-guard';
 import { localDraftCopyRefusal } from '../tools/rbook/replica-check';
-import { storeFolder } from '../tools/rbook/replica-identity';
+import { REPLICA_ERROR_CODES, storeFolder } from '../tools/rbook/replica-identity';
 import { storedTimeMs } from '../tools/rbook/stored-time';
 import { resolveCliProject, type CliIo } from './core';
+import { verifySelectedDecision } from './private-settle-decision';
 
 const USAGE =
-  'reasonbook drafts settle --draft P<n> --decision <n> --project-root <dir> [--dry-run]';
+  'Usage: reasonbook drafts settle --draft P<n> --decision <n> --project-root <dir> [--dry-run]';
 const LOCK_WAIT_MS = 100;
+const COPY_REFUSAL: Readonly<Record<string, string>> = {
+  [REPLICA_ERROR_CODES.NOT_JOINED]:
+    'This shared copy has no local membership. Join it from the owner’s copy before retrying.',
+  [REPLICA_ERROR_CODES.RESTORED]:
+    'This shared copy was restored or replaced. Sync it so it can re-identify. Confirm any held move of the owner’s copy before syncing.',
+  [REPLICA_ERROR_CODES.SECOND_COPY]:
+    'This machine has another live copy of the shared project. Work in the registered live copy or archive one of the two copies.',
+  [REPLICA_ERROR_CODES.UNCHECKED]:
+    'This shared copy could not be verified. Check its local registration before retrying.',
+};
+
+function sqliteCodeOf(error: unknown): string | undefined {
+  const code = (error as { code?: unknown })?.code;
+  if (typeof code === 'string' && /^SQLITE_[A-Z0-9_]+$/.test(code)) return code;
+}
+
 interface Pair {
   readonly draftId: number;
   readonly decisionId: number;
@@ -38,12 +54,6 @@ interface SelectedDraft {
   settled_by: string | null;
   replaced_by: number | null;
 }
-interface Candidate {
-  id: number;
-  decision_text: string;
-  created_at: string;
-}
-
 function argumentsForPair(argv: readonly string[]): Pair & { root: string } {
   const values = new Map<string, string>();
   let dryRun = false;
@@ -85,9 +95,11 @@ function checkRuntime(runtime: DraftRuntime, id: number, created: number, now: n
     )
     .pluck()
     .get();
-  if (tables !== 4) throw new Error('The private runtime lacks required draft evidence.');
+  if (tables !== 4)
+    throw new Error('The private runtime lacks required draft evidence. Leave the draft pending.');
   const starts = db.prepare('SELECT at FROM starts').pluck().all();
-  if (!starts.every(Number.isSafeInteger)) throw new Error('Session start times are unreadable.');
+  if (!starts.every(Number.isSafeInteger))
+    throw new Error('Session start times are unreadable. Check the private draft runtime.');
   if (
     isExpired(
       { createdAt: new Date(created).toISOString() },
@@ -95,7 +107,7 @@ function checkRuntime(runtime: DraftRuntime, id: number, created: number, now: n
       now
     )
   )
-    throw new Error('The draft expired. Ask the underlying question again.');
+    throw new Error('The draft expired; there is nothing to settle, and it is not asked again.');
   if (db.prepare('SELECT 1 FROM pending_declines WHERE draft_id = ?').get(id))
     throw new Error('A retained decline is waiting to be saved. Finish the pending prompt first.');
   const cutoff = now - EXCERPT_TTL_MS;
@@ -104,7 +116,8 @@ function checkRuntime(runtime: DraftRuntime, id: number, created: number, now: n
     reply: string;
   }>;
   for (const item of evidence) {
-    if (!Number.isSafeInteger(item.at)) throw new Error('The private answer time is unreadable.');
+    if (!Number.isSafeInteger(item.at))
+      throw new Error('The private answer time is unreadable. Check the private draft runtime.');
     if (item.at <= cutoff) continue;
     if (item.reply === 'approval' || item.reply === 'decline')
       throw new Error(
@@ -120,13 +133,19 @@ function checkRuntime(runtime: DraftRuntime, id: number, created: number, now: n
     at: number;
     open: number;
   }>;
+  const unreadableWindow = 'The approval window is unreadable. Check the private draft runtime.';
   for (const row of windows) {
     if (!Number.isSafeInteger(row.at) || ![0, 1].includes(row.open))
-      throw new Error('The approval window is unreadable.');
+      throw new Error(unreadableWindow);
     if (!row.open || row.at <= cutoff) continue;
-    const ids: unknown = JSON.parse(row.draft_ids);
+    let ids: unknown;
+    try {
+      ids = JSON.parse(row.draft_ids);
+    } catch {
+      throw new Error(unreadableWindow);
+    }
     if (!Array.isArray(ids) || !ids.every((item) => Number.isSafeInteger(item) && item > 0))
-      throw new Error('The approval window is unreadable.');
+      throw new Error(unreadableWindow);
     if (ids.includes(id))
       throw new Error('A live approval window names this draft. Finish the current turn first.');
   }
@@ -152,10 +171,24 @@ function checkCopy(
     loadVec: false,
     timeout: LOCK_WAIT_MS,
   });
-  if (!opened.data) throw new Error(opened.error?.message ?? 'The shared copy could not be read.');
+  if (!opened.data) throw new Error('The shared copy could not be read. Check it before retrying.');
   try {
-    const refused = localDraftCopyRefusal(opened.data, env);
-    if (refused) throw new Error(`${refused.message} ${refused.suggestion}`);
+    let refused: ReturnType<typeof localDraftCopyRefusal>;
+    try {
+      refused = localDraftCopyRefusal(opened.data, env);
+    } catch (error) {
+      if (sqliteCodeOf(error)) throw error;
+      throw new Error(
+        'The shared copy’s identity or write guard could not be checked. Check its local registration.'
+      );
+    }
+    // Replica diagnostics can quote identifiers. The guard's remedy comes from a fixed list.
+    if (refused?.code === REPLICA_ERROR_CODES.GUARD_BROKEN)
+      throw new Error(`This shared copy has an invalid write guard. ${refused.suggestion}`);
+    if (refused)
+      throw new Error(
+        COPY_REFUSAL[refused.code] ?? 'Check the shared copy’s local registration before retrying.'
+      );
     return true;
   } finally {
     opened.data.close();
@@ -209,7 +242,7 @@ function settleLocked(
         (fk."table"='proposals' COLLATE NOCASE AND lower(fk."to") IN changed)
       ) LIMIT 1`)
   )
-    throw new Error('This draft table has an unsupported layout. Use the normal recording path.');
+    throw new Error('This draft table has an unsupported layout. Keep the draft pending.');
   const draft = run.get<SelectedDraft>(
     `SELECT text,kind,source_session,created_at,outcome,record_id,replaced_by,answered_at,
       approval_mode,${audit ? 'settled_by' : 'NULL AS settled_by'}
@@ -218,13 +251,15 @@ function settleLocked(
   );
   if (!draft) throw new Error('The selected draft is absent. Check drafts list in this project.');
   if (draft.kind !== 'decision')
-    throw new Error('Only a decision draft can be linked to a decision.');
+    throw new Error('Only a decision draft can be linked to a decision. Check the draft type.');
   if (draft.outcome === 'answered' && /^d:[1-9]\d*$/.test(draft.record_id ?? ''))
     return `P${pair.draftId} was already answered as ${draft.record_id}.`;
-  if (draft.outcome !== 'pending')
-    throw new Error(
-      `The selected draft is ${draft.outcome}. Check its current state with drafts list --all.`
-    );
+  if (draft.outcome !== 'pending') {
+    const state = ['approved', 'declined', 'replaced', 'answered'].includes(draft.outcome)
+      ? `The selected draft is ${draft.outcome}.`
+      : 'The selected draft outcome is unreadable.';
+    throw new Error(`${state} Check its current state with drafts list --all.`);
+  }
   if (
     draft.answered_at !== null ||
     draft.approval_mode !== null ||
@@ -241,7 +276,9 @@ function settleLocked(
     created > now ||
     !/^[a-f0-9]{16}$/.test(draft.source_session ?? '')
   )
-    throw new Error('The original harness or draft time could not be verified.');
+    throw new Error(
+      'The original harness or draft time could not be verified. Leave the draft pending.'
+    );
   const seen = new Set([pair.draftId]);
   let next = draft.replaced_by;
   while (next !== null) {
@@ -261,42 +298,16 @@ function settleLocked(
     next = revision.replaced_by;
   }
   checkRuntime(runtime, pair.draftId, created, now);
-  if (!run.get('SELECT id FROM strategic_decisions WHERE id=?', [pair.decisionId]))
-    throw new Error(
-      shared
-        ? 'The selected decision is missing from this copy. Sync first and retry.'
-        : 'The selected decision is absent. Check the decision in this project.'
-    );
-  const candidates = db.prepare(`SELECT d.id, d.decision_text, d.created_at
-      FROM strategic_decisions d JOIN sessions s ON s.id=d.author_session_id
-      WHERE d.project_id=? AND s.project_id=? AND s.owner_key=? AND d.status='active'
-      AND d.superseded_by IS NULL AND (d.approval_mode IS NULL OR d.approval_mode IN ('approved','agent-judged','agent-attested'))`);
-  let matched = false;
-  for (const row of candidates.iterate(
+  verifySelectedDecision(
+    db,
     projectId,
-    projectId,
-    'ext:' + draft.source_session
-  ) as Iterable<Candidate>) {
-    const at = storedTimeMs(row.created_at);
-    if (!Number.isFinite(at) || at > now) {
-      if (
-        row.id === pair.decisionId ||
-        (!Number.isFinite(at) && privateAnswerMatches(draft.text, row.decision_text, true))
-      )
-        throw new Error(
-          'A possible answer has an invalid or future time. Check the recorded decision.'
-        );
-      continue;
-    }
-    if (!privateAnswerMatches(draft.text, row.decision_text, at > created)) continue;
-    if (row.id !== pair.decisionId)
-      throw new Error('Another decision qualifies for this draft. Review the recorded choices.');
-    matched = true;
-  }
-  if (!matched)
-    throw new Error(
-      'The selected decision does not uniquely answer this draft in its original chat. Ask the underlying question.'
-    );
+    'ext:' + draft.source_session,
+    pair.decisionId,
+    draft.text,
+    created,
+    now,
+    shared
+  );
   ensureSettledBy(run);
   const changed = run.run(
     `UPDATE OR ABORT proposals SET outcome='answered', approval_mode='settled', settled_by=?, record_id=?, answered_at=?
@@ -332,7 +343,7 @@ export async function settlePrivateDraft(
       runtime = openDraftRuntime(dbPath, env, { existingOnly: true, timeoutMs: LOCK_WAIT_MS });
       if (!runtime)
         throw new Error(
-          'The existing private draft runtime is missing or unsafe. Ask the underlying question.'
+          'The existing private draft runtime is missing or unsafe; leave the draft pending.'
         );
       const locked = runtime;
       return locked.db
@@ -352,7 +363,7 @@ export async function settlePrivateDraft(
         })
         .immediate();
     } catch (error) {
-      const code = (error as { code?: string }).code;
+      const code = sqliteCodeOf(error);
       if (code !== 'SQLITE_BUSY' && code !== 'SQLITE_LOCKED') throw error;
       if (attempt)
         throw new Error(
@@ -374,9 +385,15 @@ export async function runPrivateSettle(argv: readonly string[], io: CliIo): Prom
     io.stdout(receipt + '\n');
     return 0;
   } catch (error) {
-    io.stderr(
-      `Settlement refused. ${error instanceof Error ? error.message : String(error)} Check the project and use the normal decision question if a link cannot be verified.`
-    );
+    let message = error instanceof Error ? error.message : String(error);
+    // SQLite can put arbitrary schema text in its message, including named constraints.
+    const code = sqliteCodeOf(error);
+    if (code) {
+      message = code.startsWith('SQLITE_CONSTRAINT')
+        ? `A store constraint rejected settlement (${code}). Check the project store before retrying.`
+        : `The project store or private runtime could not be read or written (${code}). Check both before retrying.`;
+    }
+    io.stderr(message === USAGE ? message : `Settlement refused. ${message}`);
     return 1;
   }
 }

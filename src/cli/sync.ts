@@ -272,8 +272,9 @@ function readJoinFile<T>(io: CliIo, file: string, what: string): T | null {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8')) as T;
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
     io.stderr(
-      `reasonbook join: ${file} is not a ${what} that can be read (${error instanceof Error ? error.message : String(error)}). Carry the file as written, unchanged.`
+      `reasonbook join: ${oneLine(file)} is not a ${what} that can be read (${oneLine(message)}). Carry the file as written, unchanged.`
     );
     return null;
   }

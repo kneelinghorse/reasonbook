@@ -9,6 +9,7 @@ import { localRenamed, writeRenameLocal } from './rename-local';
 import { ProjectGraphRegistry } from '../intelligence/project-graph-registry';
 import { withUploadLease } from '../tools/rbook/dashboard-upload';
 import { attemptDashboardUpload } from '../tools/rbook/dashboard-upload-attempt';
+import { boundErrorFields } from '../tools/rbook/error-bounds';
 import type { RbookToolResult } from '../tools/rbook/types';
 
 interface RenameResult {
@@ -111,6 +112,6 @@ export async function runRename(argv: readonly string[], io: CliIo): Promise<num
       },
     };
   }
-  io.stdout(`${JSON.stringify(result, null, 2)}\n`);
+  io.stdout(`${JSON.stringify(boundErrorFields(result), null, 2)}\n`);
   return result.success ? 0 : 1;
 }

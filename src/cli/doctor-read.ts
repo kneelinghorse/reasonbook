@@ -149,6 +149,16 @@ export function servers(table: unknown): ServerEntry[] {
     .filter((entry): entry is ServerEntry => entry !== null);
 }
 
+/** Names still matter when a foreign server shadows a lower-scope Reasonbook server. */
+export function configuredServerNames(table: unknown): string[] {
+  if (!isObject(table)) return [];
+  return Object.entries(table).flatMap(([name, entry]) => {
+    if (!isObject(entry)) return [];
+    const address = entry.type === 'http' || entry.type === 'sse' ? entry.url : entry.command;
+    return typeof address === 'string' && address.trim() ? [name] : [];
+  });
+}
+
 export interface PluginRecord {
   readonly name: string;
   readonly scope: string | null;
@@ -196,9 +206,10 @@ export const mcpjsonSwitches = (value: unknown): McpjsonSwitches => ({
 
 /** Claude Code's per-project server switches in ~/.claude.json, as this Mac's file holds them. */
 export interface ProjectSwitches {
-  /** User and local servers turned off in this project (/mcp). */
+  /** Server names turned off in this project (/mcp). */
   readonly disabled: readonly string[];
   readonly mcpjson: McpjsonSwitches;
+  readonly trustAccepted: boolean;
 }
 
 export interface ClaudeState {
@@ -209,6 +220,8 @@ export interface ClaudeState {
   readonly userServers: Read<ServerEntry[]>;
   /** Local-scope Reasonbook servers by project, without the ones turned off there. */
   readonly localServers: Read<Record<string, ServerEntry[]>>;
+  /** Includes other installed servers whose names can shadow a project or user server. */
+  readonly localServerNames: Readonly<Record<string, readonly string[]>>;
   readonly switches: Readonly<Record<string, ProjectSwitches>>;
   readonly permissions: readonly PermissionSource[];
   /** Why a file holding saved permissions could not be read, so its names were not checked. */
@@ -217,10 +230,21 @@ export interface ClaudeState {
 
 export const PLUGIN_NAME = /^(?:reasonbook|cmos)(?:-chat)?@/;
 
+const pluginSettings = (settings: unknown): Record<string, unknown> =>
+  isObject(settings) && isObject(settings.enabledPlugins) ? settings.enabledPlugins : {};
+
+export function enabledPluginValues(settings: unknown): Record<string, boolean> {
+  return Object.fromEntries(
+    Object.entries(pluginSettings(settings)).filter(([, on]) => typeof on === 'boolean') as [
+      string,
+      boolean,
+    ][]
+  );
+}
+
 const enabledIn = (settings: unknown, name: string): boolean | null => {
-  const enabled =
-    isObject(settings) && isObject(settings.enabledPlugins) ? settings.enabledPlugins : {};
-  return typeof enabled[name] === 'boolean' ? enabled[name] : null;
+  const enabled = pluginSettings(settings)[name];
+  return typeof enabled === 'boolean' ? enabled : null;
 };
 
 function pluginRecords(value: unknown, user: unknown): PluginRecord[] {
@@ -258,10 +282,6 @@ function pluginRecords(value: unknown, user: unknown): PluginRecord[] {
 export function readClaude(home: string): ClaudeState {
   const record = readJson(path.join(home, '.claude/plugins/installed_plugins.json'));
   const settings = readJson(path.join(home, '.claude/settings.json'));
-  const enabledPlugins =
-    settings.ok && isObject(settings.value) && isObject(settings.value.enabledPlugins)
-      ? settings.value.enabledPlugins
-      : {};
   const config = readJson(path.join(home, '.claude.json'));
   const projects =
     config.ok && isObject(config.value) && isObject(config.value.projects)
@@ -273,6 +293,7 @@ export function readClaude(home: string): ClaudeState {
       switches[root] = {
         disabled: strings(project.disabledMcpServers),
         mcpjson: mcpjsonSwitches(project),
+        trustAccepted: project.hasTrustDialogAccepted === true,
       };
   const permissions: PermissionSource[] = [];
   if (settings.ok)
@@ -291,12 +312,14 @@ export function readClaude(home: string): ClaudeState {
       ],
     });
   const local: Record<string, ServerEntry[]> = {};
+  const localServerNames: Record<string, readonly string[]> = {};
   for (const [root, project] of Object.entries(projects)) {
     const off = new Set(switches[root]?.disabled ?? []);
-    const found = servers(isObject(project) ? project.mcpServers : {}).filter(
-      (entry) => !off.has(entry.name)
-    );
+    const table = isObject(project) ? project.mcpServers : {};
+    const found = servers(table).filter((entry) => !off.has(entry.name));
     if (found.length) local[root] = found;
+    const names = configuredServerNames(table).filter((name) => !off.has(name));
+    if (names.length) localServerNames[root] = names;
   }
   const unread = [settings, config].flatMap((read) =>
     !read.ok && !read.missing ? [read.reason] : []
@@ -305,21 +328,13 @@ export function readClaude(home: string): ClaudeState {
     installed: record.ok
       ? { ok: true, value: pluginRecords(record.value, settings.ok ? settings.value : {}) }
       : record,
-    enabled: settings.ok
-      ? {
-          ok: true,
-          value: Object.fromEntries(
-            Object.entries(enabledPlugins).filter(([, on]) => typeof on === 'boolean') as Array<
-              [string, boolean]
-            >
-          ),
-        }
-      : settings,
+    enabled: settings.ok ? { ok: true, value: enabledPluginValues(settings.value) } : settings,
     mcpjson: mcpjsonSwitches(settings.ok ? settings.value : {}),
     userServers: config.ok
       ? { ok: true, value: servers(isObject(config.value) ? config.value.mcpServers : {}) }
       : config,
     localServers: config.ok ? { ok: true, value: local } : config,
+    localServerNames,
     switches,
     permissions,
     unread,

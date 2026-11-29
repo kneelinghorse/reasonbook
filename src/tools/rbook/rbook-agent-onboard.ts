@@ -15,7 +15,6 @@ import { callText } from './answer-page';
 import { isDirectoryEdition } from '../../edition';
 import { getSetting } from '../../intelligence/legacy-compat';
 import { prepareSpinOutRead } from './spin-out-read';
-import { missionCompletedSql } from './terminal-status';
 import { z } from 'zod';
 import * as fs from 'fs';
 import path from 'path';
@@ -90,6 +89,7 @@ import { readProjectLevel, readProjectTier } from './project-level';
 import { isMembersCopy } from './record-membership';
 import { COPY_KEYS, readCopyKey } from './replica-copy-keys';
 import { orderByRequires } from './work-queue-order';
+import { openNextStepPreviews } from './digest-work';
 import { projectDisplayName, projectRootFromStore } from '../../utils/project-display-name';
 
 /**
@@ -647,8 +647,8 @@ export async function rbookAgentOnboard(
       // Get recent decisions
       const recentDecisions = getRecentDecisions(client);
 
-      // Get next steps from project_context
-      const nextSteps = getNextSteps(client);
+      const localProjectId = getProjectId(client);
+      const nextSteps = openNextStepPreviews(client, localProjectId, 5);
 
       // Get session statistics
       const sessionStats = getSessionStats(client);
@@ -841,7 +841,7 @@ export async function rbookAgentOnboard(
         serverCodeStaleActionable,
         staleServer,
         dashboardInUse: isDirectoryEdition() ? false : await dashboardInUse(onboardRoot),
-        localProjectId: getProjectId(client),
+        localProjectId,
         membersCopy,
       });
 
@@ -866,7 +866,7 @@ export async function rbookAgentOnboard(
         pendingMissions,
         blockedMissions,
         recentDecisions,
-        localProjectId: getProjectId(client),
+        localProjectId,
         nextSteps,
         suggestedActions,
         sessionStats,
@@ -1343,176 +1343,6 @@ function getRecentDecisions(client: RbookDatabaseClient): RecentDecisionSummary[
  */
 function getStaleConstraintCountForOnboard(client: RbookDatabaseClient): number {
   return getStaleConstraintCountFromConstraints(client);
-}
-
-/**
- * Get next steps from project_context.
- */
-function getNextSteps(client: RbookDatabaseClient): string[] {
-  const result = client.getOne<{ content: string }>('SELECT content FROM contexts WHERE id = ?', [
-    'project_context',
-  ]);
-
-  if (!result.success || !result.data) {
-    return [];
-  }
-
-  try {
-    const content = JSON.parse(result.data.content);
-    const workingMemory = content.working_memory || {};
-    const nextSessionContext = content.next_session_context || {};
-    const candidateSteps = [
-      ...readOnboardSteps(workingMemory.next_steps),
-      ...readOnboardSteps(nextSessionContext.when_we_resume),
-      ...readOnboardSteps(content.next_steps),
-    ];
-
-    const completedMissionIds = loadCompletedMissionIds(client);
-    const completedSprintIds = loadCompletedSprintIds(client);
-    const sessionReferenceIndex = loadSessionReferenceIndex(client);
-    const nextSteps: string[] = [];
-    const seen = new Set<string>();
-
-    for (const step of candidateSteps) {
-      if (referencesCompletedMission(step, completedMissionIds)) {
-        continue;
-      }
-
-      if (referencesCompletedSprint(step, completedSprintIds)) {
-        continue;
-      }
-
-      const sessionReference = extractValidSessionReference(step, sessionReferenceIndex.all);
-      if (
-        sessionReference &&
-        sessionReferenceIndex.recent.size > 0 &&
-        !sessionReferenceIndex.recent.has(sessionReference)
-      ) {
-        continue;
-      }
-
-      const dedupeKey = stripSessionReference(step, sessionReferenceIndex.all).toLowerCase();
-      if (seen.has(dedupeKey)) {
-        continue;
-      }
-
-      seen.add(dedupeKey);
-      // s92-m04: a preview, like every other history-scaled text in this payload.
-      nextSteps.push(previewText(step).preview);
-
-      if (nextSteps.length >= 5) {
-        break;
-      }
-    }
-
-    return nextSteps;
-  } catch {
-    return [];
-  }
-}
-
-function readOnboardSteps(value: unknown): string[] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-
-  return value
-    .filter((entry): entry is string => typeof entry === 'string')
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0);
-}
-
-function loadCompletedMissionIds(client: RbookDatabaseClient): Set<string> {
-  const result = client.getMany<{ id: string }>(
-    `SELECT id
-       FROM missions
-      WHERE ${missionCompletedSql('status')}`,
-    []
-  );
-
-  return new Set(result.success && result.data ? result.data.map((row) => row.id) : []);
-}
-
-function loadCompletedSprintIds(client: RbookDatabaseClient): Set<string> {
-  const result = client.getMany<{ id: string }>(
-    `SELECT id
-       FROM sprints
-      WHERE ${missionCompletedSql('status')}`,
-    []
-  );
-
-  return new Set(result.success && result.data ? result.data.map((row) => row.id) : []);
-}
-
-function loadSessionReferenceIndex(client: RbookDatabaseClient): {
-  all: Set<string>;
-  recent: Set<string>;
-} {
-  const result = client.getMany<{ id: string }>(
-    `SELECT id
-       FROM sessions
-      ORDER BY julianday(COALESCE(completed_at, started_at)) DESC, rowid DESC`,
-    []
-  );
-
-  if (!result.success || !result.data) {
-    return { all: new Set(), recent: new Set() };
-  }
-
-  const orderedIds = result.data.map((row) => row.id).filter(Boolean);
-  return {
-    all: new Set(orderedIds),
-    recent: new Set(orderedIds.slice(0, 2)),
-  };
-}
-
-function extractValidSessionReference(step: string, knownSessionIds: Set<string>): string | null {
-  const separatorIndex = step.indexOf(':');
-  if (separatorIndex <= 0) {
-    return null;
-  }
-
-  const candidate = step.slice(0, separatorIndex).trim();
-  return knownSessionIds.has(candidate) ? candidate : null;
-}
-
-function stripSessionReference(step: string, knownSessionIds: Set<string>): string {
-  const reference = extractValidSessionReference(step, knownSessionIds);
-  if (!reference) {
-    return step.trim();
-  }
-
-  return step.slice(step.indexOf(':') + 1).trim();
-}
-
-function referencesCompletedMission(step: string, completedMissionIds: Set<string>): boolean {
-  const normalizedStep = step.toLowerCase();
-  for (const missionId of completedMissionIds) {
-    if (normalizedStep.includes(missionId.toLowerCase())) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function referencesCompletedSprint(step: string, completedSprintIds: Set<string>): boolean {
-  const normalizedStep = step.toLowerCase();
-
-  for (const sprintId of completedSprintIds) {
-    const tokens = [sprintId.toLowerCase(), sprintId.toLowerCase().replace(/-/g, ' ')];
-    const numericMatch = sprintId.toLowerCase().match(/^sprint-(\d+)$/);
-    if (numericMatch) {
-      const normalizedNumber = String(Number.parseInt(numericMatch[1], 10));
-      tokens.push(`sprint ${normalizedNumber}`);
-      tokens.push(`sprint-${numericMatch[1]}`);
-    }
-
-    if (tokens.some((token) => normalizedStep.includes(token))) {
-      return true;
-    }
-  }
-
-  return false;
 }
 
 /**

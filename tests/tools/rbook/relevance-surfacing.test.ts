@@ -245,6 +245,121 @@ describe('relevance-surfacing', () => {
   });
 
   describe('integration with mission start', () => {
+    it('keeps legacy copied evidence visible as data without naming a colliding local decision as an ancestor', async () => {
+      const query = 'Transactional database safety';
+      const recent = new Date(Date.now() - 86_400_000).toISOString();
+      const db = new Database(dbPath);
+      const add = db.prepare(
+        'INSERT INTO strategic_decisions (id, decision_text, created_at, evidence) VALUES (?,?,?,?)'
+      );
+      const legacyEvidence = JSON.stringify([
+        { type: 'decision', id: '1' },
+        {
+          type: 'cmos',
+          id: 'rbook://owner/earlier#decision-10',
+          decisionEvidenceMapped: 'earlier-copy',
+        },
+        { type: 'cmos', id: 'rbook://owner/source#decision-42' },
+      ]);
+      add.run(1, `${query} unrelated local choice.`, recent, null);
+      add.run(2, `${query} installed copied choice.`, recent, legacyEvidence);
+      add.run(
+        3,
+        'Keep an offline archive.',
+        new Date(Date.now() - 2 * 86_400_000).toISOString(),
+        null
+      );
+      db.prepare('INSERT INTO metadata VALUES (?, ?)').run(
+        'spin_out_origin:decision:2',
+        JSON.stringify({
+          operationId: 'copied-choice',
+          sourceProjectId: 'source',
+          sourceRoot: '/source',
+          sourceId: 42,
+          targetProjectId: 'local',
+          targetRoot: '/target',
+          targetId: 2,
+        })
+      );
+      db.prepare(
+        "INSERT INTO missions (id, sprint_id, name, status, objective) VALUES ('s1-copy', 'sprint-1', 'A copy', 'Queued', ?)"
+      ).run(query);
+      db.close();
+
+      const result = await rbookMissionStart({ missionId: 's1-copy', projectRoot: tempDir });
+
+      expect(result.success).toBe(true);
+      const copied = result.data?.relevantDecisions?.find((row) => row.id === 2);
+      expect(copied?.evidence).toEqual(legacyEvidence);
+      expect(copied?.buildsOn).toBeUndefined();
+      expect(formatMissionStartForLLM(result)).not.toContain('Builds on #1');
+
+      const mapped = new Database(dbPath);
+      mapped.prepare('UPDATE strategic_decisions SET evidence = ? WHERE id = 2').run(
+        JSON.stringify([
+          { type: 'decision', id: '3' },
+          {
+            type: 'cmos',
+            id: 'rbook://owner/source#decision-42',
+            decisionEvidenceMapped: 'copied-choice',
+          },
+        ])
+      );
+      mapped.close();
+      const ranked = await runWithClient((client) => findRelevantDecisions(client, query));
+      expect(ranked.find((row) => row.id === 2)?.buildsOn).toEqual([3]);
+    });
+
+    it('ranks the builds-on chain in the existing picks and names local evidence outside them', async () => {
+      const query = 'Transactional database safety';
+      const now = Date.now();
+      const recent = new Date(now - 86_400_000).toISOString();
+      const older = new Date(now - 2 * 86_400_000).toISOString();
+      const db = new Database(dbPath);
+      const add = db.prepare(
+        'INSERT INTO strategic_decisions (id, decision_text, created_at) VALUES (?,?,?)'
+      );
+      for (let id = 1; id <= 6; id++) add.run(id, `${query} option ${id}.`, recent);
+      add.run(9, 'Keep an offline archive.', older);
+      add.run(10, 'Other future subject.', new Date(now).toISOString());
+      db.prepare(
+        "INSERT INTO missions (id, sprint_id, name, status, objective) VALUES ('s1-builds-on', 'sprint-1', 'A build', 'Queued', ?)"
+      ).run(query);
+      db.close();
+      const original = await runWithClient((client) => findRelevantDecisions(client, query));
+      expect(original.map((row) => row.id)).toEqual([1, 2, 3, 4, 5]);
+      const rawEvidence = JSON.stringify([
+        { type: 'decision', id: '1' },
+        { type: 'decision', id: '9' },
+        { type: 'decision', id: '10' },
+        { type: 'decision', id: '999' },
+        { type: 'file', id: 'notes.md' },
+      ]);
+      const fixture = new Database(dbPath);
+      fixture.prepare('UPDATE strategic_decisions SET evidence=? WHERE id=3').run(rawEvidence);
+      fixture.close();
+
+      const result = await rbookMissionStart({ missionId: 's1-builds-on', projectRoot: tempDir });
+
+      expect(result.success).toBe(true);
+      const ordered = result.data?.relevantDecisions ?? [];
+      expect(ordered.map((row) => row.id)).toEqual([3, 2, 1, 4, 5]);
+      expect(new Set(ordered.map((row) => row.id))).toEqual(new Set(original.map((row) => row.id)));
+      expect(ordered[0].evidence).toBe(rawEvidence);
+      const text = formatMissionStartForLLM(result);
+      expect(text).toContain('Builds on #1, #9');
+      expect(text).toContain('[{"type":"file","id":"notes.md"}]');
+      expect(text).not.toContain('"type":"decision"');
+
+      // A historical correction can carry the same evidence pair. The pointer takes precedence.
+      const corrected = new Database(dbPath);
+      corrected.prepare('UPDATE strategic_decisions SET superseded_by=3 WHERE id=1').run();
+      corrected.close();
+      const after = await runWithClient((client) => findRelevantDecisions(client, query));
+      expect(after.map((row) => row.id)).toEqual([1, 2, 3, 4, 5]);
+      expect(after.find((row) => row.id === 3)?.buildsOn).toEqual([9]);
+    });
+
     it('includes relevant decisions in mission start response', async () => {
       const db = new Database(dbPath);
       db.prepare(

@@ -2,6 +2,32 @@
 
 All notable changes to Reasonbook (published as `@aquex/cmos-mcp` before 4.0.0) are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.14.0] — 2026-11-29
+
+Agents stop asking you to answer a question again when Reasonbook already has a verified answer.
+When a draft cannot be settled, Reasonbook explains why and prints a runnable command when there is a safe remedy.
+
+### Added
+
+- Decision evidence can name an earlier local decision as background. Decision show can return
+  `buildsOn`, `builtOnBy` and `unresolvedBuildsOn`. Mission-start relevance and decision captures
+  can return `buildsOn`. Prompt recall orders related decisions already selected with the newer one first.
+  Use `supersedes` for a correction that replaces the earlier decision.
+
+### Fixed
+
+- Settling a draft keeps the original decision and its approval history. A settled question can
+  appear in the record without being offered for approval again. A related question that remains
+  open can still be offered.
+- Doctor checks Claude Code's project and local settings for a user-installed plugin that is
+  turned off at a supported Reasonbook record root. The fix names the installed edition and
+  enables it at local scope.
+- A direct share fills in missing local project identity. Members get a join or version-read
+  command when they need one, and owners get the remedy for an owner-side problem.
+- Review and session summaries draw from the same open next steps. The full next-step listing
+  uses stable pages and can show an entire open row by ID.
+- CLI commands that would record oversized input reject it before writing and explain how to retry.
+
 ## [4.13.0] — 2026-11-25
 
 Claude and Codex now ask you to name the exact choice when they cannot verify which question you answered.

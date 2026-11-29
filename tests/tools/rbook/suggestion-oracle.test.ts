@@ -222,8 +222,8 @@ const SITES_BY_MISSION = {
     'src/tools/rbook/rbook-session-complete.ts:370',
   ],
   's91-m04': [
-    'src/tools/rbook/rbook-decisions-record.ts:247',
-    'src/tools/rbook/rbook-decisions-record.ts:279',
+    'src/tools/rbook/rbook-decisions-record.ts:248',
+    'src/tools/rbook/rbook-decisions-record.ts:280',
   ],
   // s92-m01: the no-project refusal (one site, three situations), driven below in the first-run
   // instrument through the mirrored resolver and refusal classifier.
@@ -285,23 +285,23 @@ const SITES_BY_MISSION = {
   // constraint draft with no operator words in this session); four need a harness session or a
   // race and are named residuals, each driven in tests/tools/rbook/draft-approval.test.ts.
   's93-m06': [
-    'src/tools/rbook/draft-evaluation.ts:106',
-    'src/tools/rbook/draft-evaluation.ts:174',
-    'src/tools/rbook/draft-evaluation.ts:186',
-    'src/tools/rbook/draft-evaluation.ts:212',
-    'src/tools/rbook/draft-evaluation.ts:255',
-    'src/tools/rbook/draft-evaluation.ts:268',
-    'src/tools/rbook/draft-evaluation.ts:137',
+    'src/tools/rbook/draft-evaluation.ts:107',
+    'src/tools/rbook/draft-evaluation.ts:196',
+    'src/tools/rbook/draft-evaluation.ts:208',
+    'src/tools/rbook/draft-evaluation.ts:234',
+    'src/tools/rbook/draft-evaluation.ts:277',
+    'src/tools/rbook/draft-evaluation.ts:290',
+    'src/tools/rbook/draft-evaluation.ts:159',
     'src/tools/rbook/draft-approval.ts:196',
     'src/tools/rbook/draft-approval.ts:267',
-    'src/tools/rbook/rbook-decisions-record.ts:373',
+    'src/tools/rbook/rbook-decisions-record.ts:379',
   ],
   // s94-m04: shape preflight at six writer boundaries, immutable retry comparison and draft-field conflict.
   's94-m04': [
-    'src/tools/rbook/rbook-decisions-record.ts:221',
-    'src/tools/rbook/rbook-decisions-record.ts:300',
+    'src/tools/rbook/rbook-decisions-record.ts:222',
+    'src/tools/rbook/rbook-decisions-record.ts:306',
     'src/tools/rbook/rbook-mission-complete.ts:356',
-    'src/tools/rbook/rbook-session-capture.ts:612',
+    'src/tools/rbook/rbook-session-capture.ts:618',
     'src/tools/rbook/rbook-session-complete.ts:483',
     'src/tools/rbook/sync-bootstrap.ts:151',
     'src/tools/rbook/sync-pull.ts:221',
@@ -311,8 +311,8 @@ const SITES_BY_MISSION = {
   's94-m05': [
     'src/tools/rbook/rbook-mission-add.ts:299',
     'src/tools/rbook/rbook-mission-add.ts:315',
-    'src/tools/rbook/rbook-mission-start.ts:300',
-    'src/tools/rbook/rbook-mission-start.ts:314',
+    'src/tools/rbook/rbook-mission-start.ts:301',
+    'src/tools/rbook/rbook-mission-start.ts:315',
     'src/tools/rbook/rbook-mission-status.ts:280',
     'src/tools/rbook/rbook-mission-update.ts:327',
     'src/tools/rbook/rbook-mission-update.ts:535',
@@ -321,7 +321,7 @@ const SITES_BY_MISSION = {
   // s94-m06: six authored fault remedies cover required citation preflight/materialization and
   // rollback. The inline capture-permissions suggestion retires into shared failure handling.
   's94-m06': [
-    'src/tools/rbook/rbook-decisions-record.ts:385',
+    'src/tools/rbook/rbook-decisions-record.ts:391',
     'src/tools/rbook/record-link-write.ts:26',
     'src/tools/rbook/record-link-write.ts:83',
     'src/tools/rbook/record-links.ts:22',
@@ -342,7 +342,7 @@ const SITES_BY_MISSION = {
     'src/tools/rbook/rbook-mission-drop.ts:221',
     'src/tools/rbook/rbook-mission-drop.ts:260',
     'src/tools/rbook/spin-out-mapping.ts:31',
-    'src/tools/rbook/spin-out.ts:378',
+    'src/tools/rbook/spin-out.ts:391',
   ],
   // s99-m06: offline migration refusals plus guarded init/client opens.
   's99-m06': [
@@ -353,7 +353,7 @@ const SITES_BY_MISSION = {
     // and five in round 3 (the import of mayHaveSynced). s109-m01: down 83 lines in migrate.ts (the
     // dry run's git refusals and twins, the retry's twins and their wait, the index step) and 62 and
     // 65 in migrate-config.ts (the registries' WAL restore and the notes naming those left out of it).
-    'src/cli/migrate.ts:321',
+    'src/cli/migrate.ts:322',
     'src/cli/migrate-config.ts:218',
     'src/cli/migrate-config.ts:231',
   ],
@@ -465,11 +465,11 @@ const SITES_BY_MISSION = {
     'src/tools/rbook/record-recovery.ts:175',
     'src/tools/rbook/record-recovery.ts:192',
     'src/tools/rbook/record-recovery.ts:217',
-    'src/tools/rbook/record-share-action.ts:108',
-    'src/tools/rbook/record-share-action.ts:119',
-    'src/tools/rbook/record-share-action.ts:74',
-    'src/tools/rbook/record-share-action.ts:81',
-    'src/tools/rbook/record-share-action.ts:90',
+    'src/tools/rbook/record-share-action.ts:110',
+    'src/tools/rbook/record-share-action.ts:121',
+    'src/tools/rbook/record-share-action.ts:76',
+    'src/tools/rbook/record-share-action.ts:83',
+    'src/tools/rbook/record-share-action.ts:92',
     'src/tools/rbook/record-successor.ts:134',
     'src/tools/rbook/record-successor.ts:178',
     'src/tools/rbook/record-sync-channel.ts:148',
@@ -622,7 +622,7 @@ const SITES_BY_MISSION = {
     'src/tools/rbook/record-membership.ts:291',
     'src/tools/rbook/record-membership.ts:277',
   ],
-  's97-m12': ['src/tools/rbook/draft-evaluation.ts:235'],
+  's97-m12': ['src/tools/rbook/draft-evaluation.ts:257'],
   // s100-m01: the sharing fixes' refusals: the owner's other copies at a share, a removed member's
   // route the dashboard ended, a re-judge off the owner's copy, a join and a recovery of a newer
   // protocol, a handover to a copy behind a move or from one, a removed copy's sync, and a member's
@@ -646,7 +646,7 @@ const SITES_BY_MISSION = {
   ],
   // s100-m03: a next-step capture whose table or genesis columns cannot be prepared before the
   // write lock, now that the capture writes its row (#712).
-  's100-m03': ['src/tools/rbook/rbook-session-capture.ts:544'],
+  's100-m03': ['src/tools/rbook/rbook-session-capture.ts:550'],
   // s97-m07: a bulk resolve whose feedbackIds is not a list of row ids, and one naming a row that
   // does not exist, which resolves none. s109-m05: down seven lines (the resolved page size).
   's97-m07': ['src/tools/rbook/rbook-feedback.ts:329', 'src/tools/rbook/rbook-feedback.ts:404'],
@@ -662,7 +662,7 @@ const SITES_BY_MISSION = {
   // s98-m10: manual backfill refuses before any upload when checkpoint sync is explicitly off.
   's98-m10': ['src/tools/rbook/rbook-db-backfill.ts:158'],
   // s98-m11: reject unreadable expiry before a capture opens or writes a store.
-  's98-m11': ['src/tools/rbook/rbook-session-capture.ts:428'],
+  's98-m11': ['src/tools/rbook/rbook-session-capture.ts:434'],
   // s98-m12: an already-answered message refuses another response with a read-current-message
   // remedy. The portable HTTP arm drives its 409 and executes that exact message's get remedy.
   's98-m12': ['src/tools/rbook/dashboard-client.ts:1523'],
@@ -673,7 +673,7 @@ const SITES_BY_MISSION = {
   's98-m13': [
     'src/tools/rbook/rbook-sprint-complete.ts:652',
     'src/tools/rbook/rbook-sprint-complete.ts:668',
-    'src/referee/member-answer.ts:58',
+    'src/referee/member-answer.ts:62',
   ],
   // s98-m15: hosted recovery offers, intake/finalization refusal and confirmed-membership guard,
   // plus a hosted sync's forged own-authority refusal. All are STATE under the unchanged
@@ -785,7 +785,7 @@ const SITES_BY_MISSION = {
   ],
   // s102-m05: an operator decline awaiting its store write blocks records across sessions.
   // The marker is identifier-only, and the existing row-presence axis drives this refusal.
-  's102-m05': ['src/tools/rbook/draft-evaluation.ts:202'],
+  's102-m05': ['src/tools/rbook/draft-evaluation.ts:224'],
   // s102-m06: unreadable next-step provenance refuses instead of silently counting foreign use.
   // DB_QUERY_FAILED is FAULT; the real-store API suite injects the schema-inspection failure.
   's102-m06': ['src/tools/rbook/next-steps-read.ts:111'],
@@ -809,7 +809,7 @@ const SITES_BY_MISSION = {
   's106-m03': ['src/tools/rbook/next-steps-read.ts:138', 'src/tools/rbook/rbook-feedback.ts:537'],
   // s107-m02 (#876): a draft the content sanitizer cuts is refused before anything is written,
   // with the propose-it-quoted remedy; driven in axis 2 (decision kind, fromDraft alone).
-  's107-m02': ['src/tools/rbook/draft-evaluation.ts:283'],
+  's107-m02': ['src/tools/rbook/draft-evaluation.ts:305'],
   // s108-m02: dates and reasons on next steps. A key given to an action that would ignore it; the
   // three readings of a date; a reason over 500 characters, for a row with no stable id, or a date on
   // a broad carry or a capture that is not a next step; the three failures to prepare the reasons
@@ -826,7 +826,7 @@ const SITES_BY_MISSION = {
     'src/tools/rbook/rbook-next-steps.ts:229',
     'src/tools/rbook/rbook-next-steps.ts:242',
     'src/tools/rbook/rbook-next-steps.ts:345',
-    'src/tools/rbook/rbook-session-capture.ts:452',
+    'src/tools/rbook/rbook-session-capture.ts:458',
   ],
   // s108-m03: mission status reads Deferred missions to name those whose date has come; its read
   // failure, beside the parked notice's.
@@ -836,12 +836,12 @@ const SITES_BY_MISSION = {
   // no project, a rule nothing knows) and the one remedy every store failure of the dry run, the
   // apply and the reopen shares.
   's108-m04': [
-    'src/cli/feedback-fixes.ts:74',
-    'src/cli/feedback-fixes.ts:86',
-    'src/cli/feedback-fixes.ts:96',
-    'src/cli/feedback-fixes.ts:105',
-    'src/cli/feedback-fixes.ts:123',
-    'src/cli/feedback-fixes.ts:136',
+    'src/cli/feedback-fixes.ts:76',
+    'src/cli/feedback-fixes.ts:88',
+    'src/cli/feedback-fixes.ts:98',
+    'src/cli/feedback-fixes.ts:107',
+    'src/cli/feedback-fixes.ts:125',
+    'src/cli/feedback-fixes.ts:138',
     // s108-m04 (round 3): down one line (parseRevision's import).
     'src/tools/rbook/feedback-fix-apply.ts:83',
   ],
@@ -896,7 +896,7 @@ const SITES_BY_MISSION = {
   // registration receipt down sixty more (renameProject); owner-resolution.ts's later sites
   // down three (the saved dashboard display-name tie).
   's110-m03': [
-    'src/cli/rename.ts:110',
+    'src/cli/rename.ts:111',
     'src/tools/rbook/dashboard-client.ts:1644',
     'src/tools/rbook/dashboard-client.ts:1651',
     'src/tools/rbook/dashboard-client.ts:1670',
@@ -907,7 +907,12 @@ const SITES_BY_MISSION = {
   // s111-m02: the same ten draft-evaluation and six replica-check suggestion initializers moved.
   // The approval remedy changed wording through its existing helper.
   // The session's feedback validation preserves the issue and gives the standalone filing route.
-  's111-m04': ['src/tools/rbook/rbook-session.ts:382'],
+  's111-m04': ['src/tools/rbook/rbook-session.ts:385'],
+  // s112-m03: decision evidence refuses an invalid local reference or a failed lookup.
+  's112-m03': [
+    'src/tools/rbook/decision-evidence-write.ts:47',
+    'src/tools/rbook/decision-evidence-write.ts:78',
+  ],
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 const RATIFIED_SITE_ADDS = Object.values(SITES_BY_MISSION).flat();
 
@@ -945,13 +950,13 @@ const SITES_REMOVED_BY_MISSION = {
   // s102-m03: pre-edit 09321121^ sites, recorded by s107-m01 (#882): s91-m04's two supersedes
   // refusals and s94-m04's retry, whose failed read now throws inside the correction's write lock.
   's102-m03': [
-    'src/tools/rbook/rbook-decisions-record.ts:247',
-    'src/tools/rbook/rbook-decisions-record.ts:279',
-    'src/tools/rbook/rbook-decisions-record.ts:300',
+    'src/tools/rbook/rbook-decisions-record.ts:248',
+    'src/tools/rbook/rbook-decisions-record.ts:280',
+    'src/tools/rbook/rbook-decisions-record.ts:306',
   ],
-  's94-m06': ['src/tools/rbook/rbook-session-capture.ts:591'],
-  's94-m05': ['src/tools/rbook/rbook-mission-start.ts:198'],
-  's92-m03': ['src/tools/rbook/rbook-session-capture.ts:426'],
+  's94-m06': ['src/tools/rbook/rbook-session-capture.ts:597'],
+  's94-m05': ['src/tools/rbook/rbook-mission-start.ts:199'],
+  's92-m03': ['src/tools/rbook/rbook-session-capture.ts:432'],
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 const RATIFIED_SITE_REMOVALS = Object.values(SITES_REMOVED_BY_MISSION).flat();
 
@@ -2135,7 +2140,7 @@ const MATRIX: MatrixCase[] = [
     axis: '3 session-lifecycle',
     name: 'a completion whose free text absorbed a sibling that did not arrive',
     reachable:
-      'WITNESSED LIVE (Stage1, five completions): a host drops a closing tag and a sibling array is ' +
+      'WITNESSED LIVE (five field completions): a host drops a closing tag and a sibling array is ' +
       'absorbed into notes/summary as a literal <parameter name="..."> token',
     setup: (ctx) => {
       setMissionStatus(ctx.dbPath, ctx.missionId, 'In Progress');
@@ -6250,9 +6255,11 @@ interface Replay {
  * The shape is `migration-warning-reachability.test.ts`'s.
  */
 const RESIDUAL_REASONS: Readonly<Record<string, string>> = {
+  'src/tools/rbook/decision-evidence-write.ts:47':
+    'The generic router matrix sends no decision evidence. decision-builds-on.test.ts exercises malformed, missing, foreign and shared-copy remedies through real MCP dispatch, granting no oracle-site credit.',
   'src/cli/registry.ts:89':
     'Registry maintenance is dispatched directly by the CLI, outside every MCP router in this matrix. The portable registry CLI arm here refuses an unknown folder, wrong configuration and review-role apply, then executes the advertised preview with the registered root/configuration and no apply; tests/cli/registry.test.ts covers apply and other refusals. No router examined-site or wire credit is claimed.',
-  'src/cli/rename.ts:110':
+  'src/cli/rename.ts:111':
     'The direct CLI rename reports preflight, remote-outcome, local-transaction and upload refusals. No MCP router calls runRename; tests/cli/rename.test.ts and rename-recovery.test.ts drive the refusals and converging retries separately, granting no oracle-site or wire credit.',
   'src/tools/rbook/dashboard-client.ts:1644':
     'The combined rename endpoint returns HTTP 400. Its only production caller is the direct CLI, outside this MCP router matrix; dashboard-client-rename.test.ts verifies its typed refusal and rename.test.ts verifies no local or lease write, granting no oracle-site credit.',
@@ -6268,7 +6275,7 @@ const RESIDUAL_REASONS: Readonly<Record<string, string>> = {
     'A broad carry given a date. next-step-param-refusals.test.ts refuses it with nextStepIds omitted and empty; next-step-dated-lifecycle.test.ts runs the remedy, a carry by id with checkAfter.',
   'src/tools/rbook/rbook-next-steps.ts:345':
     'A reason for a row whose stable id is NULL, which only a hand-built table can hold: the genesis preparation rebuilds and backfills any table it migrates. next-step-dates-stores.test.ts builds one, refuses the reason and runs the remedy, the same call without it.',
-  'src/tools/rbook/rbook-session-capture.ts:452':
+  'src/tools/rbook/rbook-session-capture.ts:458':
     'A date on a capture that is not a next step. next-step-param-refusals.test.ts refuses it on a constraint capture; next-step-dated-lifecycle.test.ts captures dated next steps, the remedy.',
   // s101-m02: incompatible copies are constructed by separate interop fixtures, not this matrix.
   'src/tools/rbook/record-exchange-steps.ts:83':
@@ -6559,7 +6566,7 @@ const RESIDUAL_REASONS: Readonly<Record<string, string>> = {
   // The CLI's offline migration is outside the router matrix; its refusal/retry cases run
   // against real SQLite stores and child processes in tests/cli/migrate*.test.ts.
   // s108-m05: down 55 lines. s109-m01: down 83 more in migrate.ts, and 62 and 65 in migrate-config.ts.
-  'src/cli/migrate.ts:321':
+  'src/cli/migrate.ts:322':
     'CLI-only migration refusal and deferred-follow-up retry, outside MCP routers; covered by migrate and recovery suites.',
   'src/cli/migrate-config.ts:218':
     'CLI-only failed-rollback recovery requires conflicting filesystem state; migrate-config.test.ts retains the guard and proves retry.',
@@ -6573,9 +6580,9 @@ const RESIDUAL_REASONS: Readonly<Record<string, string>> = {
   'src/tools/rbook/rbook-mission-add.ts:315':
     'Database read/write/transaction failure branch; the healthy-store axis cannot cause it. Fault cases live in lifecycle-decoupling.test.ts and the integration failure suites.',
   // s102-m03: session-link setup moves start's two database-fault branches; status is unchanged.
-  'src/tools/rbook/rbook-mission-start.ts:300':
+  'src/tools/rbook/rbook-mission-start.ts:301':
     'Database read/write/transaction failure branch; the healthy-store axis cannot cause it. Fault cases live in lifecycle-decoupling.test.ts and the integration failure suites.',
-  'src/tools/rbook/rbook-mission-start.ts:314':
+  'src/tools/rbook/rbook-mission-start.ts:315':
     'Database read/write/transaction failure branch; the healthy-store axis cannot cause it. Fault cases live in lifecycle-decoupling.test.ts and the integration failure suites.',
   'src/tools/rbook/mission-status-parked.ts:73':
     'Database read failure while checking parked work; the healthy-store axis cannot cause it. status-advisory-truth.test.ts covers the failure boundary.',
@@ -6610,16 +6617,16 @@ const RESIDUAL_REASONS: Readonly<Record<string, string>> = {
   'src/tools/rbook/spin-out-mapping.ts:31':
     'CLI-only mapping helper, outside every MCP router in this matrix. spin-out-mapping.test.ts drives unknown-column, malformed-ID and missing-mapping refusals; no rbook_* prescription.',
   // s96-m01 (fold): down seven lines (spin-out refuses a shared store).
-  'src/tools/rbook/spin-out.ts:378':
+  'src/tools/rbook/spin-out.ts:391':
     'CLI-only spin-out core, dispatched directly by src/cli.ts before ambient routing. Explicit-root, conflict, trigger and retry refusals are driven in the spin-out API/process/durability suites; no rbook_* prescription.',
 
   // ── s93-m06: draft refusals that need a harness session or a race ────────────────────────────
   // s102-m05 extracted evaluation; these are current locations, unlike the mission history above.
   // The matrix drives routers in process with no harness link, so the server writes as a process
   // and no operator words can be bound to it; these are driven by name in draft-approval.test.ts.
-  'src/tools/rbook/draft-evaluation.ts:235':
+  'src/tools/rbook/draft-evaluation.ts:257':
     "A fromDraft record, in other words than the draft's, of a draft revised after the operator approved it. The record path only; draft-approval.test.ts records a declined revision's text under the earlier approval, and the s106-m02 chain test replays it after this ledger is computed, for no examined-site credit.",
-  'src/tools/rbook/draft-evaluation.ts:268':
+  'src/tools/rbook/draft-evaluation.ts:290':
     'The operator plainly declined but the prompt hook could not write the decline, so only the ' +
     'runtime words say so. Needs a harness-linked server and hook runtime words; driven in ' +
     'draft-approval.test.ts ("refuses a decline the hook could not write to the store").',
@@ -6636,7 +6643,7 @@ const RESIDUAL_REASONS: Readonly<Record<string, string>> = {
     '(#893). Needs the operator words bound in a harness session; driven for all 14 pairs in ' +
     'draft-kind-fields.test.ts, whose control records the draft once the field is left out.',
   // s102-m05: pending-decline settlement moves the unchanged draft-race refusal again.
-  'src/tools/rbook/rbook-decisions-record.ts:373':
+  'src/tools/rbook/rbook-decisions-record.ts:379':
     'Two records of one decision draft at once: the in-transaction guard approves it once and ' +
     'rolls the other back. Driven in draft-approval.test.ts ("records a draft once").',
   // ── s96-m01: the shared record's refusals of a copy, which need a second copy or a restore ─────
@@ -6901,8 +6908,8 @@ const FAULT_SHAPED_DRIVEABLE_RESIDUALS = new Set([
   'src/tools/rbook/rbook-mission-drop.ts:260',
   'src/tools/rbook/rbook-mission-add.ts:299',
   'src/tools/rbook/rbook-mission-add.ts:315',
-  'src/tools/rbook/rbook-mission-start.ts:300',
-  'src/tools/rbook/rbook-mission-start.ts:314',
+  'src/tools/rbook/rbook-mission-start.ts:301',
+  'src/tools/rbook/rbook-mission-start.ts:315',
   'src/tools/rbook/rbook-mission-status.ts:280',
   'src/tools/rbook/mission-status-parked.ts:35',
   'src/tools/rbook/mission-status-parked.ts:73',

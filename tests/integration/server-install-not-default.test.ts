@@ -48,7 +48,7 @@ describe('server install root and the dormant registry default (critic B1)', () 
         projectId: 'forge',
         slug: 'forge',
         dashboardProjectId: 'deadbeef-1234-4abc-89ef-0123456789ab',
-        rbookAddress: 'rbook://derek/forge',
+        rbookAddress: 'rbook://derek/grove',
       },
       'server-install-forge-'
     );

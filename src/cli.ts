@@ -61,6 +61,7 @@ export interface HookVerbContext {
   /** The project's ambient mode; null when the call resolved no store. */
   readonly ambient: AmbientMode | null;
   readonly harness?: HookHarness;
+  readonly hookSource?: string;
   readonly deadlineAtMs?: number;
 }
 
@@ -209,6 +210,7 @@ export async function runHook(argv: readonly string[], io: CliIo): Promise<numbe
       resolution,
       ambient,
       harness,
+      hookSource: flags['hook-source'],
       deadlineAtMs: started + deadline,
     };
     return event === 'session-start' || event === 'prompt'

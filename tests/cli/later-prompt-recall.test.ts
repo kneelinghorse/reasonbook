@@ -9,6 +9,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { recallLaterPrompt, skipLaterPrompt } from '../../src/cli/later-prompt-recall';
+import { recallFirstPrompt } from '../../src/tools/rbook/first-prompt-recall';
 import { requiresPrivateEvidence } from '../helpers/public-mirror';
 const evidence = requiresPrivateEvidence({
   reason: 'Later recall positive-fire uses the private store schema and real decision population.',
@@ -89,6 +90,83 @@ it('rejects weak one and two keyword matches below the calibrated floor of three
     recallLaterPrompt(file, 'Transactional database safety', []).items.map((item) => item.id)
   ).toEqual([3]);
 });
+it('keeps an unrelated decision in its slot while putting its peer chain head first', () => {
+  for (let id = 1; id <= 4; id++) row(id, `Transactional database safety choice ${id}.`);
+  index();
+  db.exec('ALTER TABLE strategic_decisions ADD COLUMN evidence TEXT');
+  const ids = () =>
+    recallLaterPrompt(file, 'Transactional database safety', []).items.map((item) => item.id);
+  const original = ids();
+  expect(original).toEqual([1, 2, 3]);
+  const buildOn = db.prepare('UPDATE strategic_decisions SET evidence = ? WHERE id = ?');
+  buildOn.run('[{"type":"decision","id":"1"}]', 3);
+  buildOn.run('[{"type":"decision","id":"3"}]', 4);
+  const bytes = fs.readFileSync(file);
+  const ordered = ids();
+  expect(ordered).toEqual([3, 2, 1]);
+  expect(new Set(ordered)).toEqual(new Set(original));
+  expect(fs.readFileSync(file)).toEqual(bytes);
+});
+
+it.each([
+  ['first', (database: string, query: string) => recallFirstPrompt(database, query)],
+  ['later', (database: string, query: string) => recallLaterPrompt(database, query, [])],
+] as const)(
+  'ignores an old copied ID collision in %s recall while keeping native links',
+  (_surface, recall) => {
+    const query = 'Transactional database safety';
+    for (let id = 1; id <= 3; id++) row(id, `${query} choice ${id}.`);
+    index();
+    db.exec('ALTER TABLE strategic_decisions ADD COLUMN evidence TEXT');
+    const setEvidence = db.prepare('UPDATE strategic_decisions SET evidence = ? WHERE id = 3');
+    setEvidence.run(
+      JSON.stringify([
+        { type: 'decision', id: '1' },
+        { type: 'cmos', id: 'rbook://owner/target#decision-42', description: 'Spun out' },
+      ])
+    );
+    const ids = () => recall(file, query).items.map((item) => item.id);
+    expect(ids()).toEqual([3, 2, 1]);
+    db.prepare('INSERT INTO metadata VALUES (?, ?)').run(
+      'spin_out_origin:decision:3',
+      JSON.stringify({
+        operationId: 'copied-choice',
+        sourceProjectId: 'source',
+        sourceRoot: '/source',
+        sourceId: 42,
+        targetProjectId: 'local',
+        targetRoot: '/target',
+        targetId: 3,
+      })
+    );
+    setEvidence.run(
+      JSON.stringify([
+        { type: 'decision', id: '1' },
+        {
+          type: 'cmos',
+          id: 'rbook://owner/earlier#decision-10',
+          decisionEvidenceMapped: 'earlier-copy',
+        },
+        { type: 'cmos', id: 'rbook://owner/source#decision-42' },
+      ])
+    );
+    const original = fs.readFileSync(file);
+    expect(ids()).toEqual([1, 2, 3]);
+    expect(fs.readFileSync(file)).toEqual(original);
+    setEvidence.run(
+      JSON.stringify([
+        { type: 'decision', id: '2' },
+        {
+          type: 'cmos',
+          id: 'rbook://owner/source#decision-42',
+          decisionEvidenceMapped: 'copied-choice',
+        },
+      ])
+    );
+    expect(ids()).toEqual([1, 3, 2]);
+  }
+);
+
 it('distinguishes a deadline or absent index from a valid empty result', () => {
   index();
   expect(recallLaterPrompt(file, 'database safety', []).available).toBe(true);

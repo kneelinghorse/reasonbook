@@ -27,6 +27,7 @@ import { harnessSessionHash } from '../../src/tools/rbook/harness-session';
 import { closeOwnImplicitSessions } from '../../src/tools/rbook/implicit-session-lifecycle';
 import { processSessionOwner, setExternalSessionOwner } from '../../src/tools/rbook/session-owner';
 import { reidentifyRbookTestStore, seedRbookDb } from '../helpers/seedRbookDb';
+import { remedyCommand } from '../../src/utils/cli-remedy';
 
 type Result = {
   isError?: boolean;
@@ -692,28 +693,51 @@ it('requires Codex to name the choice, including in the same uninterrupted conve
   ).toEqual([{ decision_text: DRAFT, approval_mode: 'approved', approval_words: named }]);
 });
 
-it('keeps the Codex remedy for a decision draft whose text opens with control characters (s109-m02)', async () => {
-  // Each control character is six characters in JSON; the suggestion quotes them as spaces, so it
-  // stays within error-bounds.ts's limit and is never cut to a preview (the budget verifier, B1).
-  const text = `${'\u0001'.repeat(9)}aaaaaaaaaaa Keep the project record in SQLite because every agent needs the same decisions.`;
-  await hook('session-start', 'codex-one', { source: 'startup' });
-  await hook('stop', 'codex-one', { last_assistant_message: `Would record: ${text}` });
-  await hook('session-end', 'codex-one');
-  await hook('session-start', 'codex-one', { source: 'resume' });
-  await hook('prompt', 'codex-one', { prompt: 'yes' });
-  const refused = await invoke('rbook_decisions', { action: 'record', fromDraft: 'P1' }, meta());
-  const suggestion = refused.structuredContent.error?.suggestion ?? '';
-  expect(refused.structuredContent.error?.code).toBe('APPROVAL_REQUIRED');
-  expect(suggestion).not.toContain('[truncated');
-  expect(suggestion).toContain('drafts settle --draft P1 --decision N --project-root DIR');
-  expect(suggestion).toContain('I approve this decision:');
-  expect(suggestion).toContain('Should I record this decision?');
-  expect(suggestion).toContain('one Codex conversation running');
-  expect(JSON.stringify(suggestion).length).toBeLessThanOrEqual(512);
-  // A full proposal is needed for a question; this remedy points to the source even for long text.
-  expect(suggestion).toContain('full text with drafts list');
-  expect(suggestion).toContain('Keep the project record');
-});
+it.each([
+  [120, true],
+  [120, false],
+  [145, true],
+  [145, false],
+] as const)(
+  'keeps both refusal fields complete at a %i-character project root (Codex %s)',
+  async (length, codex) => {
+    // Each control character is six characters in JSON; the suggestion quotes them as spaces, so it
+    // stays within error-bounds.ts's limit and is never cut to a preview (the budget verifier, B1).
+    const text = `${'\u0001'.repeat(9)}aaaaaaaaaaa Keep the project record in SQLite because every agent needs the same decisions.`;
+    project = path.join(temp, 'p'.repeat(length - temp.length - 1));
+    dbPath = seedRbookDb(project, { projectName: 'Long root project' });
+    reidentifyRbookTestStore(project);
+    await hook('session-start', 'codex-one', { source: 'startup' });
+    await hook('stop', 'codex-one', { last_assistant_message: `Would record: ${text}` });
+    await hook('session-end', 'codex-one');
+    await hook('session-start', 'codex-one', { source: 'resume' });
+    await hook('prompt', 'codex-one', { prompt: 'yes' });
+    const refused = await invoke(
+      'rbook_decisions',
+      { action: 'record', fromDraft: 'P1', projectRoot: project },
+      codex ? meta() : undefined
+    );
+    const suggestion = refused.structuredContent.error?.suggestion ?? '';
+    const message = refused.structuredContent.error?.message ?? '';
+    expect(refused.structuredContent.error?.code).toBe('APPROVAL_REQUIRED');
+    for (const field of [message, suggestion]) {
+      expect(field).not.toContain('[truncated');
+      expect(JSON.stringify(field).length).toBeLessThanOrEqual(512);
+    }
+    const rootArg = length === 120 ? `'${project}'` : `"<the root on this answer's Project: line>"`;
+    expect(suggestion).toContain(
+      `${remedyCommand()} drafts settle --draft P1 --decision N --project-root ${rootArg}`
+    );
+    expect(suggestion.match(/--project-root/g)).toHaveLength(1);
+    expect(message).toContain('I approve this decision:');
+    expect(message).toContain('Should I record this decision?');
+    expect(suggestion.includes('one Codex conversation running')).toBe(codex);
+    expect(message).toContain('full text with drafts list');
+    expect(message).toContain('without fromDraft');
+    if (length > 120) expect(message).toContain('exact root on this answer’s Project: line');
+    expect(suggestion).toContain('Keep the project record');
+  }
+);
 
 it('names a live-conversation remedy after exec ends the approval window, and binds after reproposing there', async () => {
   await offer('codex-one');

@@ -432,7 +432,7 @@ Consolidated session tool with action parameter support. Actions: list, start, c
 | `expiresAt` | string | no | Optional expiry date for constraint captures (ISO 8601, e.g. "2026-03-20T00:00:00Z"). Applies to capture(category="constraint") and to constraints materialized from that capture at session complete. |
 | `checkAfter` | string | no | capture(category="next-step"): the day it waits until (YYYY-MM-DD, a month, or a date-time reduced to its UTC day), after today and at most 180 days ahead. The row leaves the open work until then, no close drops it, and it is due from that day |
 | `missionId` | string | no | Associated mission ID. On capture, stamps the decision, learning or next-step row it writes; on complete, stamps the decisions[] and nextSteps[] rows this call materializes. |
-| `evidence` | array | no | Array of TraceLab evidence references [{type, id}] for decision captures |
+| `evidence` | array | no | References [{type, id}] for a decision capture. Use {type:"decision", id:"123"} to build on decision 123 in the same project. TraceLab references cite research. |
 | `evidence[].type` | string | yes | Evidence type |
 | `evidence[].id` | string | yes | Evidence identifier |
 | `citesLearningIds` | array | no | Learning IDs this capture/decision cites. Bumps last_reviewed_at on each — applies to capture(category=decision\|learning) and complete(decisions[]). |
@@ -553,7 +553,7 @@ Consolidated decisions tool with action parameter support. Actions: list, search
 | `missionId` | string | no | Only rows recorded for this mission; for record, the mission to record it for (its sprint is used) |
 | `sprintId` | string | no | Filter by sprint ID; for record, an existing sprint to tag when missionId is absent |
 | `supersedes` | array | no | record action: existing decision IDs this decision supersedes; each is set superseded with a pointer to the new row in the same transaction |
-| `evidence` | array | no | record action: TraceLab evidence references [{type, id}] |
+| `evidence` | array | no | References [{type, id}] for a decision record. Use {type:"decision", id:"123"} to build on decision 123 in the same project. TraceLab references cite research. |
 | `evidence[].type` | string | yes | Evidence type |
 | `evidence[].id` | string | yes | Evidence identifier |
 | `citesLearningIds` | array | no | record action: learning IDs this decision cites (bumps last_reviewed_at) |

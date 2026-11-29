@@ -42,6 +42,8 @@ export interface DoctorSources {
   readonly now?: number;
   /** Where a registered project counts as temporary; tests leave out the system temp folder. */
   readonly ephemeralRoots?: readonly string[];
+  /** An exclusive ceiling for the Git and .mcp.json ancestor walks. */
+  readonly ancestorBoundary?: string;
 }
 
 function gather(
@@ -49,7 +51,8 @@ function gather(
   home: string,
   root: string | null,
   latest: DoctorInputs['latest'],
-  ephemeralRoots: readonly string[]
+  ephemeralRoots: readonly string[],
+  ancestorBoundary: string | undefined
 ): DoctorInputs {
   const config = readConfig(io.env, home);
   const roots = new Set<string>();
@@ -73,7 +76,7 @@ function gather(
     claude: readClaude(home),
     codex: readCodex(home),
     config,
-    projects: [...roots].sort().map((project) => readProject(project)),
+    projects: [...roots].sort().map((project) => readProject(project, { home, ancestorBoundary })),
     clientProblems: readClientProblems(home),
     ephemeralRoots,
   };
@@ -106,7 +109,9 @@ function text(
       : `Latest published version: ${oneLine(latest.error ?? 'unknown')}.`,
   ];
   fixes.forEach((finding, i) => {
-    lines.push('', `${i + 1}. ${oneLine(finding.summary)}`);
+    const summary =
+      finding.id === 'claude-plugin-disabled' ? exact(finding.summary) : oneLine(finding.summary);
+    lines.push('', `${i + 1}. ${summary}`);
     for (const evidence of finding.evidence) lines.push(`   - ${exact(evidence)}`);
     if (finding.fix) lines.push(`   Fix: ${exact(finding.fix)}`);
   });
@@ -117,7 +122,13 @@ function text(
   }
   if (notes.length) {
     lines.push('', 'Notes:');
-    for (const finding of notes) lines.push(`- ${oneLine(finding.summary)}`);
+    for (const finding of notes) {
+      const summary =
+        finding.id === 'claude-plugin-scope-not-checked'
+          ? exact(finding.summary)
+          : oneLine(finding.summary);
+      lines.push(`- ${summary}`);
+    }
   }
   lines.push('', 'Nothing was written.');
   return `${lines.join('\n')}\n`;
@@ -162,7 +173,8 @@ export async function runDoctor(
     home,
     root !== undefined ? path.resolve(io.cwd, root) : findProjectRoot(io.cwd),
     latest,
-    sources.ephemeralRoots ?? defaultEphemeralRoots(io.env)
+    sources.ephemeralRoots ?? defaultEphemeralRoots(io.env),
+    sources.ancestorBoundary
   );
   const { findings, checks } = runChecks(inputs);
   const code =

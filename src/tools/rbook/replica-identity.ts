@@ -231,7 +231,7 @@ export function establishReplica(
   const behind = sharingSchemaBehind(client);
   if (behind)
     throw new Error(
-      `This store is not ready to share: ${behind}. prepareForSharing makes it ready, and a copy takes its identity only after that.`
+      `This store is not ready to share: ${behind}. Bring the store up to date before this copy takes an identity.`
     );
   const identity = { replicaId: input.replicaId ?? mintReplicaId(), block: input.block };
   const projectId = recordedProjectId(client);

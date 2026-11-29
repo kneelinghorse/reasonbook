@@ -60,7 +60,7 @@ describe('dispatcher fail-closed behavior', () => {
       'rbook_message',
       {
         action: 'send',
-        targetAddress: 'rbook://derek/cmos-dashboard',
+        targetAddress: 'rbook://derek/demo-dashboard',
         type: 'question',
         summary: 'Should never send',
       },

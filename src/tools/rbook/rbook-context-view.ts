@@ -25,7 +25,17 @@ import { frameForeignText, provenanceTag } from '../../intelligence/provenance-f
 import { appendWarnings } from './format-warnings';
 import { storedTimeMs } from './stored-time';
 import { PREVIEW_MAX_CHARS, previewText } from './text-preview';
-import { callText, nextPageCall, pageFacts, pageRequest, shownLine } from './answer-page';
+import {
+  ANSWER_CHAR_CAP,
+  callText,
+  nextPageCall,
+  pageFacts,
+  pageRequest,
+  shownLine,
+  type PageRequest,
+} from './answer-page';
+import { openNextStepPreviews } from './digest-work';
+import { projectRootFromStore } from '../../utils/project-display-name';
 
 /**
  * s106-m03: entries per digest list; rbook_context(action="view", compact=false) returns all. Five
@@ -34,9 +44,8 @@ import { callText, nextPageCall, pageFacts, pageRequest, shownLine } from './ans
 export const DIGEST_ENTRIES = 4;
 
 /**
- * s106-m03 (critic round 2): the documents' constraints and next steps per digest page, whole. Each
- * goes out three times (two structured copies and the text): four of Shopify-Forge's constraints,
- * up to 2,489 characters each, made page 2 27,808 characters, and two its page 7 22,523.
+ * Default items per compact page. A larger request still fits the combined answer budget.
+ * s106-m03 measured 27,808 characters with four long constraints on one registered store.
  */
 export const DIGEST_DOCUMENT_ENTRIES = 1;
 
@@ -87,7 +96,7 @@ export interface RbookContextViewResult {
     /** Active learnings, newest first, from the learnings table */
     learnings: string[];
 
-    /** Working memory next steps from project_context */
+    /** Previews of open local next-step rows, newest first */
     nextSteps: string[];
   };
 
@@ -138,7 +147,7 @@ export interface RbookContextViewResult {
     totals: { decisions: number; learnings: number; constraints: number; nextSteps: number };
     /** The calls that read every decision and every learning a page at a time, and the full view. */
     reads: { decisions: string; learnings: string; everything: string };
-    /** The page of the documents' constraints and next steps, each pageSize entries at most. */
+    /** The shared page of constraints and open next-step previews. */
     page: number;
     pageSize: number;
     hasMore: boolean;
@@ -358,27 +367,10 @@ export async function rbookContextView(
           client,
           DIGEST_ENTRIES
         );
-        // s106-m03 (critic round 2): the documents' constraints and next steps have no other read
-        // (they are not the constraints and next_steps tables), so the digest pages them whole,
-        // as the compact view returned them before; compact=false is the whole view at once.
-        const request = pageRequest(params.page, params.pageSize, DIGEST_DOCUMENT_ENTRIES);
-        const onPage = (entries: string[]): string[] =>
-          entries.slice(request.offset, request.offset + request.pageSize);
         const longest = Math.max(aggregated.constraints.length, aggregated.nextSteps.length);
-        const facts = pageFacts(
-          request,
-          Math.min(request.pageSize, Math.max(0, longest - request.offset)),
-          longest
-        );
-        const digest = {
-          decisions: aggregated.decisions,
-          constraints: onPage(aggregated.constraints),
-          learnings: aggregated.learnings,
-          nextSteps: onPage(aggregated.nextSteps),
-        };
         const totals = {
-          decisions: healthMetrics?.activeDecisionCount ?? digest.decisions.length,
-          learnings: healthMetrics?.activeLearningCount ?? digest.learnings.length,
+          decisions: healthMetrics?.activeDecisionCount ?? aggregated.decisions.length,
+          learnings: healthMetrics?.activeLearningCount ?? aggregated.learnings.length,
           constraints: aggregated.constraints.length,
           nextSteps: aggregated.nextSteps.length,
         };
@@ -399,43 +391,92 @@ export async function rbookContextView(
           activeSprint = `${sprintResult.data.id}: ${sprintResult.data.title}`;
         }
 
-        return createSuccess<RbookContextViewResult>(
-          {
-            masterContext: null,
-            projectContext: null,
-            aggregated: {
-              activeMission: aggregated.activeMission,
-              sessionCount: aggregated.sessionCount,
-              ...digest,
+        const makePage = (
+          request: PageRequest,
+          constraints: string[],
+          nextSteps: string[],
+          following: number | null
+        ) =>
+          createSuccess<RbookContextViewResult>(
+            {
+              masterContext: null,
+              projectContext: null,
+              aggregated: { ...aggregated, constraints, nextSteps },
+              contextSizes,
+              staleness,
+              healthMetrics,
+              contextCount,
+              mode: 'compact',
+              compact: {
+                activeMission: aggregated.activeMission,
+                activeSprint,
+                recentDecisions: aggregated.decisions,
+                activeConstraints: constraints,
+                recentLearnings: aggregated.learnings,
+                pendingNextSteps: nextSteps,
+                totals,
+                reads,
+                page: request.page,
+                pageSize: request.pageSize,
+                hasMore: following !== null,
+                nextPage: following,
+                nextPageCall: nextPageCall(following, 'rbook_context', {
+                  action: 'view',
+                  contextType: params.contextType,
+                  pageSize: params.pageSize === undefined ? undefined : request.pageSize,
+                  projectRoot: params.projectRoot,
+                }),
+              },
             },
-            contextSizes,
-            staleness,
-            healthMetrics,
-            contextCount,
-            mode: 'compact',
-            compact: {
-              activeMission: aggregated.activeMission,
-              activeSprint,
-              recentDecisions: digest.decisions,
-              activeConstraints: digest.constraints,
-              recentLearnings: digest.learnings,
-              pendingNextSteps: digest.nextSteps,
-              totals,
-              reads,
-              page: facts.page,
-              pageSize: facts.pageSize,
-              hasMore: facts.hasMore,
-              nextPage: facts.nextPage,
-              nextPageCall: nextPageCall(facts.nextPage, 'rbook_context', {
-                action: 'view',
-                contextType: params.contextType,
-                pageSize: params.pageSize,
-                projectRoot: params.projectRoot,
-              }),
-            },
-          },
-          warnings
+            warnings
+          );
+
+        const projectRoot = params.projectRoot ?? projectRootFromStore(client.path);
+        const answerSize = (result: RbookToolResult<RbookContextViewResult>) =>
+          JSON.stringify(result).length + formatContextViewForLLM(result, projectRoot).length;
+        // Reserve the headers, longest page numbers, scoped calls and repeated root from the
+        // MCP envelope before adding list entries. Use a fixed witness so following pages keep
+        // the same width. One placeholder per list includes the headings and the whole-row call.
+        const largestNumber = Number.MAX_SAFE_INTEGER;
+        const overhead = makePage(
+          pageRequest(largestNumber, 100, DIGEST_DOCUMENT_ENTRIES),
+          totals.constraints ? [''] : [],
+          totals.nextSteps ? [`n:${largestNumber} `] : [],
+          largestNumber
         );
+        const room =
+          ANSWER_CHAR_CAP - answerSize(overhead) - 2 * JSON.stringify(projectRoot).length - 128;
+        const entrySize = (value: string) => 2 * JSON.stringify(value).length + value.length + 8;
+        const maxEntrySize = (entries: readonly string[]) =>
+          entries.reduce((max, value) => Math.max(max, entrySize(value)), 0);
+        const maxStep = maxEntrySize(aggregated.nextSteps);
+        // Keep each whole constraint that can fit beside a next step. The full view retains
+        // the originals when a large constraint needs a preview in compact mode.
+        const constraints = aggregated.constraints.map((value) =>
+          entrySize(value) <= room - maxStep ? value : previewText(value).preview
+        );
+        const pairSize = maxEntrySize(constraints) + maxStep;
+        const requested = params.pageSize ?? DIGEST_DOCUMENT_ENTRIES;
+        const size = pairSize
+          ? Math.max(1, Math.min(requested, Math.floor(room / pairSize)))
+          : requested;
+        const request = pageRequest(params.page, size, DIGEST_DOCUMENT_ENTRIES);
+        const onPage = (entries: string[]) =>
+          entries.slice(request.offset, request.offset + request.pageSize);
+        const returned = Math.min(request.pageSize, Math.max(0, longest - request.offset));
+        const result = makePage(
+          request,
+          onPage(constraints),
+          onPage(aggregated.nextSteps),
+          pageFacts(request, returned, longest).nextPage
+        );
+        if (answerSize(result) >= ANSWER_CHAR_CAP)
+          return createError<RbookContextViewResult>({
+            ...RbookErrors.invalidParameter('compact', true, ['false']),
+            message:
+              'The compact context view exceeds 20,000 characters even with one page of previews. Use compact=false to read the full context.',
+          });
+        return result;
       }
 
       // Full mode (compact=false)
@@ -516,7 +557,8 @@ function getContextById(client: RbookDatabaseClient, contextId: string): ParsedC
  * - decisions: strategic_decisions table (active rows)
  * - learnings: learnings table (active rows)
  * - constraints: master_context JSON blob (low-volume, no dedicated table)
- * - activeMission, sessionCount, nextSteps: project_context JSON blob
+ * - nextSteps: open local rows from next_steps
+ * - activeMission, sessionCount: project_context JSON blob
  */
 /** True when `table` has `column` — s83-m06 guard so project_id SELECTs never throw
  *  on ancient stores that predate the s69-m03 genesis columns. */
@@ -560,15 +602,12 @@ function buildAggregatedView(
   const activeMission = extractString(projectContent, 'active_mission');
   const sessionCount = extractNumber(projectContent, 'session_count');
 
-  // Extract working memory next steps
-  const workingMemory = extractObject(projectContent, 'working_memory');
-  const nextSteps = documentEntries(workingMemory, 'next_steps');
-
   // s83-m06 (review): after a rbook_db pull the active decisions/learnings can include
   // pull-merged FOREIGN rows (project_id != local). Frame those inside the untrusted
   // fence at build time so BOTH the full and compact renders (compact slices this same
   // array) treat them as data, not instructions. Local rows pass through bare.
   const localProjectId = client ? getProjectId(client) : null;
+  const nextSteps = client ? openNextStepPreviews(client, localProjectId) : [];
 
   // Pull decisions from structured table (decisions_made no longer stored in blob — Sprint 51)
   let decisions: string[] = [];
@@ -698,17 +737,6 @@ function extractNumber(obj: Record<string, unknown>, key: string): number | null
 }
 
 /**
- * Safely extract an object from an object.
- */
-function extractObject(obj: Record<string, unknown>, key: string): Record<string, unknown> {
-  const value = obj[key];
-  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
-  return {};
-}
-
-/**
  * s106-m03 (critic round 3): a context document's list as text. Two registered stores keep
  * constraints as objects ({constraint, status}, {constraint, source, type}), which the digest
  * dropped and left out of its totals; an object goes out as its JSON, every field kept.
@@ -731,7 +759,10 @@ function documentEntries(obj: Record<string, unknown>, key: string): string[] {
  * @param result - Context view result
  * @returns Human-readable summary
  */
-export function formatContextViewForLLM(result: RbookToolResult<RbookContextViewResult>): string {
+export function formatContextViewForLLM(
+  result: RbookToolResult<RbookContextViewResult>,
+  projectRoot?: string
+): string {
   if (!result.success || !result.data) {
     const error = result.error;
     const lines = [
@@ -831,14 +862,24 @@ export function formatContextViewForLLM(result: RbookToolResult<RbookContextView
     if (totals.nextSteps > 0) {
       lines.push('');
       lines.push(
-        `**Next Steps** (${docPage(totals.nextSteps, data.compact.pendingNextSteps.length, 'next steps')}, from the project context):`
+        `**Next Steps** (${docPage(totals.nextSteps, data.compact.pendingNextSteps.length, 'next steps')}, open rows):`
       );
       data.compact.pendingNextSteps.forEach((s) => lines.push(`  • ${s}`));
+      const firstId = Number(/^n:(\d+)(?: |$)/.exec(data.compact.pendingNextSteps[0] ?? '')?.[1]);
+      if (projectRoot && Number.isSafeInteger(firstId))
+        lines.push(
+          `Read a whole row with ${callText('rbook_context', {
+            action: 'next_steps',
+            nextStepAction: 'show',
+            nextStepIds: [firstId],
+            projectRoot,
+          })}.`
+        );
     }
 
     lines.push('');
     lines.push(
-      `Decisions and learnings are previews of at most ${PREVIEW_MAX_CHARS} characters; constraints and next steps are whole. ${data.compact.reads.everything} returns both context documents and every entry at once.`
+      `Decisions, learnings and next-step contents use previews of at most ${PREVIEW_MAX_CHARS} characters. Large constraints may also have previews. ${data.compact.reads.everything} returns both full context documents and all the open next-step previews.`
     );
     if (data.compact.nextPageCall) lines.push(`Next page: ${data.compact.nextPageCall}.`);
 

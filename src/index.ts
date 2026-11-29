@@ -1127,7 +1127,7 @@ export async function executeMissionProtocolTool(
       const projectRoot = ctx.projectRoot;
       let result = await rbookContext({ ...params, projectRoot });
       result = boundErrorFields(result);
-      const formatted = formatContextForLLM(params.action, result, params.contextType);
+      const formatted = formatContextForLLM(params.action, result, params.contextType, projectRoot);
 
       return buildResolvedToolResult(result, formatted, stampOf(ctx));
     }

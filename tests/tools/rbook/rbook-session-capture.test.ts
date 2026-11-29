@@ -721,9 +721,16 @@ describe('rbook_session_capture', () => {
     });
 
     it('should have valid input schema', () => {
-      expect(rbookSessionCaptureToolDefinition.inputSchema.type).toBe('object');
+      const { inputSchema } = rbookSessionCaptureToolDefinition;
+      expect(inputSchema.type).toBe('object');
       expect(rbookSessionCaptureToolDefinition.inputSchema.required).toContain('category');
       expect(rbookSessionCaptureToolDefinition.inputSchema.required).toContain('content');
+      expect(inputSchema.properties.evidence.description).toContain(
+        'Use {type:"decision", id:"123"} to build on decision 123 in the same project.'
+      );
+      expect(inputSchema.properties.evidence.description).toContain(
+        'TraceLab references cite research.'
+      );
     });
 
     it('should have all valid categories', () => {

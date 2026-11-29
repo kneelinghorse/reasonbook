@@ -34,6 +34,7 @@ import { frameForeignText } from '../../intelligence/provenance-frame';
 import {
   findRelevantDecisions,
   buildMissionSearchText,
+  otherMissionEvidence,
   type RelevantDecision,
 } from './relevance-surfacing';
 import { appendWarnings, attachWarnings } from './format-warnings';
@@ -624,8 +625,11 @@ export function formatMissionStartForLLM(result: RbookToolResult<MissionStartRes
       } else {
         // s92-m08: decisionText is already a preview of at most 300 characters.
         lines.push(`  • #${d.id}${status}${cat}${sprint}: ${d.decisionText}`);
+        if (d.buildsOn?.length)
+          lines.push(`    Builds on ${d.buildsOn.map((id) => `#${id}`).join(', ')}`);
         if (d.evidence) {
-          lines.push(`    Evidence: ${d.evidence}`);
+          const other = otherMissionEvidence(d.evidence);
+          if (other) lines.push(`    Evidence: ${other}`);
         }
       }
     }

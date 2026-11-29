@@ -9,13 +9,18 @@ import { randomUUID } from 'crypto';
 import type { RbookToolResult } from './types';
 import type { RbookDatabaseClient } from './client';
 import { createError, createSuccess } from './errors';
+import { boundErrorValueBytes, ERROR_FIELD_LIMIT } from './error-bounds';
 import { storeAt } from '../../intelligence/resolution-policy';
 import { rbookProjectInit } from './rbook-project-init';
 import { LEVEL_TIERS, levelName, levelOfTier, readRbookLine } from './rules-files';
 import { readProjectTier } from './project-level';
 import { allocateSpinOutIds, mapSpinOutRows } from './spin-out-mapping';
 import { captureSpinOutManifest, fingerprintSpinOutPayload } from './spin-out-manifest';
-import type { SpinOutCopyPlan, SpinOutSourceSnapshot } from './spin-out-types';
+import type {
+  SpinOutCopyPlan,
+  SpinOutMappingContext,
+  SpinOutSourceSnapshot,
+} from './spin-out-types';
 import {
   openSpinOut,
   prepareSpinOutStore,
@@ -39,7 +44,6 @@ import { copySpinOutTarget } from './spin-out-copy';
 import { isSharedStore } from './replica-identity';
 import { markSpinOutSource } from './spin-out-mark';
 import { spinOutParkedSprints, type SpinOutParkedSprint } from './spin-out-report';
-
 export interface SpinOutOptions {
   readonly from: string;
   readonly to: string;
@@ -270,17 +274,24 @@ export async function spinOut(options: SpinOutOptions): Promise<RbookToolResult<
         throw new Error(
           'Reserved source scope or collision proof changed after reservation; review both versions before recovery'
         );
-      const expectedPlan = requireSpinOut(
-        mapSpinOutRows(snapshot, operation.mapping, {
-          operationId,
-          source: sourceIdentity,
-          target: targetIdentity,
-          sourceUri: sourceIdentity.address,
-          masterContextId: 'master_context',
-        }),
-        'Revalidate reserved mapping'
-      );
-      if (fingerprintSpinOutPayload(expectedPlan) !== fingerprintSpinOutPayload(operation.plan))
+      const mappingContext: SpinOutMappingContext = {
+        operationId,
+        source: sourceIdentity,
+        target: targetIdentity,
+        sourceUri: sourceIdentity.address,
+        masterContextId: 'master_context',
+      };
+      const { mapping, plan } = operation;
+      const planHash = fingerprintSpinOutPayload(plan);
+      const mappedHash = (preserveDecisionEvidence = false) =>
+        fingerprintSpinOutPayload(
+          requireSpinOut(
+            mapSpinOutRows(snapshot, mapping, mappingContext, { preserveDecisionEvidence }),
+            'Revalidate reserved mapping'
+          )
+        );
+      // A copy committed before builds-on can still finish with its verified original evidence.
+      if (mappedHash() !== planHash && mappedHash(true) !== planHash)
         throw new Error('Reserved mapping plan changed; review source and target provenance');
     } else {
       if (readSpinOutMetadata(target, operationKey(operationId)))
@@ -324,9 +335,11 @@ export async function spinOut(options: SpinOutOptions): Promise<RbookToolResult<
         'reserved'
       )
         throw new Error('Source reservation advanced concurrently; retry the completed operation');
+      const reservedSnapshot = readSpinOutSnapshot(source, sourceIdentity.projectId, selection);
       if (
-        captureSpinOutManifest(readSpinOutSnapshot(source, sourceIdentity.projectId, selection))
-          .hash !== manifest.hash
+        captureSpinOutManifest(reservedSnapshot).hash !== manifest.hash ||
+        String(reservedSnapshot.legacyCopiedDecisionIds) !==
+          String(snapshot.legacyCopiedDecisionIds)
       )
         throw new Error('Source changed after reservation; source finalization refused');
     }
@@ -374,8 +387,8 @@ export async function spinOut(options: SpinOutOptions): Promise<RbookToolResult<
       }
     const result = createError<SpinOutResult>({
       code: 'SPIN_OUT_REFUSED',
-      message: `Spin-out ${operationId}: ${error instanceof Error ? error.message : String(error)}`,
-      suggestion: `Preserve source ${sourceRoot} and target ${targetRoot}. Inspect operation ${operationId} in both metadata ledgers and the reported database error; restore a verified backup or resolve the conflict before retrying the exact command. Never delete a reservation to force recopying.`,
+      message: `Spin-out ${operationId}: ${boundErrorValueBytes(error instanceof Error ? error.message : String(error), ERROR_FIELD_LIMIT)}`,
+      suggestion: `Preserve source ${boundErrorValueBytes(sourceRoot, 480)} and target ${boundErrorValueBytes(targetRoot, 480)}. Inspect operation ${operationId} in both metadata ledgers and the reported database error; restore a verified backup or resolve the conflict before retrying the exact command. Never delete a reservation to force recopying.`,
     });
     if (backups.length) warnings.push(`Pre-write snapshots: ${backups.join(', ')}`);
     return { ...result, ...(warnings.length ? { warnings } : {}) };

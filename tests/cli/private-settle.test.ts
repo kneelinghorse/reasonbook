@@ -45,7 +45,10 @@ const expectRefused = async (expected: RegExp) => {
   for (const extra of [['--dry-run'], []]) {
     const answer = await cli([...selected, ...extra]);
     expect(answer.code).toBe(1);
+    expect(answer.err).toMatch(/^Settlement refused\./);
     expect(answer.err).toMatch(expected);
+    expect(answer.err).not.toContain('Keep the w');
+    expect(answer.err).not.toMatch(/ask (?:the operator|the .*question)|normal decision question/i);
     expect(projectState()).toEqual(before);
     expect(runtimeState()).toEqual(words);
   }
@@ -95,28 +98,138 @@ it('previews the same pair without changing either store, then links just the se
 });
 
 it.each([
-  ['another harness', "UPDATE sessions SET owner_key = 'ext:someone-else'"],
-  ['null origin', 'UPDATE proposals SET source_session = NULL'],
-  ['another project', "UPDATE strategic_decisions SET project_id = 'elsewhere'"],
-  ['foreign session', "UPDATE sessions SET project_id='elsewhere'"],
-  ['unknown kind', "UPDATE proposals SET kind='other'"],
-  ['expired', "UPDATE proposals SET created_at = datetime('now','-8 days')"],
-  ['future', "UPDATE strategic_decisions SET created_at = datetime('now','+1 day')"],
-  ['unreadable time', "UPDATE strategic_decisions SET created_at = 'yesterday'"],
-  ['superseded', 'UPDATE strategic_decisions SET superseded_by=id'],
-  ['archived', "UPDATE strategic_decisions SET status='archived'"],
-  ['autonomous', "UPDATE strategic_decisions SET approval_mode='autonomous'"],
+  ['another harness', "UPDATE sessions SET owner_key = 'ext:someone-else'", /other-chat/],
+  ['null origin', 'UPDATE proposals SET source_session = NULL', /original harness/],
+  [
+    'another project',
+    "UPDATE strategic_decisions SET project_id = 'elsewhere', author_session_id=NULL",
+    /other-project/,
+  ],
+  [
+    'foreign session',
+    "UPDATE sessions SET project_id='elsewhere', owner_key=NULL",
+    /other-project/,
+  ],
+  ['unrecorded session', 'UPDATE strategic_decisions SET author_session_id=NULL', /unknown-chat/],
+  [
+    'missing session row',
+    "PRAGMA foreign_keys=OFF; UPDATE strategic_decisions SET author_session_id='missing'; PRAGMA foreign_keys=ON",
+    /unknown-chat/,
+  ],
+  ['null owner', 'UPDATE sessions SET owner_key=NULL', /unknown-chat/],
+  ['null session project', 'UPDATE sessions SET project_id=NULL', /unknown-chat/],
+  ['process owner', "UPDATE sessions SET owner_key='pid:123'", /unknown-chat/],
+  ['unknown kind', "UPDATE proposals SET kind='other'", /Only a decision draft/],
+  [
+    'expired',
+    "UPDATE proposals SET created_at = datetime('now','-8 days')",
+    /The draft expired; there is nothing to settle, and it is not asked again\./,
+  ],
+  [
+    'future',
+    "UPDATE strategic_decisions SET created_at = datetime('now','+1 day')",
+    /invalid-time/,
+  ],
+  ['unreadable time', "UPDATE strategic_decisions SET created_at = 'yesterday'", /invalid-time/],
+  [
+    'cyclic supersession',
+    "UPDATE strategic_decisions SET superseded_by=id, status='archived'",
+    /superseded/,
+  ],
+  [
+    'zero replacement',
+    'PRAGMA foreign_keys=OFF; UPDATE strategic_decisions SET superseded_by=0; PRAGMA foreign_keys=ON',
+    /superseded/,
+  ],
+  [
+    'archived',
+    "UPDATE strategic_decisions SET status='archived', approval_mode='autonomous'",
+    /inactive/,
+  ],
+  [
+    'autonomous',
+    "UPDATE strategic_decisions SET approval_mode='autonomous', created_at='yesterday'",
+    /declared-autonomous/,
+  ],
+  [
+    'unknown mode',
+    "UPDATE strategic_decisions SET approval_mode='unknown', created_at='yesterday'",
+    /unsupported-mode/,
+  ],
+  ['empty mode', "UPDATE strategic_decisions SET approval_mode=''", /unsupported-mode/],
   [
     'duplicate answer',
     'INSERT INTO strategic_decisions(id,decision_text,created_at,status,author_session_id,project_id) SELECT 8,decision_text,created_at,status,author_session_id,project_id FROM strategic_decisions',
+    /another-qualifies/,
+  ],
+  [
+    'invalid time on another potential answer',
+    "INSERT INTO strategic_decisions(id,decision_text,created_at,status,author_session_id,project_id) SELECT 8,decision_text,'yesterday',status,author_session_id,project_id FROM strategic_decisions",
+    /invalid-time/,
   ],
 ])(
   'leaves both stores unchanged when the selected evidence is ineligible: %s',
-  async (_name, sql) => {
+  async (_name, sql, reason) => {
     store.exec(sql);
-    await expectRefused(/refused/i);
+    await expectRefused(reason);
   }
 );
+
+it('names the end of a same-project supersession chain even when the selected row is inactive', async () => {
+  store.exec(`
+    INSERT INTO strategic_decisions(id,decision_text,created_at,status,author_session_id,project_id)
+      SELECT 8,decision_text,created_at,status,author_session_id,project_id FROM strategic_decisions;
+    INSERT INTO strategic_decisions(id,decision_text,created_at,status,author_session_id,project_id)
+      SELECT 9,decision_text,created_at,status,author_session_id,project_id FROM strategic_decisions WHERE id=8;
+    UPDATE strategic_decisions SET superseded_by=id+1,status='superseded' WHERE id<9;
+  `);
+  await expectRefused(/superseded.*d:9/);
+});
+
+it('accepts an exact older keep instruction and refuses an older decision that changes its words', async () => {
+  store.exec("UPDATE strategic_decisions SET created_at = datetime('now','-1 minute')");
+  expect(await cli([...selected, '--dry-run'])).toMatchObject({
+    code: 0,
+    out: expect.stringMatching(/Would settle P1 by d:7/),
+  });
+  store.exec(
+    "UPDATE strategic_decisions SET decision_text = 'Store the daily archive in a folder.'"
+  );
+  await expectRefused(/older.*repeats the whole keep instruction exactly/);
+});
+
+it('reports coverage and points to a qualifying sibling without mistaking it for the selected answer', async () => {
+  store.exec(`
+    INSERT INTO strategic_decisions(id,decision_text,created_at,status,author_session_id,project_id)
+      SELECT 8,decision_text,created_at,status,author_session_id,project_id FROM strategic_decisions;
+    UPDATE strategic_decisions SET decision_text = 'Archive unrelated invoices for billing.' WHERE id=7;
+  `);
+  await expectRefused(/not-a-supported-answer.*0%.*another decision from that chat may qualify/);
+  expect((await cli()).err).not.toContain('Archive unrelated invoices');
+  store.exec("UPDATE strategic_decisions SET approval_mode='autonomous' WHERE id=8");
+  await expectRefused(/not-a-supported-answer.*0%/);
+  expect((await cli()).err).not.toContain('another decision from that chat');
+});
+
+it('refuses an unreadable outcome without quoting private fields from the project', async () => {
+  store.exec('PRAGMA ignore_check_constraints=ON; UPDATE proposals SET outcome=text');
+  await expectRefused(/draft outcome is unreadable/i);
+});
+
+it('refuses malformed window IDs without quoting private fields from the runtime', async () => {
+  const choice = store.prepare('SELECT text FROM proposals WHERE id=1').pluck().get();
+  runtime.db
+    .prepare("INSERT INTO windows(session,draft_ids,open,at) VALUES('other',?,1,?)")
+    .run(choice, Date.now());
+  await expectRefused(/approval window is unreadable/i);
+});
+
+it('refuses a rejected write without quoting the name of a store constraint', async () => {
+  const name = store.prepare('SELECT quote(text) FROM proposals WHERE id=1').pluck().get();
+  store.exec(`ALTER TABLE proposals ADD COLUMN witness TEXT
+    CONSTRAINT ${name} CHECK(outcome <> 'answered')`);
+  await expectRefused(/store constraint rejected settlement.*SQLITE_CONSTRAINT_CHECK/i);
+});
 
 it.each([
   [
@@ -166,6 +279,7 @@ it.each([
 ])('rejects duplicate, conflicting or foreign arguments before linking (%j)', async (...extra) => {
   const answer = await cli([...selected, ...extra]);
   expect(answer.code).toBe(1);
+  expect(answer.err).toMatch(/^Usage: reasonbook drafts settle /);
   expect(store.prepare('SELECT outcome FROM proposals').pluck().get()).toBe('pending');
 });
 
@@ -174,7 +288,10 @@ it('refuses unsafe or absent runtime files without initializing a replacement', 
   runtime.close();
   const moved = file + '.original';
   fs.renameSync(file, moved);
-  expect((await cli()).code).toBe(1);
+  expect(await cli()).toMatchObject({
+    code: 1,
+    err: expect.stringMatching(/missing or unsafe; leave the draft pending\./),
+  });
   expect(fs.existsSync(file)).toBe(false);
   fs.symlinkSync(moved, file);
   expect((await cli()).code).toBe(1);
@@ -294,12 +411,22 @@ it('honors copy write refusals and resolves only decisions already present on a 
       graph
         .prepare('UPDATE replicas SET seq_mark = seq_mark + 50 WHERE replica_id = ?')
         .run(binding.replica_id);
-      await expectRefused(/restored|replaced/i);
+      await expectRefused(/restored or replaced.*sync it so it can re-identify.*held move/i);
       graph
         .prepare('UPDATE replicas SET seq_mark = ? WHERE replica_id=?')
         .run(binding.seq_mark, binding.replica_id);
     } finally {
       graph.close();
+    }
+    const guardName = store
+      .prepare("SELECT quote('record_guard_' || text) FROM proposals WHERE id=1")
+      .pluck()
+      .get();
+    store.exec(`CREATE TRIGGER ${guardName} AFTER UPDATE ON proposals BEGIN SELECT 1; END`);
+    try {
+      await expectRefused(/shared copy.*write guard.*repair --guard/i);
+    } finally {
+      store.exec(`DROP TRIGGER ${guardName}`);
     }
     expect(await cli()).toMatchObject({
       code: 0,

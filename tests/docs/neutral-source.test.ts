@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-// ABOUTME: Tracked source names none of the operator's private projects (s107-m01, #793).
-// ABOUTME: Its pattern is s101-m05's published one, read from that sweep, so no name enters this file.
+// ABOUTME: Tracked source and public test fixtures use neutral project names.
+// ABOUTME: Reads historical patterns and retained comment hashes from their sweep records.
 
 import { execFileSync } from 'child_process';
+import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -56,5 +57,72 @@ describe('tracked source names no private project (s107-m01, #793)', () => {
     expect(
       namedLines([{ file: 'src/fixture.ts', bytes: Buffer.from(fixture, 'utf8') }], pattern)
     ).toEqual(['src/fixture.ts:2']);
+  });
+});
+
+function commentKey(file: string, text: string): string {
+  return `${file}\0${createHash('sha256').update(text).digest('hex')}`;
+}
+
+/** Exclude nontext files and consume each retained comment occurrence once. */
+function namedFixtures(
+  files: ReadonlyArray<{ file: string; bytes: Buffer }>,
+  pattern: RegExp,
+  retained: Set<string>
+): string[] {
+  return files.flatMap(({ file, bytes }) => {
+    const text = bytes.toString('utf8');
+    if (bytes.includes(0) || !Buffer.from(text, 'utf8').equals(bytes)) return [];
+    return text.split('\n').flatMap((line, index) => {
+      if (!pattern.test(line) || retained.delete(commentKey(file, line))) return [];
+      return [`${file}:${index + 1}`];
+    });
+  });
+}
+
+describe('tracked public tests use neutral fixture names (s112-m05, #793)', () => {
+  const sweep = path.join(REPO_ROOT, 'tests/sweeps/s112-m05/neutral-project-fixtures.json');
+  const ledger = JSON.parse(fs.readFileSync(sweep, 'utf8')) as {
+    pattern: string;
+    flags: string;
+    keptComments: Array<{ file: string; sha256: string }>;
+  };
+  const pattern = new RegExp(ledger.pattern, ledger.flags);
+
+  it('allows exactly the retained incident comments in tracked UTF-8 tests', () => {
+    expect(pattern.flags).toBe('i');
+    const files = execFileSync('git', ['ls-files', '-z', '--', 'tests'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+    })
+      .split('\0')
+      .filter((file) => file && !file.startsWith('tests/sweeps/'));
+    expect(files.length).toBeGreaterThan(800);
+    const read = files.map((file) => ({
+      file,
+      bytes: fs.readFileSync(path.join(REPO_ROOT, file)),
+    }));
+    const retained = new Set(ledger.keptComments.map(({ file, sha256 }) => `${file}\0${sha256}`));
+    expect(ledger.keptComments).toHaveLength(32);
+    expect(retained.size).toBe(ledger.keptComments.length);
+    expect(namedFixtures(read, pattern, retained)).toEqual([]);
+    expect([...retained]).toEqual([]);
+  });
+
+  it('rejects an extra copy of a retained line and its move to another file', () => {
+    const name = pattern.source.split('|')[0];
+    expect(name).toMatch(/^[a-z0-9]+$/);
+    const line = `  // incident reported by ${name.toUpperCase()}`;
+    const retained = new Set([commentKey('tests/fixture.ts', line)]);
+    const files = [
+      { file: 'tests/fixture.ts', bytes: Buffer.from(`${line}\n${line}\n`) },
+      { file: 'tests/other.ts', bytes: Buffer.from(line) },
+    ];
+    expect(namedFixtures(files, pattern, retained)).toEqual([
+      'tests/fixture.ts:2',
+      'tests/other.ts:1',
+    ]);
+    expect([...retained]).toEqual([]);
   });
 });

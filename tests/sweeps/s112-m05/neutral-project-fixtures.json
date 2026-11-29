@@ -1,0 +1,134 @@
+{
+  "pattern": "stage1|(?<![a-z])oods|meridian|derekn\\.com|rbook:\\/\\/derek\\/(?:cmos-dashboard|tracelab)|(?:rbook:\\/\\/derek\\/(?:forge|dashboard|rbook-dashbord)|cmos:\\/\\/derek\\/forge)(?![a-z0-9-])",
+  "flags": "i",
+  "keptComments": [
+    {
+      "file": "tests/cli/migrate-docs-rules.test.ts",
+      "sha256": "b590cf8d4e476a59000cf6b050648023539341dc7b525da46a4a19409e855b87"
+    },
+    {
+      "file": "tests/docs/notes-only-completion.test.ts",
+      "sha256": "52c7e721c1828e5c905747f4640377094e898a2aaeee407cd5f1fd78580425ed"
+    },
+    {
+      "file": "tests/integration/p0-foreign-root-attribution.test.ts",
+      "sha256": "695d24bebed379906f91486a5ca5119c37161a397afe1ce69a9e228a26aaca81"
+    },
+    {
+      "file": "tests/intelligence/content-sanitizer-wiring.test.ts",
+      "sha256": "730c73aa2b3c8e8c807c116e21819b1c08909280af3f6d69e9026c07f376cac1"
+    },
+    {
+      "file": "tests/tools/rbook/computed-context-view.test.ts",
+      "sha256": "8ac291c75bda3017418a424b905596c7fecd68836053c036a1f463ef9de412a6"
+    },
+    {
+      "file": "tests/tools/rbook/message-address-collision.test.ts",
+      "sha256": "abd3d0dd812742707edfb54cb6f8d5d8beb405d34b03f369f91d1879409192ce"
+    },
+    {
+      "file": "tests/tools/rbook/owner-resolution.test.ts",
+      "sha256": "dadbf7d7c302a290461c37703b5e66a02654142ed32ff4a7aa25371033394c33"
+    },
+    {
+      "file": "tests/tools/rbook/rbook-agent-onboard.test.ts",
+      "sha256": "faf93b88c27e760e8dbcb93071d2145b97f78d726c09942536e46a53ca9ef68e"
+    },
+    {
+      "file": "tests/tools/rbook/rbook-agent-onboard.test.ts",
+      "sha256": "c17358846ef1af8e79e0a9624a5c59915f800b73eed17c31a96edce01bc07779"
+    },
+    {
+      "file": "tests/tools/rbook/rbook-agent-onboard.test.ts",
+      "sha256": "9df0e23cbe50cde0f48158606899285988114bec529dfbec122c16462e0f1db9"
+    },
+    {
+      "file": "tests/tools/rbook/rbook-agent-onboard.test.ts",
+      "sha256": "a73297006d4f8c9ceb4f129255d4f13f2717fa490023175565c8925cd70a7be3"
+    },
+    {
+      "file": "tests/tools/rbook/rbook-decisions-record.test.ts",
+      "sha256": "bd5d7ce6a9729901da2010a3d2d14ef465f813ff688899c257841adc2fbc033e"
+    },
+    {
+      "file": "tests/tools/rbook/rbook-decisions-review.test.ts",
+      "sha256": "b433edeff2fe915b9ad95af6392108e3316edfe1f4c8ef05694259640a68e36f"
+    },
+    {
+      "file": "tests/tools/rbook/rbook-feedback.test.ts",
+      "sha256": "54cdc194657da1732042a52dd1ef23743a45640c815ff6cfbe5c63161120b371"
+    },
+    {
+      "file": "tests/tools/rbook/rbook-message.test.ts",
+      "sha256": "8b960767a85e1d730a5102771d2dfc2037d5938959ada9273be1e4c64e65644c"
+    },
+    {
+      "file": "tests/tools/rbook/rbook-mission-list.test.ts",
+      "sha256": "c258f06fdcf657dde6ccc7c1d9c0f2aa75b49eef7357f8c1628b2d118dfe4cc6"
+    },
+    {
+      "file": "tests/tools/rbook/rbook-mission-list.test.ts",
+      "sha256": "1e8589d2c8275ae6b921a984b46d5708a886cedf81004dbeb906dd9376eb2282"
+    },
+    {
+      "file": "tests/tools/rbook/rbook-mission-update.test.ts",
+      "sha256": "2c35a1f43189ef79a246ec2534c415c5987bf98f44c707c08e481d4b6eccfade"
+    },
+    {
+      "file": "tests/tools/rbook/rbook-session-complete.test.ts",
+      "sha256": "4048da37be000f6c3edc14b1291ed8df20b62db4e1e7b205f96bb8c337ca9d77"
+    },
+    {
+      "file": "tests/tools/rbook/rbook-sprint-analytics.test.ts",
+      "sha256": "dacab1f3682981588beb16913328e392c238c0daad689f21a09236794c59be76"
+    },
+    {
+      "file": "tests/tools/rbook/rbook-sprint-list.test.ts",
+      "sha256": "7099761eb6747281a1b003eb9113a5a1cf9df499443734a4af00f323277a609a"
+    },
+    {
+      "file": "tests/tools/rbook/registration-create-only.test.ts",
+      "sha256": "9d39554716fc0b84be1879c28dfb43fa2730cbf23267ea9d5906a79ec9e6e4ca"
+    },
+    {
+      "file": "tests/tools/rbook/registration-create-only.test.ts",
+      "sha256": "d3a28e73527d2517fb3fa73e27321448db8f30f869f088ecf889c7e4687fa48f"
+    },
+    {
+      "file": "tests/tools/rbook/registration-create-only.test.ts",
+      "sha256": "e805f9f80e23564f6c210a3299b1bba9af5bf3f360e32bf225ce57b3b1f4c135"
+    },
+    {
+      "file": "tests/tools/rbook/registration-heal-real-store.test.ts",
+      "sha256": "9603f9009ceafa56c3d8a907a0217d75186dc6ea73e5017b83c9fec2384baadf"
+    },
+    {
+      "file": "tests/tools/rbook/sharing-preconditions.test.ts",
+      "sha256": "e6cd95df19751e679b2e52899bd1731fb2b7fd7210655b0bec8a68ec4988edfb"
+    },
+    {
+      "file": "tests/tools/rbook/snapshot-diet.test.ts",
+      "sha256": "e1de03622b5a9add416160063d463640b5e2f96d8fe6363f28b212739b08208a"
+    },
+    {
+      "file": "tests/tools/rbook/snapshot-diet.test.ts",
+      "sha256": "9f0be9499b88fc386436b60a0564cf5df6e7732c60b0cde99adb2e11eaeb5b47"
+    },
+    {
+      "file": "tests/tools/rbook/snapshot-diet.test.ts",
+      "sha256": "a6808f4b4f929fd79cc3a895439560e83d7dd345e2f50563bcf123fa8b1ef462"
+    },
+    {
+      "file": "tests/tools/rbook/snapshot-diet.test.ts",
+      "sha256": "947df6a010ad43209676d8701777d6b7e7903763f4668e8c0143ea278b744c7c"
+    },
+    {
+      "file": "tests/tools/rbook/unknown-project-disclosure.test.ts",
+      "sha256": "e9dfc1bc70b0026ed19e4fc926bd47a7945024b557a9f8dbc911b561540468da"
+    },
+    {
+      "file": "tests/tools/rbook/unknown-project-disclosure.test.ts",
+      "sha256": "a23df810783ed876d99e176f1c0d9f3724c17429e2bc90ae67c0a455727529ce"
+    }
+  ]
+}

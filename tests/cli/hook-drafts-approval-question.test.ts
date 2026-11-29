@@ -293,6 +293,8 @@ describe('the failure cases (the design, m03)', () => {
     await stop('The background test run passed. Shall I delete the scratch branch now?');
     const offer = await say('yes.\n\nAlso, can we rename the project folder sometime soon?');
     expect(offer).toMatch(/P1 \(decision\) was shown before your last reply/);
+    expect(offer).toContain('Unless a recorded decision already answers it,');
+    expect(offer).toContain('drafts settle --draft P<n> --decision N');
     expect(excerpt(1)).toMatchObject({ reply: 'other' });
   });
 

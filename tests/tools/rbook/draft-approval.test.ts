@@ -374,7 +374,7 @@ describe('how the approval is known', () => {
     const before = recordState();
     const result = await record({ content: DRAFT, fromDraft: 'P1' });
     expect(result.error?.code).toBe('APPROVAL_REQUIRED');
-    expect(result.error?.suggestion).toContain('I approve this decision:');
+    expect(result.error?.message).toContain('I approve this decision:');
     expect(proposal()).toEqual({ outcome: 'pending', approval_mode: null, record_id: null });
     expect(recordState()).toEqual(before);
   });

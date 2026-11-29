@@ -15,6 +15,8 @@ import type {
 } from './spin-out-types';
 import { SPIN_OUT_TABLES } from './spin-out-columns';
 import { loadLinkInventory } from './record-link-store';
+import { isLocalDecisionEvidence } from './decision-builds-on';
+import { prepareSpinOutRead } from './spin-out-read';
 import { listRegisteredStoresReadOnly } from '../../intelligence/registered-stores-readonly';
 import {
   ensureAuthorNameColumns,
@@ -219,7 +221,14 @@ export function readSpinOutSnapshot(
     ),
     'Read incident dependencies'
   );
-  return { ...snapshot, columns, rows, dependencies };
+  const copied = prepareSpinOutRead(client);
+  const legacyCopiedDecisionIds = rows.flatMap(({ key, values }) =>
+    key.kind === 'decision' &&
+    !isLocalDecisionEvidence(values.evidence, copied.origin('decision', key.id))
+      ? [key.id]
+      : []
+  );
+  return { ...snapshot, columns, rows, dependencies, legacyCopiedDecisionIds };
 }
 export function prepareSpinOutStore(client: RbookDatabaseClient, warnings: string[]): void {
   // Pending tables must precede the firehose marker; cached markers do not prove column presence.

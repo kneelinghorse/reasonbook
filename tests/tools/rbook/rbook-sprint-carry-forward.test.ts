@@ -279,18 +279,18 @@ describe('rbook_sprint carry_forward action', () => {
     const result = await rbookSprint({
       action: 'carry_forward',
       sprintId: 'sprint-36',
-      targetAddress: `${scheme}derek/cmos-dashboard`,
+      targetAddress: `${scheme}derek/demo-dashboard`,
       send,
       projectRoot: tempDir,
     });
     expect(result.success).toBe(true);
     const data = result.data as SprintCarryForwardResult;
-    expect(data.targetAddress).toBe('rbook://derek/cmos-dashboard');
+    expect(data.targetAddress).toBe('rbook://derek/demo-dashboard');
     expect(data.totalDetected).toBe(2);
     if (send) {
       expect(__mockSendMessage).toHaveBeenCalledTimes(2);
       for (const [request] of __mockSendMessage.mock.calls)
-        expect(request.targetAddress).toBe('rbook://derek/cmos-dashboard');
+        expect(request.targetAddress).toBe('rbook://derek/demo-dashboard');
     } else expect(__mockSendMessage).not.toHaveBeenCalled();
   });
 
@@ -298,7 +298,7 @@ describe('rbook_sprint carry_forward action', () => {
     const result = await rbookSprint({
       action: 'carry_forward',
       sprintId: 'sprint-36',
-      targetAddress: 'rbook://derek/cmos-dashboard',
+      targetAddress: 'rbook://derek/demo-dashboard',
       send: false,
       projectRoot: tempDir,
     });
@@ -332,7 +332,7 @@ describe('rbook_sprint carry_forward action', () => {
     const result = await rbookSprint({
       action: 'carry_forward',
       sprintId: 'sprint-36',
-      targetAddress: 'rbook://derek/cmos-dashboard',
+      targetAddress: 'rbook://derek/demo-dashboard',
       send: false,
       projectRoot: tempDir,
     });
@@ -347,7 +347,7 @@ describe('rbook_sprint carry_forward action', () => {
     const result = await rbookSprint({
       action: 'carry_forward',
       sprintId: 'sprint-36',
-      targetAddress: 'rbook://derek/cmos-dashboard',
+      targetAddress: 'rbook://derek/demo-dashboard',
       send: false,
       projectRoot: tempDir,
     });
@@ -373,7 +373,7 @@ describe('rbook_sprint carry_forward action', () => {
     const result = await rbookSprint({
       action: 'carry_forward',
       sprintId: 'sprint-36',
-      targetAddress: 'rbook://derek/cmos-dashboard',
+      targetAddress: 'rbook://derek/demo-dashboard',
       send: false,
       projectRoot: tempDir,
     });
@@ -392,7 +392,7 @@ describe('rbook_sprint carry_forward action', () => {
     const result = await rbookSprint({
       action: 'carry_forward',
       sprintId: 'sprint-36',
-      targetAddress: 'rbook://derek/cmos-dashboard',
+      targetAddress: 'rbook://derek/demo-dashboard',
       send: false,
       projectRoot: tempDir,
     });
@@ -420,7 +420,7 @@ describe('rbook_sprint carry_forward action', () => {
     const result = await rbookSprint({
       action: 'carry_forward',
       sprintId: 'sprint-36',
-      targetAddress: 'rbook://derek/cmos-dashboard',
+      targetAddress: 'rbook://derek/demo-dashboard',
       projectRoot: tempDir,
     });
 
@@ -435,7 +435,7 @@ describe('rbook_sprint carry_forward action', () => {
 
     // Verify message params
     const firstCall = __mockSendMessage.mock.calls[0][0];
-    expect(firstCall.targetAddress).toBe('rbook://derek/cmos-dashboard');
+    expect(firstCall.targetAddress).toBe('rbook://derek/demo-dashboard');
     expect(firstCall.type).toBe('backlog_request');
     expect(firstCall.senderProjectId).toBe('ec2b4987-dbc1-4f16-946e-9843c4080ac1');
   });
@@ -449,7 +449,7 @@ describe('rbook_sprint carry_forward action', () => {
     const result = await rbookSprint({
       action: 'carry_forward',
       sprintId: 'sprint-36',
-      targetAddress: 'rbook://derek/cmos-dashboard',
+      targetAddress: 'rbook://derek/demo-dashboard',
       projectRoot: tempDir,
     });
 
@@ -466,7 +466,7 @@ describe('rbook_sprint carry_forward action', () => {
   it('returns error for missing sprintId', async () => {
     const result = await rbookSprint({
       action: 'carry_forward',
-      targetAddress: 'rbook://derek/cmos-dashboard',
+      targetAddress: 'rbook://derek/demo-dashboard',
       projectRoot: tempDir,
     });
 
@@ -499,7 +499,7 @@ describe('rbook_sprint carry_forward action', () => {
     const result = await rbookSprint({
       action: 'carry_forward',
       sprintId: 'sprint-999',
-      targetAddress: 'rbook://derek/cmos-dashboard',
+      targetAddress: 'rbook://derek/demo-dashboard',
       send: false,
       projectRoot: tempDir,
     });
@@ -536,7 +536,7 @@ describe('rbook_sprint carry_forward action', () => {
     const result = await rbookSprint({
       action: 'carry_forward',
       sprintId: 'sprint-clean',
-      targetAddress: 'rbook://derek/cmos-dashboard',
+      targetAddress: 'rbook://derek/demo-dashboard',
       send: false,
       projectRoot: tempDir,
     });
@@ -553,7 +553,7 @@ describe('rbook_sprint carry_forward action', () => {
     const result = await rbookSprint({
       action: 'carry_forward',
       sprintId: 'sprint-36',
-      targetAddress: 'rbook://derek/cmos-dashboard',
+      targetAddress: 'rbook://derek/demo-dashboard',
       send: false,
       projectRoot: tempDir,
     });
@@ -561,7 +561,7 @@ describe('rbook_sprint carry_forward action', () => {
     const formatted = formatSprintForLLM('carry_forward', result);
     expect(formatted).toContain('Carry-Forward Routing');
     expect(formatted).toContain('sprint-36');
-    expect(formatted).toContain('rbook://derek/cmos-dashboard');
+    expect(formatted).toContain('rbook://derek/demo-dashboard');
     expect(formatted).toContain('Detected');
   });
 
@@ -582,7 +582,7 @@ describe('rbook_sprint carry_forward action', () => {
     await rbookSprint({
       action: 'carry_forward',
       sprintId: 'sprint-single',
-      targetAddress: 'rbook://derek/cmos-dashboard',
+      targetAddress: 'rbook://derek/demo-dashboard',
       projectRoot: tempDir,
     });
 
@@ -615,7 +615,7 @@ describe('rbook_sprint carry_forward action', () => {
     const result = await rbookSprint({
       action: 'carry_forward',
       sprintId: 'sprint-36',
-      targetAddress: 'rbook://derek/cmos-dashboard',
+      targetAddress: 'rbook://derek/demo-dashboard',
       projectRoot: tempDir,
     });
 

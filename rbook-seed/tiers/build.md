@@ -103,7 +103,9 @@ Capture strategic decisions formally — they are the audit trail of why the pro
 rbook_decisions(action="record", missionId="...", content="...", evidence=[{type: "report", id: "..."}])
 ```
 
-A decision is never edited: a new one replaces it with `supersedes=[...]`.
+When a choice builds on decision 123 in the same project, pass
+`evidence=[{type: "decision", id: "123"}]`. The earlier decision keeps its status.
+To correct a decision, record its replacement with `supersedes=[<old decision id>]`.
 
 ## Vocabulary
 

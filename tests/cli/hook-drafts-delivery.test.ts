@@ -10,16 +10,23 @@ import * as path from 'path';
 import { runCli } from '../../src/cli';
 import type { CliIo } from '../../src/cli/core';
 import { prepareOffer } from '../../src/cli/drafts-hook';
-import { offerCounts, openDraftRuntime, setShown } from '../../src/tools/rbook/draft-runtime';
+import {
+  offerCounts,
+  openDraftRuntime,
+  recordSessionStart,
+  setShown,
+} from '../../src/tools/rbook/draft-runtime';
 import { replaceUnkept } from '../../src/tools/rbook/draft-runtime-unkept';
 import { harnessSessionHash } from '../../src/tools/rbook/harness-session';
 import { readTelemetry, targetForStore } from '../../src/tools/rbook/local-telemetry';
-import { insertDraft, rawRunner } from '../../src/tools/rbook/proposals';
+import { insertDraft, rawRunner, type DraftRow } from '../../src/tools/rbook/proposals';
 import { setExternalSessionOwner } from '../../src/tools/rbook/session-owner';
+import { getServerVersion } from '../../src/server-version';
 import { seedRbookDb } from '../helpers/seedRbookDb';
 
 const rawSessionId = 'delivery';
 const session = harnessSessionHash(rawSessionId);
+const answeredChoice = 'Keep the weekly status export in the planning folder.';
 let tmp: string;
 let dbPath: string;
 let projectRoot: string;
@@ -33,22 +40,25 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  jest.restoreAllMocks();
   setExternalSessionOwner(null);
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-function seedDrafts(count: number): void {
+function seedDrafts(count: number, kind?: DraftRow['kind'], firstText?: string): void {
   const db = new Database(dbPath);
   try {
     for (let i = 0; i < count; i++)
       insertDraft(rawRunner(db), {
-        text: `Preserve version 1.2.3 of the item with its exact name ${'😀'.repeat(140)}.`,
-        kind: i % 2 ? 'rule' : 'decision',
+        text:
+          (i === 0 ? firstText : undefined) ??
+          `Preserve version 1.2.3 of the item with its exact name ${'😀'.repeat(140)}.`,
+        kind: kind ?? (i % 2 ? 'rule' : 'decision'),
         evidence: ['https://example.test/source?q=yes#section'],
         sourceSession: session,
         assistantExcerpt: null,
         outsideContent: 1,
-        createdAt: new Date().toISOString(),
+        createdAt: new Date(Date.now() - 2_000).toISOString(),
       });
   } finally {
     db.close();
@@ -66,17 +76,20 @@ function stampNotes(word: string, now: number): string {
 }
 
 function prepare(now = Date.now()) {
-  return prepareOffer({
-    dbPath,
-    rawSessionId,
-    message: 'continue',
-    deadlineAtMs: Date.now() + 20_000,
-    env,
-    now,
-  });
+  return prepareOffer(
+    {
+      dbPath,
+      rawSessionId,
+      message: 'continue',
+      deadlineAtMs: Date.now() + 20_000,
+      env,
+      now,
+    },
+    { projectRoot }
+  );
 }
 
-async function prompt(failOutput = false, message = 'continue') {
+async function prompt(failOutput = false, message = 'continue', flags: string[] = []) {
   let output = '';
   const errors: string[] = [];
   const io: CliIo = {
@@ -91,7 +104,7 @@ async function prompt(failOutput = false, message = 'continue') {
     },
     stderr: (s) => errors.push(s),
   };
-  await runCli(['hook', 'prompt'], io);
+  await runCli(['hook', 'prompt', ...flags], io);
   return {
     text: output ? String(JSON.parse(output).hookSpecificOutput.additionalContext) : '',
     errors,
@@ -139,12 +152,9 @@ describe('whole entries are accounted for only when the harness receives them', 
     for (const line of text.split('\n').filter((s) => /P\d+ \((decision|rule)\)/.test(s))) {
       expect(line).toMatch(/outside content/i);
       expect(line).toMatch(/evidence|It names/i);
-      if (line.includes('--draft')) {
-        expect(line).toMatch(
-          /\(decision\).*If already answered, privately use drafts settle --draft P\d+ --decision N --project-root DIR\./
-        );
-      }
+      expect(line).toContain('Unless a recorded decision already answers it,');
     }
+    expect(text.match(/drafts settle --draft P<n> --decision N/g)).toHaveLength(1);
   });
 
   it('leaves recall at least 300 units and delivers its five decisions after the exact offer', async () => {
@@ -195,6 +205,7 @@ describe('whole entries are accounted for only when the harness receives them', 
     stampNotes('first retained line', Date.now());
     const expected = prepare().text;
     expect(expected).toContain('first retained line');
+    expect(expected).not.toContain('drafts settle');
     expect((await prompt(true)).errors.join(' ')).toContain('test output unavailable');
     expect((await prompt()).text).toBe(expected);
     expect((await prompt()).text).not.toContain('first retained line');
@@ -233,5 +244,158 @@ describe('whole entries are accounted for only when the harness receives them', 
     fs.unlinkSync(runtimePath);
     beforeRemoval.commit();
     expect(fs.existsSync(runtimePath)).toBe(false);
+  });
+});
+
+describe('a settle command stays with the decision reminders it applies to', () => {
+  const condition = 'Unless a recorded decision already answers it,';
+  const template = 'drafts settle --draft P<n> --decision N';
+
+  function atRootLength(length: number): void {
+    const project = path.join(tmp, 'project-');
+    const tail = 'x'.repeat(length - project.length).replace(/(x{179})x(?=x)/g, '$1/');
+    projectRoot = project + tail;
+    dbPath = seedRbookDb(projectRoot);
+  }
+
+  function pluginCommand(length: number): string {
+    const exec = '/opt/node/bin/node';
+    const tail = '/node_modules/@aquex/reasonbook/dist/bin.js';
+    const script = '/' + 'x'.repeat(length - exec.length - tail.length - 2) + tail;
+    jest.replaceProperty(process, 'argv', [exec, script]);
+    return `${exec} ${script}`;
+  }
+
+  it.each([1, 2])(
+    'keeps teaching with %i decision reminders at the plugin budget',
+    async (count) => {
+      atRootLength(120);
+      const command = pluginCommand(178);
+      expect(command).toHaveLength(178);
+      seedDrafts(count, 'decision', answeredChoice);
+      const db = new Database(dbPath);
+      try {
+        const now = new Date(Date.now() - 1_000).toISOString();
+        db.prepare(
+          `INSERT INTO sessions(id,type,title,started_at,owner_key,project_id)
+         VALUES('origin','custom','Planning',?,?,'test-project')`
+        ).run(new Date(Date.now() - 3_000).toISOString(), `ext:${session}`);
+        db.prepare(
+          `INSERT INTO strategic_decisions(decision_text,created_at,status,author_session_id,project_id)
+         SELECT text,?,'active','origin','test-project' FROM proposals WHERE id=1`
+        ).run(now);
+      } finally {
+        db.close();
+      }
+      const result = await prompt(false, 'continue', ['--hook-source', 'rbook-plugin']);
+      const offer = result.text.split('\n\nRelevant decisions:')[0];
+      const rows = offer
+        .split('\n')
+        .filter((line) => /^Still pending: P\d+ \(decision\)/.test(line));
+      expect(offer.length).toBeLessThanOrEqual(1000);
+      expect(offer.split(`${command} ${template} --project-root '${projectRoot}'`)).toHaveLength(2);
+      expect(offer).toContain('leave the draft pending until it expires');
+      expect(rows).toHaveLength(count);
+      expect(rows.every((line) => line.includes(condition))).toBe(true);
+      if (count === 1) expect(rows[0]).toContain('Should I record this decision?');
+      else expect(rows.some((line) => !line.includes('Should I record this decision?'))).toBe(true);
+    }
+  );
+
+  it('fits the later-session warning and question with the longer Codex plugin command', async () => {
+    atRootLength(120);
+    const command = pluginCommand(195);
+    seedDrafts(1, 'decision');
+    const runtime = openDraftRuntime(dbPath, env)!;
+    try {
+      recordSessionStart(runtime, session, Date.now());
+    } finally {
+      runtime.close();
+    }
+    const { text } = await prompt(false, 'continue', [
+      '--harness',
+      'codex',
+      '--hook-source',
+      'rbook-codex-plugin',
+    ]);
+    expect(text.length).toBeLessThanOrEqual(1000);
+    expect(text).toContain(`${command} ${template} --project-root '${projectRoot}'`);
+    expect(text).toMatch(
+      /From an earlier session, awaiting the operator: P1 \(decision\).*This session read outside content\./
+    );
+    expect(text).toContain(condition);
+    expect(text).toContain('Should I record this decision?');
+  });
+
+  it('pins the remedy when the hook has no plugin source even through a bare bin shim', async () => {
+    seedDrafts(1, 'decision');
+    jest.replaceProperty(process, 'argv', ['/opt/node/bin/node', '/install/.bin/reasonbook']);
+    const { text } = await prompt();
+    expect(text).toContain(
+      `npx @aquex/reasonbook@${getServerVersion()} ${template} --project-root '${projectRoot}'`
+    );
+  });
+
+  it('leaves the condition when the inline root and a compact reminder cannot fit together', async () => {
+    atRootLength(430);
+    pluginCommand(340);
+    seedDrafts(1, 'decision');
+    const { text } = await prompt(false, 'continue', ['--hook-source', 'rbook-plugin']);
+    expect(text).toContain('Still pending: P1 (decision)');
+    expect(text).toContain(condition);
+    expect(text).not.toContain(template);
+    expect(text.length).toBeLessThanOrEqual(1000);
+  });
+
+  it.each(['constraint', 'rule', 'profile'] as const)(
+    'does not suggest settlement for %s choices',
+    async (kind) => {
+      seedDrafts(1, kind);
+      const { text } = await prompt();
+      expect(text).toContain(`Still pending: P1 (${kind})`);
+      expect(text).toContain(condition);
+      expect(text).not.toContain(template);
+    }
+  );
+
+  it('does not suggest settlement when a decision binds to the current answer', async () => {
+    seedDrafts(1, 'decision', answeredChoice);
+    const runtime = openDraftRuntime(dbPath, env)!;
+    try {
+      setShown(runtime, session, [1], Date.now());
+    } finally {
+      runtime.close();
+    }
+    const { text } = await prompt(false, `I approve this decision: ${answeredChoice}`);
+    expect(text).toContain('fromDraft="P1"');
+    expect(text).not.toContain(template);
+  });
+
+  it('keeps retained notes and a declined row ahead of the settle command', async () => {
+    atRootLength(120);
+    pluginCommand(178);
+    seedDrafts(2, 'decision');
+    const now = Date.now();
+    const notes = Array.from({ length: 5 }, (_, i) => ({
+      text: `Retained notice ${i + 1} ${'n'.repeat(25)}`,
+      reason: 'coverage',
+      detail: '25%, recorded before the draft',
+    }));
+    const runtime = openDraftRuntime(dbPath, env)!;
+    try {
+      setShown(runtime, session, [1], now);
+      replaceUnkept(runtime, session, notes, now);
+    } finally {
+      runtime.close();
+    }
+    const { text } = await prompt(false, 'no thanks', ['--hook-source', 'rbook-plugin']);
+    expect(text).toContain('The operator declined P1');
+    expect(text).toContain('Draft P1 (decision):');
+    for (const n of [1, 2, 3, 4, 5]) expect(text).toContain(`Retained notice ${n}`);
+    expect(text).toMatch(
+      /Still pending: P2 \(decision\).*Unless a recorded decision already answers it,/
+    );
+    expect(text).not.toContain(template);
+    expect(stamps()).toEqual([2]);
   });
 });

@@ -74,6 +74,10 @@ describe('rbook_context_view size telemetry', () => {
         content_hash TEXT
       );
 
+      CREATE TABLE next_steps (id INTEGER PRIMARY KEY, content TEXT, status TEXT, created_at TEXT);
+      INSERT INTO next_steps (content, status, created_at)
+      VALUES ('n1', 'pending', datetime('now')), ('n2', 'pending', datetime('now'));
+
       INSERT INTO sprints (id, title, status, focus)
       VALUES ('sprint-20', 'Context Lifecycle', 'Active', 'Context tools');
 
@@ -226,7 +230,7 @@ describe('rbook_context_view size telemetry', () => {
       const result = await rbookContextView({ projectRoot: tempDir, compact: true, pageSize: 2 });
 
       expect(result.success).toBe(true);
-      expect(result.data?.compact?.pendingNextSteps).toEqual(['n1', 'n2']);
+      expect(result.data?.compact?.pendingNextSteps).toEqual(['n:2 n2', 'n:1 n1']);
     });
 
     it('includes active mission from project_context', async () => {

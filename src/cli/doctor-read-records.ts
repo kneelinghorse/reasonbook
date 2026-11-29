@@ -13,6 +13,7 @@ import {
 } from './migrate-guard';
 import { gitMarker } from './migrate-git';
 import {
+  enabledPluginValues,
   fail,
   isObject,
   mcpjsonSwitches,
@@ -24,6 +25,12 @@ import {
   type Read,
   type ServerEntry,
 } from './doctor-read';
+import {
+  readClaudeProjectScope,
+  type ClaudeProjectReadOptions,
+  type ClaudeProjectScope,
+  type PluginSettingsSource,
+} from './doctor-read-claude-project';
 import {
   getSetting,
   LEGACY,
@@ -207,6 +214,7 @@ export interface ProjectState {
   readonly servers: readonly ServerEntry[];
   /** Its settings files' approvals of those servers. */
   readonly mcpjson: readonly McpjsonSwitches[];
+  readonly claudeScope?: ClaudeProjectScope;
   readonly permissions: readonly PermissionSource[];
   /** Why a file here, or a server entry's shape, could not be read, so its checks did not run. */
   readonly unread: readonly string[];
@@ -216,7 +224,7 @@ export interface ProjectState {
  * s109-m01: what a moved record still owes, from its marker; one 4.10.0 wrote names no steps, and
  * 4.11.0's retry also records the move in git's index wherever a work tree holds the project.
  */
-function pendingSteps(root: string): string[] {
+function pendingSteps(root: string, ancestorBoundary?: string): string[] {
   let steps: unknown;
   try {
     steps = (
@@ -229,10 +237,11 @@ function pendingSteps(root: string): string[] {
   }
   if (Array.isArray(steps) && steps.length && steps.every((step) => typeof step === 'string'))
     return steps;
-  return [...(gitMarker(root) ? ['the git index'] : []), 'documents', 'registration'];
+  const boundary = ancestorBoundary && path.resolve(ancestorBoundary);
+  return [...(gitMarker(root, { boundary }) ? ['the git index'] : []), 'documents', 'registration'];
 }
 
-export function readProject(root: string): ProjectState {
+export function readProject(root: string, claude?: ClaudeProjectReadOptions): ProjectState {
   const exists = fs.existsSync(root);
   const current = fs.existsSync(path.join(root, 'rbook'));
   const old = fs.existsSync(path.join(root, LEGACY.recordDirectory));
@@ -261,12 +270,17 @@ export function readProject(root: string): ProjectState {
   unread.push(...pins.filter((pin) => pin.kind === 'shape').map((pin) => pin.message));
   const permissions: PermissionSource[] = [];
   const mcpjson: McpjsonSwitches[] = [];
+  const pluginSettings: PluginSettingsSource[] = [];
+  const userSettingsFile = claude && path.join(claude.home, '.claude/settings.json');
   for (const relative of ['.claude/settings.json', '.claude/settings.local.json']) {
     const file = path.join(root, relative);
     const read = readJson(file);
     if (read.ok) {
       permissions.push({ file, names: permissionNames(read.value) });
       mcpjson.push(mcpjsonSwitches(read.value));
+      // A record at HOME shares its settings.json with the user scope.
+      if (claude && file !== userSettingsFile)
+        pluginSettings.unshift({ file, values: enabledPluginValues(read.value) });
     } else if (!read.missing) unread.push(read.reason);
   }
   return {
@@ -276,10 +290,13 @@ export function readProject(root: string): ProjectState {
     journal,
     lock,
     pending: fs.existsSync(path.join(root, '.rbook-migration-pending.json')),
-    pendingSteps: pendingSteps(root),
+    pendingSteps: pendingSteps(root, claude?.ancestorBoundary),
     serverPins: pins.filter((pin) => pin.kind !== 'shape'),
     servers: mcp.ok && isObject(mcp.value) ? servers(mcp.value.mcpServers) : [],
     mcpjson,
+    ...(claude && exists && layout !== 'none'
+      ? { claudeScope: readClaudeProjectScope(root, claude, pluginSettings, mcp) }
+      : {}),
     permissions,
     unread,
   };

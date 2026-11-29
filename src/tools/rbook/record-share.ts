@@ -111,7 +111,9 @@ export function shareRecord(
 ): SharedRecord {
   const blocker = shareBlocker(client);
   if (blocker)
-    throw new Error(`This store cannot be shared: ${blocker}. prepareForSharing makes it ready.`);
+    throw new Error(
+      `This store cannot be shared: ${blocker}. Resolve that problem, then try sharing again.`
+    );
   let replicaId = '';
   const done = client.writeTransaction(() => {
     replicaId = establishReplica(client, { block: 0 }, registry).replicaId;

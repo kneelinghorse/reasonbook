@@ -1080,7 +1080,7 @@ describe('s86-m02 Step 1 — the channel renders exactly once, through the real 
       success: true,
       data: {
         messageId: 'msg-1',
-        targetAddress: 'rbook://derek/tracelab',
+        targetAddress: 'rbook://derek/test-lab',
         status: 'pending',
         summary: 'Backlog request',
         verb: 'create',
@@ -1098,7 +1098,7 @@ describe('s86-m02 Step 1 — the channel renders exactly once, through the real 
       success: true,
       data: {
         messageId: 'msg-2',
-        targetAddress: 'rbook://derek/tracelab',
+        targetAddress: 'rbook://derek/test-lab',
         status: 'pending',
         summary: 'Backlog request',
         verb: 'create',

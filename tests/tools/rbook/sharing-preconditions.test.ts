@@ -76,7 +76,7 @@ describe('a store made ready to share', () => {
     expect((await prepared()).indexesCreated).toEqual([]);
   });
 
-  it('makes a missing shared table, as Synthesis Workbench lacks constraints and derekn.com session_missions', async () => {
+  it('makes a missing shared table, as Synthesis Workbench lacks constraints and atlas.test session_missions', async () => {
     seedRbookDb(root, { projectId: 'p-share' });
     const db = new Database(dbOf(root));
     db.exec('DROP TABLE constraints; DROP TABLE session_missions;');

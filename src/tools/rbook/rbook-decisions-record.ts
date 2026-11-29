@@ -38,6 +38,7 @@ import {
 import { clientRunner, draftLabel, markAnswered, markApproved } from './proposals';
 import { ANSWER_COVERAGE } from './draft-grammar';
 import { insertDecisionRow, followDecisionInsert } from './decision-write';
+import { validateDecisionEvidence } from './decision-evidence-write';
 import {
   prepareDecisionCorrection,
   applyDecisionCorrection,
@@ -283,6 +284,11 @@ export async function rbookDecisionsRecord(
       let correctionError: RbookToolError | undefined;
       let superseded: SupersededEcho[] = [];
       const committed = recordedTransaction(client, () => {
+        const evidence = validateDecisionEvidence(client, params.evidence, supersedes, warnings);
+        if (!evidence.success) {
+          correctionError = evidence.error;
+          throw new RecordRollback('strategic_decisions.evidence');
+        }
         if (!isDirectoryEdition()) {
           settlePendingDeclines(client, process.env);
           if (!draft) direct = directRecordAnswers(client, content, process.env, Date.now());

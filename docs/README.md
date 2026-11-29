@@ -15,7 +15,8 @@ Start with [Your first ten minutes](first-ten-minutes.md): install, record a cho
 - **Codex:** the developer plugin, or the conversation-focused chat plugin; see
   [Codex](harnesses.md#codex).
 - **Another MCP client:** run the server with `npx`. [Getting started](getting-started.md) has a
-  configuration block for each client. Claude Code and Codex are verified; the others are untested.
+  configuration block for each client. See the [harness coverage table](harnesses.md#coverage) for
+  the scope of live and fixture evidence.
 
 ## Choose a level
 

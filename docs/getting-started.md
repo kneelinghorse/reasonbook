@@ -13,7 +13,7 @@ The [demo receipts](https://github.com/kneelinghorse/reasonbook/blob/main/docs/d
 ## Prerequisites
 
 - Node.js 20 or newer (`node -v`)
-- An MCP client. Claude Code and Codex are verified (see the [harness guide](harnesses.md)); Claude Desktop, Cursor, Zed, VS Code (Claude extension) and Windsurf are untested.
+- An MCP client. Live runs cover the Claude Code CLI and the Codex developer plugin. The Claude Code VS Code extension has live session linkage coverage. Claude Desktop, Cursor, Zed and Windsurf remain unverified live. See the [harness guide](harnesses.md#coverage) for the limits of each.
 
 ## 1. Install the server
 
@@ -21,16 +21,16 @@ Pick one:
 
 ```bash
 # Recommended: a global install of this release. It starts from disk, with no registry lookup.
-npm install -g @aquex/reasonbook@4.13.0
+npm install -g @aquex/reasonbook@4.14.0
 
 # Or run on demand via npx: pinned, and preferring the local cache. The first launch downloads
 # the package; later launches reuse the npm cache.
-npx --prefer-offline -y @aquex/reasonbook@4.13.0
+npx --prefer-offline -y @aquex/reasonbook@4.14.0
 ```
 
 If you installed only a plugin, its private runtime does not add `reasonbook` to your terminal
 PATH. For any CLI example here, replace `reasonbook` with
-`npx --prefer-offline -y @aquex/reasonbook@4.13.0`, or install the pinned global CLI above.
+`npx --prefer-offline -y @aquex/reasonbook@4.14.0`, or install the pinned global CLI above.
 
 If the former package is installed globally, run `npm uninstall -g @aquex/cmos-mcp` first. Version 4 provides only the `reasonbook` command; update scripts and MCP configurations that use the old command.
 
@@ -39,7 +39,7 @@ Verify it starts:
 ```bash
 reasonbook --version  # if globally installed
 # or
-npx --prefer-offline -y @aquex/reasonbook@4.13.0 --version
+npx --prefer-offline -y @aquex/reasonbook@4.14.0 --version
 ```
 
 Semantic (vector) search is optional: without it, retrieval is keyword-only and the install is about
@@ -48,12 +48,12 @@ Semantic (vector) search is optional: without it, retrieval is keyword-only and 
 
 ## 2. Wire it into your MCP client
 
-Claude Code and Codex are verified; the other blocks follow each client's own MCP configuration and are untested with Reasonbook. Pick the block that matches your tool. Each example runs a pinned version through `npx`, preferring the local cache; to upgrade, change the version. With the global install, use `"command": "reasonbook"` and drop the `npx` arguments (keep `--project-root` where an example has it).
+Pick the block that matches your tool. The [harness guide](harnesses.md#coverage) identifies the live and fixture evidence for each client. Each example runs a pinned version through `npx`, preferring the local cache. To upgrade, change the version. With the global install, use `"command": "reasonbook"` and drop the `npx` arguments (keep `--project-root` where an example has it).
 
 ### Claude Code
 
 ```bash
-claude mcp add-json rbook '{"command":"npx","args":["--prefer-offline","-y","@aquex/reasonbook@4.13.0"]}'
+claude mcp add-json rbook '{"command":"npx","args":["--prefer-offline","-y","@aquex/reasonbook@4.14.0"]}'
 claude mcp list   # confirm it's registered
 ```
 
@@ -71,7 +71,7 @@ Edit `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS), 
       "args": [
         "--prefer-offline",
         "-y",
-        "@aquex/reasonbook@4.13.0",
+        "@aquex/reasonbook@4.14.0",
         "--project-root",
         "/absolute/path/to/your/project"
       ]
@@ -94,7 +94,7 @@ Edit `~/.cursor/mcp.json`:
   "mcpServers": {
     "rbook": {
       "command": "npx",
-      "args": ["--prefer-offline", "-y", "@aquex/reasonbook@4.13.0"]
+      "args": ["--prefer-offline", "-y", "@aquex/reasonbook@4.14.0"]
     }
   }
 }
@@ -109,7 +109,7 @@ Edit your Zed `settings.json`:
   "context_servers": {
     "rbook": {
       "command": "npx",
-      "args": ["--prefer-offline", "-y", "@aquex/reasonbook@4.13.0"]
+      "args": ["--prefer-offline", "-y", "@aquex/reasonbook@4.14.0"]
     }
   }
 }
@@ -130,7 +130,7 @@ your terminal PATH, so the terminal route needs the standalone Claude CLI.
   "mcpServers": {
     "rbook": {
       "command": "npx",
-      "args": ["--prefer-offline", "-y", "@aquex/reasonbook@4.13.0"]
+      "args": ["--prefer-offline", "-y", "@aquex/reasonbook@4.14.0"]
     }
   }
 }
@@ -157,8 +157,9 @@ alternative, used by any server that starts with no project context and no `--pr
 rbook_project(action="register", projectRoot="/absolute/path/to/your/project", setAsDefault=true)
 ```
 
-Claude Code and Codex resolve the project from the working directory (or the nearest folder above it
-holding `rbook/db/`) and need neither; the other clients are untested here.
+The Claude Code CLI, its VS Code extension and Codex resolve the project from the working directory
+or the nearest folder above it holding `rbook/db/`. The [harness guide](harnesses.md#coverage) covers
+the evidence for other clients.
 
 ## 4. Cold-start the agent
 
@@ -443,6 +444,18 @@ again. A lookup using an old local address names the new address to use.
 runs, a project still uses the old `cmos/` folder): `reasonbook doctor` lists the setup drift on this
 machine and the fix for each, in the order to apply them. It writes nothing; `--format json` gives
 the same as data, and `--offline` skips its one lookup of the latest version on npm.
+
+Doctor checks whether Claude Code's project or local settings turn off a user-installed Reasonbook
+plugin at the current or registered record root. The check assumes Claude starts at that root.
+It handles standalone folders, Git repository roots and submodule roots. For records below a Git
+root, in a worktree, or with an unfamiliar `.git` file, Doctor reports a scope note. The local
+enable command it suggests writes local settings.
+
+This check covers user, project and local settings that Doctor reads. Managed policy,
+`--settings`, `--add-dir`, `@synced` plugins, `CLAUDE_CONFIG_DIR`, Git roots owned by someone else,
+and approvals in settings files for untrusted folders are outside its scope. The existing
+manual-server and duplicate-server checks use install scope. Their duplicate warning can
+appear when a project's manual server is its only active Reasonbook server.
 
 **A tool answers "No Reasonbook project in '<dir>'"** (or, for a `projectRoot` you passed, `RBOOK_NOT_DETECTED`: "Reasonbook directory not found starting from '<dir>'"): that folder has no `rbook/db/rbook.sqlite`. Either `cd` into a project that has one, pass the right `projectRoot`, or start a record there with the init call the answer names, at the level step 3 uses: `rbook_project(action="init", projectRoot="<dir>", projectType="build")`.
 

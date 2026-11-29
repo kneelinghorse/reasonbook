@@ -220,7 +220,9 @@ export const rbookDecisionsSchema = z
     evidence: z
       .array(z.object({ type: z.string(), id: z.string() }).strict())
       .optional()
-      .describe('record action: TraceLab evidence references [{type, id}]'),
+      .describe(
+        'References [{type, id}] for a decision record. Use {type:"decision", id:"123"} to build on decision 123 in the same project. TraceLab references cite research.'
+      ),
     citesLearningIds: z
       .array(z.number().int().positive())
       .optional()
@@ -318,7 +320,8 @@ export const rbookDecisionsToolDefinition = {
           required: ['type', 'id'],
           additionalProperties: false,
         },
-        description: 'record action: TraceLab evidence references [{type, id}]',
+        description:
+          'References [{type, id}] for a decision record. Use {type:"decision", id:"123"} to build on decision 123 in the same project. TraceLab references cite research.',
       },
       citesLearningIds: {
         type: 'array',

@@ -491,7 +491,7 @@ describe('DashboardClient.sendMessage', () => {
       targetAddress: 'rbook://dashboard/user/admin',
       type: 'request',
       summary: 'Need help',
-      senderAddress: 'rbook://derek/stage1',
+      senderAddress: 'rbook://derek/maple1',
     });
 
     expect(result.success).toBe(true);
@@ -735,7 +735,7 @@ describe('DashboardClient.listDirectory', () => {
         {
           id: 'p2',
           name: 'dashboard',
-          address: `${LEGACY.addressScheme}derek/cmos-dashboard`,
+          address: `${LEGACY.addressScheme}derek/demo-dashboard`,
           owner: 'derek',
         },
       ],
@@ -761,9 +761,9 @@ describe('DashboardClient.listDirectory', () => {
       projects: [
         {
           id: 'p1',
-          name: 'stage1',
-          slug: 'stage1',
-          [LEGACY.wireAddressKey]: `${LEGACY.addressScheme}derek/stage1`,
+          name: 'maple1',
+          slug: 'maple1',
+          [LEGACY.wireAddressKey]: `${LEGACY.addressScheme}derek/maple1`,
           isOwner: true,
         },
       ],
@@ -776,8 +776,8 @@ describe('DashboardClient.listDirectory', () => {
     expect(result.success).toBe(true);
     expect(result.data?.projects[0]).toMatchObject({
       id: 'p1',
-      name: 'stage1',
-      address: `${ADDRESS_SCHEME}derek/stage1`,
+      name: 'maple1',
+      address: `${ADDRESS_SCHEME}derek/maple1`,
       owner: 'derek',
     });
   });
@@ -818,9 +818,9 @@ describe('DashboardClient.getMyProjects', () => {
       projects: [
         {
           id: 'p1',
-          name: 'stage1',
-          slug: 'stage1',
-          [LEGACY.wireAddressKey]: `${LEGACY.addressScheme}derek/stage1`,
+          name: 'maple1',
+          slug: 'maple1',
+          [LEGACY.wireAddressKey]: `${LEGACY.addressScheme}derek/maple1`,
           isOwner: true,
         },
       ],
@@ -833,8 +833,8 @@ describe('DashboardClient.getMyProjects', () => {
     expect(result.data?.totalCount).toBe(1);
     expect(result.data?.projects[0]).toMatchObject({
       id: 'p1',
-      name: 'stage1',
-      address: `${ADDRESS_SCHEME}derek/stage1`,
+      name: 'maple1',
+      address: `${ADDRESS_SCHEME}derek/maple1`,
       owner: 'derek',
     });
   });
@@ -1251,7 +1251,7 @@ describe('purgeMirror', () => {
 
   it('should refuse purge when expected slug does not match', async () => {
     const client = createClient();
-    const result = await client.purgeMirror('cmos-mcp', 'stage1');
+    const result = await client.purgeMirror('cmos-mcp', 'maple1');
 
     expect(result.success).toBe(false);
     expect(result.error?.code).toBe('EXPECTED_SLUG_MISMATCH');

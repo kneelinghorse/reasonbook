@@ -17,16 +17,16 @@ const DASHBOARD_FORMERLY =
 const DASHBOARD_SCHEMES =
   '│   │   ├── cmos-address.ts    # address parser: rbook:// and cmos:// in, cmos:// on the wire';
 const AQUEX_PRODUCTS =
-  'Products: OODS Foundry (`@oods/foundry`, Apache-2.0), Stage1 (`@aquex/stage1`, Apache-2.0), Reasonbook, formerly CMOS (`@aquex/reasonbook`, Apache-2.0; `@aquex/cmos-mcp` is deprecated; optional dashboard at reasonbook.ai) and TraceLab (`@aquex/tracelab-mcp`, MIT adapter).';
+  'Products: LOOM Foundry (`@loom/foundry`, Apache-2.0), Maple1 (`@aquex/maple1`, Apache-2.0), Reasonbook, formerly CMOS (`@aquex/reasonbook`, Apache-2.0; `@aquex/cmos-mcp` is deprecated; optional dashboard at reasonbook.ai) and TraceLab (`@aquex/tracelab-mcp`, MIT adapter).';
 const AQUEX_SPRINT =
   "**Current sprint (2026-10-13): S14.** Plan: [sprint-14-plan.md](cmos/planning/sprint-14-plan.md). CMOS is now Reasonbook: 4.0 renamed the tools (`rbook_*`), folders (`rbook/`), addresses (`rbook://`) and CLI (`reasonbook`). M04 moves this project's record from `cmos/` to `rbook/`; until then Reasonbook 4 reads it in place. The content authority is the [S12 content brief](cmos/planning/sprint-12-content-brief.md).";
-const MERIDIAN_FILE =
-  '- [src/meridian/processing/cmos_context.py](src/meridian/processing/cmos_context.py) — CMOS project state fetching';
-const MERIDIAN_SLUGS =
-  'oods, oods-foundry-mcp, meridian, tracelab, deepsearch, stage1, cmos-mcp, cmos-mcp-2';
+const MAINSAIL_FILE =
+  '- [src/mainsail/processing/cmos_context.py](src/mainsail/processing/cmos_context.py) — CMOS project state fetching';
+const MAINSAIL_SLUGS =
+  'loom, loom-foundry-mcp, mainsail, tracelab, deepsearch, maple1, cmos-mcp, cmos-mcp-2';
 const AQUEX_STORE =
   "- SQLite at `cmos/db/cmos.sqlite` is source of truth. It moves to `rbook/db/rbook.sqlite` when S14-M04's offline migration runs; Reasonbook 4 reads it in place until then";
-const MERIDIAN_VOLUME = '- **CMOS volume**: `./cmos` → `/app/cmos` in container';
+const MAINSAIL_VOLUME = '- **CMOS volume**: `./cmos` → `/app/cmos` in container';
 
 describe('old names that no longer name the old tooling stay', () => {
   it.each([
@@ -34,8 +34,8 @@ describe('old names that no longer name the old tooling stay', () => {
     ['the old name after "formerly" (cmos-dashboard)', DASHBOARD_FORMERLY],
     ['a line that names both schemes on purpose (cmos-dashboard)', DASHBOARD_SCHEMES],
     ['the deprecated package beside its successor (aquex.ai)', AQUEX_PRODUCTS],
-    ['a file name (Meridian)', MERIDIAN_FILE],
-    ['a project slug in a list (Meridian)', MERIDIAN_SLUGS],
+    ['a file name (Mainsail)', MAINSAIL_FILE],
+    ['a project slug in a list (Mainsail)', MAINSAIL_SLUGS],
     ['a record path beside its new form (aquex.ai agents.md:309)', AQUEX_STORE],
     ['a tool glob in a mapping table', '| MCP tools | `cmos_*` | `rbook_*` |'],
     [
@@ -52,7 +52,7 @@ describe('old names that no longer name the old tooling stay', () => {
     ],
     [
       'file and folder names with any extension',
-      'Export to cmos_export.csv, cmos_notes.mdx and src/meridian/cmos_bridge/client.py.',
+      'Export to cmos_export.csv, cmos_notes.mdx and src/mainsail/cmos_bridge/client.py.',
     ],
     ['prose that names the product before a verb', 'The cmos-mcp review cadence is weekly.'],
     ['the command in a mapping table', '| CLI | `cmos-mcp init` | `reasonbook init` |'],
@@ -180,8 +180,8 @@ describe('old names that still name the old tooling are renamed', () => {
       'The script normalises from rbook root and writes to `rbook/dist/`.',
     ],
     [
-      'the record folder named as ./cmos (Meridian agents.md:245; the container side is its own)',
-      MERIDIAN_VOLUME,
+      'the record folder named as ./cmos (Mainsail agents.md:245; the container side is its own)',
+      MAINSAIL_VOLUME,
       '- **CMOS volume**: `./rbook` → `/app/cmos` in container',
     ],
     ['the command before a flag', 'cmos-mcp --version', 'reasonbook --version'],
@@ -194,8 +194,8 @@ describe('old names that still name the old tooling are renamed', () => {
     ['a setting', 'Set CMOS_CONFIG_DIR to a folder.', 'Set RBOOK_CONFIG_DIR to a folder.'],
     [
       'an address',
-      'One message to `cmos://derek/forge` per release.',
-      'One message to `rbook://derek/forge` per release.',
+      'One message to `cmos://derek/grove` per release.',
+      'One message to `rbook://derek/grove` per release.',
     ],
     ['the package', 'npm install -g @aquex/cmos-mcp', 'npm install -g @aquex/reasonbook'],
     [

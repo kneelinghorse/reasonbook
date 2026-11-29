@@ -289,7 +289,8 @@ const EXPECTED_TOTALS = {
   // client's listOwnedProjects() adds one root and two declarations (OwnedProject and
   // ListOwnedProjectsResult), an internal result no answer carries.
   // s111-m02: draft-question.ts and private-answer-match.ts add two modules to the tool root.
-  files: 350,
+  // s112-m03: builds-on evidence, validation and ranking add three modules.
+  files: 353,
   // s110-m03: the internal RenameProjectResult adds one root/declaration and five string fields.
   roots: 153,
   declarations: 355,
@@ -326,7 +327,8 @@ const EXPECTED_TOTALS = {
   // s110-m02: three additive rows, disclosed in the CHANGELOG: a directory row's archivedAt and a
   // message summary's senderAddress and targetAddress; get's message gains targetAddress, a member
   // of the intersection it already counted.
-  rows: 2081,
+  // s112-m03: show adds three optional link fields, and mission relevance and capture add buildsOn.
+  rows: 2086,
 } as const;
 const EXPLICIT_OPAQUE_LEDGER = [
   'RbookToolError.providedValue = ANY',

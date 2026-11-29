@@ -32,6 +32,7 @@ import { dryBackstop } from './migrate-dry-run';
 import { recordMoveInIndex } from './migrate-index';
 import { ProjectGraphRegistry } from '../intelligence/project-graph-registry';
 import { finishDashboardPath, type PathStep } from './migrate-dashboard-path';
+import { boundErrorValue } from '../tools/rbook/error-bounds';
 
 export interface MigrationOptions {
   readonly projectRoot: string;
@@ -171,7 +172,7 @@ export async function migrateProject(
       );
     if (!fs.existsSync(paths.dbPath))
       throw new Error(
-        `No record database exists at ${paths.dbPath}; choose the project root with --project.`
+        `No record database exists at ${boundErrorValue(paths.dbPath)}; choose the project root with --project.`
       );
     const willMove = !options.docsOnly && paths.legacy;
     const configDirectory = resolveConfigDirectory(options.env, options.env.HOME ?? os.homedir());

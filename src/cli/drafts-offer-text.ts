@@ -4,9 +4,15 @@
 import type { ReplyClass } from '../tools/rbook/draft-grammar';
 import { DRAFT_QUESTIONS } from '../tools/rbook/draft-question';
 import { draftLabel, type DraftRow } from '../tools/rbook/proposals';
+import { formatCliRemedy } from '../utils/cli-remedy';
 import type { UnkeptNote } from './drafts-unkept-notes';
 
 export const OFFER_TEXT_MAX = 1000;
+
+export interface OfferRemedyTarget {
+  readonly projectRoot: string;
+  readonly command?: string;
+}
 
 const KIND_NOTE: Readonly<Partial<Record<DraftRow['kind'], string>>> = {
   constraint: ' It is recorded as a constraint, and only on the operator’s approval.',
@@ -28,11 +34,13 @@ function excerpt(text: string, max: number): string {
 interface Entry {
   readonly id?: number;
   readonly position?: number;
+  readonly canSettle?: boolean;
   readonly compact: string;
   readonly expand: (maxExcerpt: number) => string;
 }
 
 type Role = 'bound' | 'declined' | 'carried' | 'pending' | 'later';
+const ASK_IF_OPEN = ' Unless a recorded decision already answers it,';
 
 function draftEntry(draft: DraftRow, role: Role): Entry {
   const label = draftLabel(draft.id);
@@ -65,9 +73,11 @@ function draftEntry(draft: DraftRow, role: Role): Entry {
     // The outcome is visible, but a decline is never counted or stamped as an offer.
     return { compact: text, expand: () => text };
   }
-  const ask = role === 'bound' ? '' : ' Ask the operator to name the choice they approve.';
+  const reminder = role !== 'bound';
+  const ask = reminder ? `${ASK_IF_OPEN} ask the operator to name the choice they approve.` : '';
   return {
     id: draft.id,
+    canSettle: reminder && draft.kind === 'decision',
     compact: head + evidence + outside + ask,
     expand: (maxExcerpt) => {
       const names = draft.evidence.slice(0, 3);
@@ -77,15 +87,13 @@ function draftEntry(draft: DraftRow, role: Role): Entry {
           : evidence;
       const prefix = role === 'bound' && maxExcerpt === 300 ? `Reasonbook draft ${target}:` : head;
       let text = `${prefix} "${excerpt(draft.text, maxExcerpt)}".${KIND_NOTE[draft.kind] ?? ''}${sources}${outside}`;
-      if (role === 'pending' || role === 'later') {
-        if (draft.kind === 'decision')
-          text += ` If already answered, privately use drafts settle --draft ${label} --decision N --project-root DIR.`;
-        text += ` For an open choice, use drafts list for the full text. Send only that text, a blank line and "${DRAFT_QUESTIONS[draft.kind]}".`;
+      if (reminder) {
+        text += `${ASK_IF_OPEN} use drafts list and send only the full text, a blank line and "${DRAFT_QUESTIONS[draft.kind]}".`;
         text +=
           draft.kind === 'decision'
             ? ' If unbound, require a named choice before recording without fromDraft.'
             : ' If unbound, ask for the kind and full choice again.';
-      } else text += ask;
+      }
       return text;
     },
   };
@@ -118,7 +126,8 @@ export function renderOffer(
   carried: readonly DraftRow[] = [],
   reminders: readonly { draft: DraftRow; later: boolean }[] = [],
   reply: ReplyClass | null = null,
-  retainedDecline = false
+  retainedDecline = false,
+  target?: OfferRemedyTarget
 ): { text: string; ids: number[]; positions: number[] } {
   const header = instruction(reply, bound, retainedDecline);
   const entries: Entry[] = notes.map((note) => ({
@@ -128,24 +137,59 @@ export function renderOffer(
   }));
   for (const draft of bound)
     entries.push(draftEntry(draft, reply === 'decline' ? 'declined' : 'bound'));
+  const reminderStart = entries.length;
   for (const draft of carried) entries.push(draftEntry(draft, 'carried'));
   for (const item of reminders)
     entries.push(draftEntry(item.draft, item.later ? 'later' : 'pending'));
 
-  // Include the newline in the cost of each entry. A missing header needs no leading newline.
-  let used = header ? header.length : -1;
-  const total = entries.reduce((n, entry) => n + entry.compact.length + 1, used);
   const omittedLine = (n: number) => `${n} more entries omitted.`;
-  const limit =
-    total > OFFER_TEXT_MAX
+  const compactCost = (entry: Entry) => entry.compact.length + 1;
+  const entriesCost = entries.reduce((sum, entry) => sum + compactCost(entry), 0);
+  const selectionLimit = (start: number) =>
+    start + entriesCost > OFFER_TEXT_MAX
       ? OFFER_TEXT_MAX - omittedLine(entries.length).length - 1
       : OFFER_TEXT_MAX;
+  // Include the newline in the cost of each line. A missing header needs no leading newline.
+  const initial = header ? header.length : -1;
+  let used = initial;
   const selected: Entry[] = [];
-  for (const entry of entries) {
-    const cost = entry.compact.length + 1;
-    if (used + cost > limit) continue;
+  const select = (entry: Entry, limit: number, reserved = 0) => {
+    const cost = compactCost(entry);
+    if (used + cost + reserved > limit) return;
     selected.push(entry);
     used += cost;
+  };
+  // Preserve the notes from Stop and any current answer before spending space on reminders.
+  const baseLimit = selectionLimit(initial);
+  for (const entry of entries.slice(0, reminderStart)) select(entry, baseLimit);
+  const priorityCount = selected.length;
+  const reminderEntries = entries.slice(reminderStart);
+  const command =
+    target && reminderEntries.some((entry) => entry.canSettle)
+      ? formatCliRemedy(
+          'drafts settle --draft P<n> --decision N',
+          { projectRoot: target.projectRoot, resolvedBy: 'explicit' },
+          target.command
+        )
+      : '';
+  const settleLine = command.startsWith('`')
+    ? `To settle an answered draft, run ${command}. If refused, leave the draft pending until it expires.`
+    : '';
+  // Reserve one compact decision with the command so it never describes an omitted entry.
+  const settleCost = settleLine.length + 1;
+  const withSettle = used + settleCost;
+  const settleLimit = selectionLimit(initial + settleCost);
+  let required = settleLine
+    ? reminderEntries.find(
+        (entry) => entry.canSettle && withSettle + compactCost(entry) <= settleLimit
+      )
+    : undefined;
+  const includeSettle = required !== undefined;
+  if (includeSettle) used = withSettle;
+  const limit = includeSettle ? settleLimit : baseLimit;
+  for (const entry of reminderEntries) {
+    if (entry === required) required = undefined;
+    select(entry, limit, required ? compactCost(required) : 0);
   }
   const omitted = entries.length - selected.length;
   if (omitted) used += omittedLine(omitted).length + 1;
@@ -162,6 +206,7 @@ export function renderOffer(
       }
     });
   }
+  if (includeSettle) lines.splice(priorityCount, 0, settleLine);
   if (header) lines.unshift(header);
   if (omitted) lines.push(omittedLine(omitted));
   return {

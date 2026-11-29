@@ -16,6 +16,8 @@ const FIELDS = [
 export const ERROR_FIELD_LIMIT = 512;
 const FIELD_LIMIT = ERROR_FIELD_LIMIT;
 const PREVIEW_LIMIT = 160;
+const truncationSuffix = (jsonLength: number) =>
+  `… [truncated; original JSON length=${jsonLength}]`;
 
 function serialized(value: unknown): string {
   try {
@@ -30,7 +32,7 @@ export function boundErrorValue(value: unknown, maxSerialized = PREVIEW_LIMIT): 
   const json = serialized(value);
   const text = typeof value === 'string' ? value : json;
   if (JSON.stringify(text).length <= maxSerialized) return text;
-  const suffix = `… [truncated; original JSON length=${json.length}]`;
+  const suffix = truncationSuffix(json.length);
   let low = 0;
   let high = Math.min(text.length, maxSerialized);
   while (low < high) {
@@ -39,6 +41,22 @@ export function boundErrorValue(value: unknown, maxSerialized = PREVIEW_LIMIT): 
     else high = middle - 1;
   }
   return text.slice(0, low) + suffix;
+}
+
+/** Budget UTF-8 bytes in the JSON string, preserving complete Unicode code points. */
+export function boundErrorValueBytes(value: string, maxBytes: number): string {
+  const json = JSON.stringify(value);
+  if (Buffer.byteLength(json) <= maxBytes) return value;
+  const suffix = truncationSuffix(json.length);
+  let remaining = maxBytes - Buffer.byteLength(JSON.stringify(suffix));
+  if (remaining < 0) return '';
+  let prefix = '';
+  for (const point of value) {
+    remaining -= Buffer.byteLength(JSON.stringify(point)) - 2; // The outer quotes are paid once.
+    if (remaining < 0) break;
+    prefix += point;
+  }
+  return prefix + suffix;
 }
 
 /** Handler values stay intact; only the refusal copy passed to its formatter is bounded. */

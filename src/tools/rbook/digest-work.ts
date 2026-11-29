@@ -11,6 +11,7 @@ import { firstReady, orderByRequires } from './work-queue-order';
 import { storedTimeMs } from './stored-time';
 import { nextStepWait } from './next-step-dates';
 import { missionDueDay } from '../../signals/rules-due';
+import { previewText } from './text-preview';
 
 function rows<T>(client: RbookDatabaseClient, sql: string): T[] {
   const result = client.getMany<T>(sql);
@@ -18,11 +19,11 @@ function rows<T>(client: RbookDatabaseClient, sql: string): T[] {
     throw new Error(result.error?.message ?? 'Digest work query failed.');
   return result.data;
 }
-function columns(client: RbookDatabaseClient, table: string): Set<string> {
+function columns(client: RbookDatabaseClient, table: string, required = true): Set<string> {
   const names = new Set(
     rows<{ name: string }>(client, `PRAGMA table_info(${table})`).map((row) => row.name)
   );
-  if (!names.size) throw new Error(`Digest unavailable: ${table} table is absent.`);
+  if (!names.size && required) throw new Error(`Digest unavailable: ${table} table is absent.`);
   return names;
 }
 function field(cols: Set<string>, name: string): string {
@@ -38,6 +39,37 @@ interface Step {
   status: string;
   resolvedAt: string | null;
 }
+
+function selectOpenSteps(client: RbookDatabaseClient, local: string | null, requireTable: boolean) {
+  const stepCols = columns(client, 'next_steps', requireTable);
+  const visibility = stepCols.size ? prepareSpinOutRead(client) : undefined;
+  const steps = visibility
+    ? rows<Step>(
+        client,
+        `SELECT id,content,status,created_at AS createdAt,${field(stepCols, 'sprint_id')} AS sprintId,${field(stepCols, 'carried_to_sprint')} AS carriedToSprint,${field(stepCols, 'resolved_at')} AS resolvedAt,${field(stepCols, 'project_id')} AS projectId FROM next_steps WHERE status IN ('pending','carried')`
+      ).filter(
+        (row) => !isForeignProject(row.projectId, local) && !visibility.hidden('next-step', row.id)
+      )
+    : [];
+  // s108-m02: a row waiting until a date is not open work yet.
+  const waits = new Map(steps.map((row) => [row.id, nextStepWait(row.status, row.resolvedAt)]));
+  const open = steps.filter((row) => !waits.get(row.id)?.waitsUntil);
+  return { open, waits, waiting: steps.length - open.length };
+}
+
+export function openNextStepPreviews(
+  client: RbookDatabaseClient,
+  local: string | null,
+  limit?: number
+): string[] {
+  return selectOpenSteps(client, local, false)
+    .open.sort(
+      (a, b) => (storedTimeMs(b.createdAt) || 0) - (storedTimeMs(a.createdAt) || 0) || b.id - a.id
+    )
+    .slice(0, limit)
+    .map((row) => previewText(`n:${row.id} ${row.content}`).preview);
+}
+
 export function digestWork(
   client: RbookDatabaseClient,
   level: ProjectLevel,
@@ -53,18 +85,7 @@ export function digestWork(
   dueMissions: { count: number; first: string; name: string; since: string } | null;
   localTasks: number;
 } {
-  const visibility = prepareSpinOutRead(client);
-  const stepCols = columns(client, 'next_steps');
-  const steps = rows<Step>(
-    client,
-    `SELECT id,content,status,created_at AS createdAt,sprint_id AS sprintId,carried_to_sprint AS carriedToSprint,${field(stepCols, 'resolved_at')} AS resolvedAt,${field(stepCols, 'project_id')} AS projectId FROM next_steps WHERE status IN ('pending','carried')`
-  ).filter(
-    (row) => !isForeignProject(row.projectId, local) && !visibility.hidden('next-step', row.id)
-  );
-  // s108-m02: a row waiting until a date is not open work yet; one whose date has come ranks first.
-  const waits = new Map(steps.map((row) => [row.id, nextStepWait(row.status, row.resolvedAt)]));
-  const waiting = steps.filter((row) => waits.get(row.id)?.waitsUntil).length;
-  const open = steps.filter((row) => !waits.get(row.id)?.waitsUntil);
+  const { open, waits, waiting } = selectOpenSteps(client, local, true);
   const missionCols = columns(client, 'missions');
   const missions = rows<{
     id: string;

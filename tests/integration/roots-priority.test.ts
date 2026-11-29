@@ -40,13 +40,13 @@ describe('sender-context precedence', () => {
   it('prefers advertised MCP roots over the registry singleton', async () => {
     const rootsProject = await createSeededRbookProject(
       {
-        projectName: 'Stage1',
-        projectId: 'stage1',
-        slug: 'stage1',
+        projectName: 'Maple1',
+        projectId: 'maple1',
+        slug: 'maple1',
         dashboardProjectId: 'ddb34d24-30e3-4eb3-b13c-20b106a75970',
-        rbookAddress: 'rbook://derek/stage1',
+        rbookAddress: 'rbook://derek/maple1',
       },
-      'roots-priority-stage1-'
+      'roots-priority-maple1-'
     );
     const registryProject = await createSeededRbookProject(
       {
@@ -81,21 +81,21 @@ describe('sender-context precedence', () => {
   it('prefers explicit projectRoot over advertised MCP roots', async () => {
     const explicitProject = await createSeededRbookProject(
       {
-        projectName: 'OODS Foundry',
-        projectId: 'oods-foundry',
-        slug: 'oods-foundry',
+        projectName: 'LOOM Foundry',
+        projectId: 'loom-foundry',
+        slug: 'loom-foundry',
         dashboardProjectId: '11111111-2222-4333-8444-555555555555',
-        rbookAddress: 'rbook://derek/oods-foundry',
+        rbookAddress: 'rbook://derek/loom-foundry',
       },
       'roots-priority-explicit-'
     );
     const rootsProject = await createSeededRbookProject(
       {
-        projectName: 'Stage1',
-        projectId: 'stage1',
-        slug: 'stage1',
+        projectName: 'Maple1',
+        projectId: 'maple1',
+        slug: 'maple1',
         dashboardProjectId: 'ddb34d24-30e3-4eb3-b13c-20b106a75970',
-        rbookAddress: 'rbook://derek/stage1',
+        rbookAddress: 'rbook://derek/maple1',
       },
       'roots-priority-roots-'
     );

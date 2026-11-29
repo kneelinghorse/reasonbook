@@ -1,7 +1,6 @@
 // ABOUTME: Tests for rbook_message send/list/respond/whoami behavior.
 // ABOUTME: Uses a real seeded SQLite project for local sender attribution instead of mocked DB reads.
 
-import { LEGACY } from '../../../src/intelligence/legacy-compat';
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -1076,7 +1075,7 @@ describe('send action', () => {
       createSuccess({
         id: 'msg-intel-1',
         type: 'intel_request',
-        summary: 'Research needed on Meridian pipeline',
+        summary: 'Research needed on Mainsail pipeline',
         status: 'pending',
         createdAt: new Date().toISOString(),
       })
@@ -1084,9 +1083,9 @@ describe('send action', () => {
 
     const result = await rbookMessage({
       action: 'send',
-      targetAddress: 'rbook://derek/meridian',
+      targetAddress: 'rbook://derek/mainsail',
       type: 'intel_request',
-      summary: 'Research needed on Meridian pipeline',
+      summary: 'Research needed on Mainsail pipeline',
     });
 
     expect(result.success).toBe(true);
@@ -1101,7 +1100,7 @@ describe('send action', () => {
       createSuccess({
         id: 'msg-intel-2',
         type: 'intel_alert',
-        summary: 'Meridian pipeline spike found',
+        summary: 'Mainsail pipeline spike found',
         status: 'pending',
         createdAt: new Date().toISOString(),
       })
@@ -1111,7 +1110,7 @@ describe('send action', () => {
       action: 'send',
       targetAddress: 'rbook://derek/cmos-mcp',
       type: 'intel_alert',
-      summary: 'Meridian pipeline spike found',
+      summary: 'Mainsail pipeline spike found',
     });
 
     expect(result.success).toBe(true);
@@ -1139,7 +1138,7 @@ describe('send action', () => {
 
     const result = await rbookMessage({
       action: 'send',
-      targetAddress: `rbook://Derek/${LEGACY.proseName} Dashboard`,
+      targetAddress: 'rbook://Derek/Demo Dashboard',
       type: 'question',
       summary: 'Test',
     });
@@ -1147,14 +1146,14 @@ describe('send action', () => {
     expect(result.success).toBe(true);
     // resolveAddress should receive normalized address
     expect(client.resolveAddress).toHaveBeenCalledWith({
-      address: 'rbook://derek/cmos-dashboard',
+      address: 'rbook://derek/demo-dashboard',
     });
     // sendMessage should receive normalized address
     expect(client.sendMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ targetAddress: 'rbook://derek/cmos-dashboard' })
+      expect.objectContaining({ targetAddress: 'rbook://derek/demo-dashboard' })
     );
     // Result should reflect normalized address
-    expect((result.data as any).targetAddress).toBe('rbook://derek/cmos-dashboard');
+    expect((result.data as any).targetAddress).toBe('rbook://derek/demo-dashboard');
   });
 
   it('uses local metadata.dashboard_project_id as senderProjectId (no directory call needed)', async () => {
@@ -1172,7 +1171,7 @@ describe('send action', () => {
 
     await rbookMessage({
       action: 'send',
-      targetAddress: 'rbook://derek/cmos-dashboard',
+      targetAddress: 'rbook://derek/demo-dashboard',
       type: 'question',
       summary: 'Test',
     });
@@ -1209,8 +1208,8 @@ describe('send action', () => {
           },
           {
             id: 'ddb34d24-30e3-4eb3-b13c-20b106a75970',
-            name: 'stage1',
-            address: 'rbook://derek/stage1',
+            name: 'maple1',
+            address: 'rbook://derek/maple1',
             owner: 'derek',
           },
         ],
@@ -1229,7 +1228,7 @@ describe('send action', () => {
 
     const result = await rbookMessage({
       action: 'send',
-      targetAddress: 'rbook://derek/cmos-dashboard',
+      targetAddress: 'rbook://derek/demo-dashboard',
       type: 'question',
       summary: 'Test',
     });
@@ -1260,8 +1259,8 @@ describe('send action', () => {
         },
         {
           id: 'ddb34d24-30e3-4eb3-b13c-20b106a75970',
-          name: 'stage1',
-          address: 'rbook://derek/stage1',
+          name: 'maple1',
+          address: 'rbook://derek/maple1',
           owner: 'derek',
         },
       ],
@@ -1284,7 +1283,7 @@ describe('send action', () => {
     );
     await rbookMessage({
       action: 'send',
-      targetAddress: 'rbook://derek/cmos-dashboard',
+      targetAddress: 'rbook://derek/demo-dashboard',
       type: 'question',
       summary: 'x',
     });
@@ -1293,7 +1292,7 @@ describe('send action', () => {
 
     // Send as stage1
     setLocalDashboardProjectId('ddb34d24-30e3-4eb3-b13c-20b106a75970');
-    setLocalRbookAddress('rbook://derek/stage1');
+    setLocalRbookAddress('rbook://derek/maple1');
     const clientB = mockClient();
     clientB.getMyProjects.mockResolvedValueOnce(directory);
     clientB.sendMessage.mockResolvedValueOnce(
@@ -1307,7 +1306,7 @@ describe('send action', () => {
     );
     await rbookMessage({
       action: 'send',
-      targetAddress: 'rbook://derek/cmos-dashboard',
+      targetAddress: 'rbook://derek/demo-dashboard',
       type: 'question',
       summary: 'x',
     });
@@ -1353,7 +1352,7 @@ describe('send action', () => {
 
     const result = await rbookMessage({
       action: 'send',
-      targetAddress: 'rbook://derek/cmos-dashboard',
+      targetAddress: 'rbook://derek/demo-dashboard',
       type: 'question',
       summary: 'Test',
     });
@@ -1380,7 +1379,7 @@ describe('send action', () => {
 
     await rbookMessage({
       action: 'send',
-      targetAddress: 'rbook://derek/cmos-dashboard',
+      targetAddress: 'rbook://derek/demo-dashboard',
       type: 'question',
       summary: 'Test',
       senderProjectId: 'explicit-id',
@@ -1407,7 +1406,7 @@ describe('send action', () => {
 
     const result = await rbookMessage({
       action: 'send',
-      targetAddress: 'rbook://derek/cmos-dashboard',
+      targetAddress: 'rbook://derek/demo-dashboard',
       type: 'question',
       summary: 'Test',
     });
@@ -1459,7 +1458,7 @@ describe('send action', () => {
   });
 
   it('fails closed when advertised roots do not match the resolved sender address', async () => {
-    setAdvertisedRootAddress('/tmp/stage1', 'rbook://derek/stage1');
+    setAdvertisedRootAddress('/tmp/maple1', 'rbook://derek/maple1');
     const client = mockClient();
 
     const result = await rbookMessage({
@@ -1467,7 +1466,7 @@ describe('send action', () => {
       targetAddress: 'rbook://birch/design-system',
       type: 'question',
       summary: 'Test',
-      advertisedRoots: ['/tmp/stage1'],
+      advertisedRoots: ['/tmp/maple1'],
     });
 
     expect(result.success).toBe(false);
@@ -1822,10 +1821,10 @@ describe('formatMessageForLLM', () => {
           id: 'msg-001',
           type: 'backlog_request',
           summary: 'Add feature',
-          senderProject: 'rbook://derek/dashboard',
+          senderProject: 'rbook://derek/reporting',
           status: 'pending',
           createdAt: '2026-03-09T00:00:00Z',
-          provenance: { source: 'rbook://derek/dashboard', trust: 'foreign' as const },
+          provenance: { source: 'rbook://derek/reporting', trust: 'foreign' as const },
         },
       ],
       unreadCountUserWide: 1,
@@ -1842,7 +1841,7 @@ describe('formatMessageForLLM', () => {
     expect(output).toContain('1 unread user-wide');
     // s78-m05: inbound summaries are framed as untrusted foreign content, labeled with sender.
     expect(output).toContain('[pending] (msg-001)');
-    expect(output).toContain('⟪untrusted, from rbook://derek/dashboard⟫ Add feature ⟪/untrusted⟫');
+    expect(output).toContain('⟪untrusted, from rbook://derek/reporting⟫ Add feature ⟪/untrusted⟫');
   });
 
   it('formats empty list', () => {
@@ -1901,8 +1900,8 @@ describe('formatMessageForLLM', () => {
         },
         {
           id: 'proj-002',
-          name: 'cmos-dashboard',
-          address: 'rbook://derek/cmos-dashboard',
+          name: 'demo-dashboard',
+          address: 'rbook://derek/demo-dashboard',
           owner: 'derek',
         },
       ],
@@ -1915,7 +1914,7 @@ describe('formatMessageForLLM', () => {
     expect(output).toContain('rbook://derek/cmos-mcp');
     // s86-m07: no description column — the route returns none for any row.
     expect(output).not.toContain('MCP server');
-    expect(output).toContain('rbook://derek/cmos-dashboard');
+    expect(output).toContain('rbook://derek/demo-dashboard');
   });
 
   it('formats empty directory', () => {
@@ -1927,10 +1926,10 @@ describe('formatMessageForLLM', () => {
   it('formats successful whoami output with candidate trace', () => {
     const result = createSuccess({
       resolved: {
-        projectRoot: '/tmp/stage1',
+        projectRoot: '/tmp/maple1',
         source: 'mcp-roots',
         dashboardProjectId: '09fb9553-6413-479a-8a5c-af6a9d949ae6',
-        rbookAddress: 'rbook://derek/stage1',
+        rbookAddress: 'rbook://derek/maple1',
       },
       candidates: [
         {
@@ -1939,7 +1938,7 @@ describe('formatMessageForLLM', () => {
           accepted: false,
           rejectReason: 'not passed',
         },
-        { source: 'mcp-roots', projectRoot: '/tmp/stage1', accepted: true },
+        { source: 'mcp-roots', projectRoot: '/tmp/maple1', accepted: true },
       ],
       serverInstall: {
         root: '/mock/server-install',
@@ -1948,13 +1947,13 @@ describe('formatMessageForLLM', () => {
       },
       wouldAttributeAs: {
         senderProjectId: '09fb9553-6413-479a-8a5c-af6a9d949ae6',
-        senderAddress: 'rbook://derek/stage1',
+        senderAddress: 'rbook://derek/maple1',
       },
     });
 
     const output = formatMessageForLLM('whoami', result as any);
     expect(output).toContain('Attribution diagnosis');
-    expect(output).toContain('rbook://derek/stage1');
+    expect(output).toContain('rbook://derek/maple1');
     expect(output).toContain('✓ mcp-roots');
     expect(output).toContain('✗ explicit');
   });
@@ -1964,7 +1963,7 @@ describe('formatMessageForLLM', () => {
       success: false as const,
       data: {
         resolved: {
-          projectRoot: '/tmp/stage1',
+          projectRoot: '/tmp/maple1',
           source: 'cwd',
           dashboardProjectId: null,
           rbookAddress: null,
@@ -1972,7 +1971,7 @@ describe('formatMessageForLLM', () => {
         candidates: [
           {
             source: 'cwd',
-            projectRoot: '/tmp/stage1',
+            projectRoot: '/tmp/maple1',
             accepted: false,
             rejectReason: 'missing identity',
           },
@@ -2010,7 +2009,7 @@ describe('directory action', () => {
       createSuccess({
         projects: [
           { id: 'p1', name: 'cmos-mcp', address: 'rbook://derek/cmos-mcp', owner: 'derek' },
-          { id: 'p2', name: 'dashboard', address: 'rbook://derek/cmos-dashboard', owner: 'derek' },
+          { id: 'p2', name: 'dashboard', address: 'rbook://derek/demo-dashboard', owner: 'derek' },
         ],
         totalCount: 2,
       })
@@ -2044,14 +2043,14 @@ describe('whoami action', () => {
       strict: {
         ok: true,
         value: {
-          projectRoot: '/tmp/stage1',
+          projectRoot: '/tmp/maple1',
           source: 'mcp-roots',
           dashboardProjectId: '09fb9553-6413-479a-8a5c-af6a9d949ae6',
-          rbookAddress: 'rbook://derek/stage1',
+          rbookAddress: 'rbook://derek/maple1',
           candidates: [
             {
               source: 'mcp-roots',
-              projectRoot: '/tmp/stage1',
+              projectRoot: '/tmp/maple1',
               accepted: true,
             },
           ],
@@ -2064,14 +2063,14 @@ describe('whoami action', () => {
     expect(result.success).toBe(true);
     expect(result.data).toMatchObject({
       resolved: {
-        projectRoot: '/tmp/stage1',
+        projectRoot: '/tmp/maple1',
         source: 'mcp-roots',
         dashboardProjectId: '09fb9553-6413-479a-8a5c-af6a9d949ae6',
-        rbookAddress: 'rbook://derek/stage1',
+        rbookAddress: 'rbook://derek/maple1',
       },
       wouldAttributeAs: {
         senderProjectId: '09fb9553-6413-479a-8a5c-af6a9d949ae6',
-        senderAddress: 'rbook://derek/stage1',
+        senderAddress: 'rbook://derek/maple1',
       },
     });
   });
@@ -2086,7 +2085,7 @@ describe('whoami action', () => {
           candidates: [
             {
               source: 'cwd',
-              projectRoot: '/tmp/stage1',
+              projectRoot: '/tmp/maple1',
               accepted: false,
               rejectReason: 'dashboard_project_id missing or not a UUID',
             },
@@ -2096,14 +2095,14 @@ describe('whoami action', () => {
       relaxed: {
         ok: true,
         value: {
-          projectRoot: '/tmp/stage1',
+          projectRoot: '/tmp/maple1',
           source: 'cwd',
           dashboardProjectId: null,
           rbookAddress: null,
           candidates: [
             {
               source: 'cwd',
-              projectRoot: '/tmp/stage1',
+              projectRoot: '/tmp/maple1',
               accepted: true,
             },
           ],
@@ -2117,7 +2116,7 @@ describe('whoami action', () => {
     expect(result.error?.code).toBe('SENDER_UNRESOLVABLE');
     expect(result.data).toMatchObject({
       resolved: {
-        projectRoot: '/tmp/stage1',
+        projectRoot: '/tmp/maple1',
         source: 'cwd',
       },
       wouldAttributeAs: {
@@ -2152,13 +2151,13 @@ describe('send action — address resolution', () => {
 
     await rbookMessage({
       action: 'send',
-      targetAddress: 'rbook://derek/cmos-dashboard',
+      targetAddress: 'rbook://derek/demo-dashboard',
       type: 'question',
       summary: 'Test',
     });
 
     expect(client.resolveAddress).toHaveBeenCalledWith({
-      address: 'rbook://derek/cmos-dashboard',
+      address: 'rbook://derek/demo-dashboard',
     });
     // resolveAddress called before sendMessage
     const resolveOrder = client.resolveAddress.mock.invocationCallOrder[0];
@@ -2175,7 +2174,7 @@ describe('send action — address resolution', () => {
       createSuccess({
         projects: [
           { id: 'p1', name: 'cmos-mcp', address: 'rbook://derek/cmos-mcp', owner: 'derek' },
-          { id: 'p2', name: 'dashboard', address: 'rbook://derek/cmos-dashboard', owner: 'derek' },
+          { id: 'p2', name: 'dashboard', address: 'rbook://derek/demo-dashboard', owner: 'derek' },
         ],
         totalCount: 2,
       })
@@ -2223,7 +2222,7 @@ describe('send action — address resolution', () => {
 
     const result = await rbookMessage({
       action: 'send',
-      targetAddress: 'rbook://derek/cmos-dashboard',
+      targetAddress: 'rbook://derek/demo-dashboard',
       type: 'question',
       summary: 'Test',
     });
@@ -2266,9 +2265,9 @@ describe('s86-m07 send: ambiguous target advisory', () => {
       },
       {
         id: '9566f5ce-f171-4e95-a24e-ad756c2b8807',
-        name: `${LEGACY.proseName} Dashboard`,
-        slug: 'cmos-dashboard',
-        address: 'rbook://derek/cmos-dashboard',
+        name: 'Demo Dashboard',
+        slug: 'demo-dashboard',
+        address: 'rbook://derek/demo-dashboard',
         owner: 'derek',
       },
     ],
@@ -2320,7 +2319,7 @@ describe('s86-m07 send: ambiguous target advisory', () => {
       })
     );
 
-    const result = await sendTo('rbook://derek/cmos-dashboard');
+    const result = await sendTo('rbook://derek/demo-dashboard');
 
     expect(result.success).toBe(true);
     expect(result.warnings).toBeUndefined();
@@ -2367,7 +2366,7 @@ describe('s86-m07 send: ambiguous target advisory', () => {
       })
     );
 
-    const result = await sendTo('rbook://derek/cmos-dashboard');
+    const result = await sendTo('rbook://derek/demo-dashboard');
 
     expect(result.success).toBe(true);
     const data = result.data as MessageSendResult;

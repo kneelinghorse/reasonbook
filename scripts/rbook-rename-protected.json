@@ -434,7 +434,7 @@
         "tests/tools/cmos/messaging-integration.test.ts",
         "tests/tools/cmos/cmos-db-backfill.test.ts",
         "tests/tools/cmos/cmos-agent-onboard.test.ts",
-        "tests/integration/p0-stage1-as-foreign-root.test.ts",
+        "tests/integration/p0-foreign-root-attribution.test.ts",
         "tests/tools/cmos/project-identity.test.ts"
       ],
       "pattern": "cmos-mcp(?!-pro)",
@@ -844,7 +844,7 @@
   "pathMappings": [
     {
       "source": "tests/integration/p0-stage1-as-cmos-mcp.test.ts",
-      "target": "tests/integration/p0-stage1-as-foreign-root.test.ts",
+      "target": "tests/integration/p0-foreign-root-attribution.test.ts",
       "reason": "The filename describes the regression rather than turning a retained operator project name into the forbidden rbook-mcp spelling.",
       "expectedCount": 1
     }

@@ -218,10 +218,13 @@ it('resolves spans before allocation, expands mixed ranges and keeps canonical a
 });
 it('foreign row origin cannot borrow source-local scalar or citation references', () => {
   const { snapshot, mapping } = fixture();
+  const evidence = '[{"type":"decision","id":"12"}]';
   const foreign = {
     ...snapshot,
     rows: snapshot.rows.map((entry) =>
-      entry.key.id === 20 ? { ...entry, values: { ...entry.values, project_id: 'foreign' } } : entry
+      entry.key.id === 20
+        ? { ...entry, values: { ...entry.values, project_id: 'foreign', evidence } }
+        : entry
     ),
   };
   const plan = mapped(foreign, mapping);
@@ -229,7 +232,14 @@ it('foreign row origin cannot borrow source-local scalar or citation references'
   expect(values.mission_id).toBeNull();
   expect(plan.deferredSupersessions).toEqual([]);
   expect(citationCandidates(values.decision_text as string)).toEqual([]);
-  expect(plan.provenance.find((entry) => entry.sourceId === 20)?.originalProjectId).toBe('foreign');
+  expect(JSON.parse(values.evidence as string)).toContainEqual({
+    type: 'decision-source',
+    id: 'rbook://owner/source#decision-12',
+  });
+  expect(plan.provenance.find((entry) => entry.sourceId === 20)).toMatchObject({
+    originalProjectId: 'foreign',
+    originalReferences: { evidence },
+  });
 });
 it.each(['constraint', 'feedback'] as const)(
   'does not turn an ambiguous bare id into a target-local %s collision',
@@ -250,6 +260,7 @@ it.each(['constraint', 'feedback'] as const)(
 );
 it('preserves malformed JSON as source provenance without losing its original bytes', () => {
   const { snapshot, mapping } = fixture();
+  const evidence = '{malformed decision evidence';
   const altered = {
     ...snapshot,
     rows: snapshot.rows.map((entry) =>
@@ -262,7 +273,9 @@ it('preserves malformed JSON as source provenance without losing its original by
               domain_fields: '{"ticket":12,"unknown":"#12"}',
             },
           }
-        : entry
+        : entry.key.id === 20
+          ? { ...entry, values: { ...entry.values, evidence } }
+          : entry
     ),
   };
   const plan = mapped(altered, mapping);
@@ -275,6 +288,14 @@ it('preserves malformed JSON as source provenance without losing its original by
   expect(
     plan.provenance.find((entry) => entry.kind === 'mission')!.originalReferences.metadata
   ).toBe('{bad json');
+  const decision = plan.rows.find((entry) => entry.source.id === 20)!.values;
+  expect(JSON.parse(decision.evidence as string)).toContainEqual({
+    type: 'source-evidence',
+    id: evidence,
+  });
+  expect(plan.provenance.find((entry) => entry.sourceId === 20)?.originalReferences.evidence).toBe(
+    evidence
+  );
 });
 it.each(['{"note":"See; decision #12"}', '["See; decision #12",1,"#13"]'])(
   'rewrites noncanonical rich JSON as the same raw field that target retrieval will parse: %s',

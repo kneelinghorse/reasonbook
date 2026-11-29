@@ -113,6 +113,7 @@ async function doctor(
   const code = await runDoctor(['--format', 'json', ...(options.argv ?? [])], io, {
     latest: async () => VERSION,
     ephemeralRoots: [],
+    ancestorBoundary: work,
     ...options.sources,
   });
   const report = JSON.parse(out.join('')) as {
@@ -132,6 +133,491 @@ async function doctor(
 }
 
 const CLI = `npx --prefer-offline -y @aquex/reasonbook@${VERSION}`;
+
+describe('s112-m04 Claude Code project plugin settings', () => {
+  const full = 'reasonbook@reasonbook';
+  const chat = 'reasonbook-chat@reasonbook';
+  const offId = 'claude-plugin-off-in-project';
+  const noteId = 'claude-plugin-scope-not-checked';
+  const disabledId = 'claude-plugin-disabled';
+  const gitRoot = (name: string): string => {
+    const root = project(name);
+    fs.mkdirSync(path.join(root, '.git'));
+    return root;
+  };
+  const settings = (root: string, values: Record<string, unknown>, local = false): string => {
+    const file = path.join(root, '.claude', local ? 'settings.local.json' : 'settings.json');
+    put(file, { enabledPlugins: values });
+    return file;
+  };
+  const installBoth = (chatEnabled: boolean): void => {
+    const record = { scope: 'user', version: VERSION };
+    put(path.join(home, '.claude/plugins/installed_plugins.json'), {
+      plugins: { [full]: [record], [chat]: [record] },
+    });
+    settings(home, { [full]: true, [chat]: chatEnabled });
+  };
+  const manual = () => ({
+    reasonbook: { command: 'npx', args: ['-y', `@aquex/reasonbook@${VERSION}`] },
+  });
+  const expectScopeNote = (
+    result: Awaited<ReturnType<typeof doctor>>,
+    root: string,
+    settingsRoot: string
+  ): void => {
+    expect(result.ids).toEqual([noteId]);
+    expect(result.code).toBe(0);
+    expect(result.find(noteId)).toMatchObject({
+      severity: 'note',
+      projectRoot: root,
+      summary: expect.stringContaining(settingsRoot),
+      fix: null,
+    });
+  };
+
+  it('F0 keeps a user-enabled plugin silent when the project sets no value', async () => {
+    plugin();
+    const result = await doctor({ cwd: gitRoot('enabled') });
+    expect(result.ids).toEqual([]);
+    expect(result.code).toBe(0);
+  });
+
+  it.each([
+    ['F1', false],
+    ['F2', true],
+  ])(
+    '%s reports which settings file disables the user install in this project',
+    async (_id, local) => {
+      plugin();
+      const root = gitRoot('plugin-off');
+      const deciding = settings(root, { [full]: false }, local);
+      const result = await doctor({ cwd: root });
+      expect(result.ids).toEqual([offId]);
+      expect(result.code).toBe(1);
+      expect(result.find(offId)).toMatchObject({
+        severity: 'fix',
+        projectRoot: root,
+        summary: expect.stringContaining(root),
+        evidence: expect.arrayContaining([expect.stringContaining(deciding)]),
+        fix: expect.stringContaining(`claude plugin enable ${full} --scope local`),
+      });
+      expect(result.find(offId)?.fix).toContain(root);
+    }
+  );
+
+  it('F3 gives the project local file precedence over the committed setting', async () => {
+    plugin();
+    const root = gitRoot('local-reenables');
+    settings(root, { [full]: false });
+    settings(root, { [full]: true }, true);
+    expect((await doctor({ cwd: root })).ids).toEqual([]);
+  });
+
+  it('F4 counts an edition switched on in the project before reporting the other edition off', async () => {
+    installBoth(false);
+    const root = gitRoot('chat-only-in-project');
+    settings(root, { [full]: false, [chat]: true });
+    expect((await doctor({ cwd: root })).ids).toEqual([]);
+  });
+
+  it('F5 identifies a project that re-enables the user-off edition', async () => {
+    plugin(VERSION, false);
+    const root = gitRoot('project-reenables');
+    settings(root, { [full]: true });
+    const result = await doctor({ cwd: root });
+    expect(result.ids).toEqual([disabledId]);
+    expect(result.find(disabledId)?.summary).not.toContain('in any project');
+    expect(result.find(disabledId)?.summary).toContain(root);
+  });
+
+  it('F5b reports one user-scope fix when only the user file turns the edition off', async () => {
+    plugin(VERSION, false);
+    const result = await doctor({ cwd: gitRoot('user-only-off') });
+    expect(result.ids).toEqual([disabledId]);
+    expect(result.find(disabledId)?.fix).toBe(`claude plugin enable ${full} --scope user`);
+  });
+
+  it('F6 checks a registered project even when the command starts elsewhere', async () => {
+    plugin();
+    const root = gitRoot('registered-off');
+    settings(root, { [full]: false });
+    await registry(path.join(home, '.config/rbook'), [{ id: 'registered-off', root }]);
+    const result = await doctor();
+    expect(result.ids).toEqual([offId]);
+    expect(result.find(offId)?.projectRoot).toBe(root);
+  });
+
+  it.each([
+    ['committed', 'settings.json'],
+    ['local', 'settings.local.json'],
+  ])(
+    'F7 reports unreadable %s settings without guessing a deciding value',
+    async (_scope, file) => {
+      plugin();
+      const root = gitRoot('broken-settings');
+      // A lower-precedence false still cannot settle the project when the local file is unreadable.
+      if (file === 'settings.local.json') settings(root, { [full]: false });
+      const invalid = path.join(root, '.claude', file);
+      put(invalid, '{ invalid JSON');
+      const result = await doctor({ cwd: root });
+      expect(result.code).toBe(1);
+      expect(result.ids).not.toContain(offId);
+      expect(result.report.findings).toEqual([
+        expect.objectContaining({
+          severity: 'unchecked',
+          evidence: [expect.stringContaining(invalid)],
+        }),
+      ]);
+    }
+  );
+
+  it.each([
+    ['F8 root local off', false, undefined, undefined],
+    ['F8 root local on over project off', true, false, undefined],
+    ['F10 root local off over start-folder local on', false, undefined, true],
+    ['F12', undefined, undefined, undefined],
+    ['F16 root local on over start-folder local off', true, undefined, false],
+  ])(
+    '%s notes a project below a git root even when its settings supply a value',
+    async (_id, rootLocal, projectValue, local) => {
+      plugin();
+      const enclosing = gitRoot('monorepo');
+      const root = project('monorepo/nested');
+      if (rootLocal !== undefined) settings(enclosing, { [full]: rootLocal }, true);
+      if (projectValue !== undefined) settings(root, { [full]: projectValue });
+      if (local !== undefined) settings(root, { [full]: local }, true);
+      expectScopeNote(await doctor({ cwd: root }), root, enclosing);
+    }
+  );
+
+  it('F11 ignores settings in ordinary ancestors of a non-git project', async () => {
+    plugin();
+    const enclosing = path.join(work, 'ordinary-parent');
+    const root = project('ordinary-parent/nested');
+    settings(enclosing, { [full]: false });
+    settings(enclosing, { [full]: false }, true);
+    const result = await doctor({ cwd: root });
+    expect(result.ids).toEqual([]);
+    expect(result.code).toBe(0);
+  });
+
+  it('F12b needs a user install before reporting an unexamined project scope', async () => {
+    gitRoot('monorepo-without-install');
+    const root = project('monorepo-without-install/nested');
+    const result = await doctor({ cwd: root });
+    expect(result.ids).toEqual([]);
+    expect(result.code).toBe(0);
+  });
+
+  it('the user-off summary names a nested project whose scope remains unexamined', async () => {
+    plugin(VERSION, false);
+    gitRoot('unexamined-monorepo');
+    const root = project('unexamined-monorepo/nested');
+    settings(root, { [full]: true });
+    const result = await doctor({ cwd: root });
+    expect(result.ids).toEqual(expect.arrayContaining([disabledId, noteId]));
+    const summary = result.find(disabledId)?.summary;
+    expect(summary).toContain(root);
+    expect(summary).toMatch(/not check/i);
+  });
+
+  it.each([
+    ['F9 approved', true],
+    ['F13 unapproved', false],
+  ])(
+    '%s gates a manual server in the project’s .mcp.json on the project approval',
+    async (_id, approved) => {
+      plugin();
+      const root = gitRoot('project-mcp');
+      settings(root, { [full]: false });
+      put(path.join(root, '.mcp.json'), { mcpServers: manual() });
+      if (approved)
+        put(path.join(home, '.claude.json'), {
+          projects: {
+            [root]: { hasTrustDialogAccepted: true, enabledMcpjsonServers: ['reasonbook'] },
+          },
+        });
+      const { ids } = await doctor({ cwd: root });
+      if (approved) expect(ids).not.toContain(offId);
+      else expect(ids).toContain(offId);
+    }
+  );
+
+  it.each([
+    ['.claude.json', { enabledMcpjsonServers: ['reasonbook'] }],
+    ['settings.local.json', { enableAllProjectMcpServers: true }],
+  ])(
+    'keeps selective approval from %s pending without the project’s trust',
+    async (source, userApproval) => {
+      plugin();
+      const parent = path.join(work, 'manual-trust');
+      const root = gitRoot('manual-trust/record');
+      settings(root, { [full]: false });
+      put(path.join(root, '.mcp.json'), { mcpServers: manual() });
+      const approval = { enabledMcpjsonServers: ['reasonbook'] };
+      const config = path.join(home, '.claude.json');
+      const writeTrust = (trusted: boolean) =>
+        put(config, {
+          projects: {
+            [parent]: { hasTrustDialogAccepted: true },
+            [root]: {
+              ...(source === '.claude.json' ? approval : {}),
+              ...(trusted ? { hasTrustDialogAccepted: true } : {}),
+            },
+          },
+        });
+      if (source === 'settings.local.json') put(path.join(root, '.claude', source), approval);
+
+      writeTrust(false);
+      expect((await doctor({ cwd: root })).ids).toContain(offId);
+      writeTrust(true);
+      expect((await doctor({ cwd: root })).ids).not.toContain(offId);
+
+      writeTrust(false);
+      put(path.join(home, '.claude/settings.json'), {
+        ...userApproval,
+        enabledPlugins: { [full]: true },
+      });
+      expect((await doctor({ cwd: root })).ids).not.toContain(offId);
+    }
+  );
+
+  it.each([
+    ['F14 user server disabled in this project', 'disabled-user', true],
+    ['F15 local server scoped to this project', 'local', false],
+    ['F17 user server enabled in this project', 'user', false],
+    ['F18 local server scoped to a different project', 'elsewhere', true],
+  ])('%s counts only a manual server that can answer here', async (_id, scope, fires) => {
+    plugin();
+    const root = gitRoot('manual-mcp');
+    settings(root, { [full]: false });
+    const user = scope === 'user' || scope === 'disabled-user';
+    const local = scope === 'local' || scope === 'elsewhere';
+    put(path.join(home, '.claude.json'), {
+      ...(user ? { mcpServers: manual() } : {}),
+      projects: {
+        [scope === 'elsewhere' ? path.join(work, 'other-project') : root]: {
+          ...(local ? { mcpServers: manual() } : {}),
+          ...(scope === 'disabled-user' ? { disabledMcpServers: ['reasonbook'] } : {}),
+        },
+      },
+    });
+    expect((await doctor({ cwd: root })).ids.includes(offId)).toBe(fires);
+  });
+
+  it('reports the plugin off when a same-name local server shadows the user Reasonbook server', async () => {
+    plugin();
+    const root = gitRoot('local-server-shadow');
+    settings(root, { [full]: false });
+    put(path.join(home, '.claude.json'), {
+      mcpServers: { 'workspace-tools': manual().reasonbook },
+      projects: { [root]: { mcpServers: { 'workspace-tools': { command: 'workspace-tool' } } } },
+    });
+    expect((await doctor({ cwd: root })).ids).toContain(offId);
+  });
+
+  it('reports the plugin off when an approved same-name project server shadows the user Reasonbook server', async () => {
+    plugin();
+    const root = gitRoot('project-server-shadow');
+    settings(root, { [full]: false });
+    put(path.join(root, '.mcp.json'), {
+      mcpServers: { 'workspace-tools': { command: 'workspace-tool' } },
+    });
+    const config = path.join(home, '.claude.json');
+    const user = { 'workspace-tools': manual().reasonbook };
+    put(config, { mcpServers: user });
+    expect((await doctor({ cwd: root })).ids).not.toContain(offId);
+
+    put(config, {
+      mcpServers: user,
+      projects: {
+        [root]: { hasTrustDialogAccepted: true, enabledMcpjsonServers: ['workspace-tools'] },
+      },
+    });
+    expect((await doctor({ cwd: root })).ids).toContain(offId);
+  });
+
+  it.each([
+    ['F19 at the worktree root', false],
+    ['F19 below the worktree root', true],
+  ])('%s names the main checkout’s local settings in the note', async (_id, nested) => {
+    plugin();
+    const main = gitRoot(`main-checkout-${'m'.repeat(140)}`);
+    settings(main, { [full]: true }, true);
+    const worktree = path.join(work, 'linked-checkout');
+    const root = project(nested ? 'linked-checkout/nested' : 'linked-checkout');
+    put(
+      path.join(worktree, '.git'),
+      `gitdir: ${path.relative(worktree, main)}/.git/worktrees/linked\n`
+    );
+    settings(root, { [full]: false });
+    const result = await doctor({ cwd: root });
+    expectScopeNote(result, root, main);
+    expect(result.find(noteId)?.summary.length).toBeGreaterThan(300);
+    const lines: string[] = [];
+    const io: CliIo = {
+      env: { HOME: home, PATH: '' },
+      cwd: root,
+      readStdin: async () => '',
+      stdout: (text) => lines.push(text),
+      stderr: () => undefined,
+    };
+    expect(await runDoctor(['--offline'], io, { ancestorBoundary: work })).toBe(0);
+    expect(lines.join('')).toContain(main);
+  });
+
+  it('a separate git directory remains outside the judged scopes', async () => {
+    plugin();
+    const root = project('separate-git-directory');
+    put(path.join(root, '.git'), 'gitdir: ../metadata\n');
+    settings(root, { [full]: false });
+    expectScopeNote(await doctor({ cwd: root }), root, root);
+  });
+
+  it('F20 walks above the project for .mcp.json and reads approval under the project key', async () => {
+    plugin();
+    const parent = path.join(work, 'ancestor-mcp');
+    const root = gitRoot('ancestor-mcp/nested');
+    settings(root, { [full]: false });
+    put(path.join(parent, '.mcp.json'), { mcpServers: manual() });
+    const config = path.join(home, '.claude.json');
+    put(config, {
+      projects: {
+        [parent]: { hasTrustDialogAccepted: true, enabledMcpjsonServers: ['reasonbook'] },
+      },
+    });
+    expect((await doctor({ cwd: root })).ids).toContain(offId);
+    put(config, {
+      projects: { [root]: { hasTrustDialogAccepted: true, enabledMcpjsonServers: ['reasonbook'] } },
+    });
+    expect((await doctor({ cwd: root })).ids).not.toContain(offId);
+    put(config, {
+      projects: {
+        [root]: {
+          hasTrustDialogAccepted: true,
+          enabledMcpjsonServers: ['reasonbook'],
+          disabledMcpServers: ['reasonbook'],
+        },
+      },
+    });
+    expect((await doctor({ cwd: root })).ids).toContain(offId);
+  });
+
+  it('reports an unreadable ancestor .mcp.json when the project needs a server check', async () => {
+    plugin();
+    const root = gitRoot('broken-ancestor-mcp/nested');
+    const file = path.join(work, 'broken-ancestor-mcp/.mcp.json');
+    put(file, '{ invalid JSON');
+    expect((await doctor({ cwd: root })).ids).toEqual([]);
+
+    settings(root, { [full]: false });
+    const result = await doctor({ cwd: root });
+    expect(result.code).toBe(1);
+    expect(result.ids).toEqual(['claude-project-servers']);
+    expect(result.find('claude-project-servers')).toMatchObject({
+      severity: 'unchecked',
+      summary: expect.stringContaining(root),
+      evidence: [expect.stringContaining(file)],
+      fix: null,
+    });
+  });
+
+  it('F21 treats a submodule as its own git root and ignores the superproject local value', async () => {
+    plugin();
+    const enclosing = gitRoot('superproject');
+    const root = project('superproject/mod');
+    put(path.join(root, '.git'), 'gitdir: ../.git/modules/mod\n');
+    settings(enclosing, { [full]: false }, true);
+    expect((await doctor({ cwd: root })).ids).toEqual([]);
+    settings(root, { [full]: false });
+    const result = await doctor({ cwd: root });
+    expect(result.ids).toEqual([offId]);
+    expect(result.find(offId)?.projectRoot).toBe(root);
+  });
+
+  it('judges projects from a legacy registry and a cmos record with no config override', async () => {
+    plugin();
+    const root = project('legacy-record', 'cmos');
+    settings(root, { [full]: false });
+    await registry(path.join(home, '.config/cmos-mcp'), [{ id: 'legacy-record', root }]);
+    const result = await doctor();
+    expect(result.ids).toContain(offId);
+    expect(result.find(offId)?.projectRoot).toBe(root);
+  });
+
+  it('treats non-boolean values as absent in both local and committed settings', async () => {
+    plugin();
+    const root = gitRoot('nonboolean');
+    settings(root, { [full]: 'false' });
+    settings(root, { [full]: null }, true);
+    expect((await doctor({ cwd: root })).ids).toEqual([]);
+    const deciding = settings(root, { [full]: false });
+    settings(root, { [full]: 'true' }, true);
+    const result = await doctor({ cwd: root });
+    expect(result.ids).toEqual([offId]);
+    expect(result.find(offId)?.evidence).toContainEqual(expect.stringContaining(deciding));
+  });
+
+  it('does not treat HOME as a git root for a project below it', async () => {
+    plugin();
+    fs.mkdirSync(path.join(home, '.git'));
+    const root = path.join(home, 'nested');
+    put(path.join(root, 'rbook/db/rbook.sqlite'), '');
+    settings(root, { [full]: false });
+    const result = await doctor({ cwd: root, sources: { ancestorBoundary: path.dirname(home) } });
+    expect(result.ids).toEqual([offId]);
+    expect(result.find(offId)?.projectRoot).toBe(root);
+  });
+
+  it('a record at HOME counts settings.json once as a user setting and respects a separate local override', async () => {
+    plugin(VERSION, false);
+    fs.mkdirSync(path.join(home, '.git'));
+    put(path.join(home, 'rbook/db/rbook.sqlite'), '');
+    const options = { cwd: home, sources: { ancestorBoundary: path.dirname(home) } };
+    const userOff = await doctor(options);
+    expect(userOff.ids).toEqual([disabledId]);
+
+    settings(home, { [full]: true }, true);
+    const localOn = await doctor(options);
+    expect(localOn.ids).toEqual([disabledId]);
+    expect(localOn.find(disabledId)?.summary).toContain(home);
+  });
+
+  it('ends both ancestor walks before inspecting the injected boundary itself', async () => {
+    plugin();
+    const ancestorBoundary = gitRoot('outside-fixture');
+    const root = project('outside-fixture/record');
+    settings(root, { [full]: false });
+    put(path.join(ancestorBoundary, '.mcp.json'), { mcpServers: manual() });
+    put(path.join(home, '.claude.json'), {
+      projects: { [root]: { hasTrustDialogAccepted: true, enabledMcpjsonServers: ['reasonbook'] } },
+    });
+    const result = await doctor({ cwd: root, sources: { ancestorBoundary } });
+    expect(result.ids).toEqual([offId]);
+  });
+
+  it('names only the chat edition in the fix for a chat-only user install', async () => {
+    plugin(VERSION, true, chat);
+    const root = project('non-git-chat');
+    settings(root, { [chat]: false });
+    const { find } = await doctor({ cwd: root });
+    expect(find(offId)?.fix).toContain(`claude plugin enable ${chat} --scope local`);
+    expect(find(offId)?.fix).toContain(root);
+    expect(find(offId)?.fix).not.toContain(full);
+  });
+
+  it('offers both local commands as alternatives when the project turns both editions off', async () => {
+    installBoth(true);
+    const root = gitRoot('both-local-off');
+    settings(root, { [full]: false, [chat]: false }, true);
+    const { find } = await doctor({ cwd: root });
+    const fix = find(offId)?.fix;
+    expect(fix).toMatch(/^enable one edition:.*\bor\b.*not both$/);
+    expect(fix).toContain(`claude plugin enable ${full} --scope local`);
+    expect(fix).toContain(`claude plugin enable ${chat} --scope local`);
+    expect(fix).toContain(root);
+  });
+});
 
 describe('reasonbook doctor (s107-m03, #815)', () => {
   it('a clean modern setup exits 0 with no findings', async () => {
@@ -416,9 +902,10 @@ describe('reasonbook doctor (s107-m03, #815)', () => {
       stdout: () => undefined,
       stderr: (t) => err.push(t),
     });
-    expect(await runDoctor(['--format', 'yaml'], io({ HOME: home }))).toBe(1);
-    expect(await runDoctor(['--project-root='], io({ HOME: home }))).toBe(1);
-    expect(await runDoctor([], io({}))).toBe(1);
+    const sources: DoctorSources = { ancestorBoundary: work };
+    expect(await runDoctor(['--format', 'yaml'], io({ HOME: home }), sources)).toBe(1);
+    expect(await runDoctor(['--project-root='], io({ HOME: home }), sources)).toBe(1);
+    expect(await runDoctor([], io({}), sources)).toBe(1);
     expect(err).toHaveLength(3);
   });
 });
@@ -865,13 +1352,14 @@ describe('reasonbook doctor follows what each client and migrate do (s107-m03 cr
       stdout: (text) => out.push(text),
       stderr: () => undefined,
     };
-    await runDoctor(['--offline'], io, { ephemeralRoots: [] });
+    const sources: DoctorSources = { ephemeralRoots: [], ancestorBoundary: work };
+    await runDoctor(['--offline'], io, sources);
     const text = out.join('');
     for (const root of roots) expect(text).toContain(`(run in ${root})`);
     expect(text).not.toContain('…');
     const spaced = project('two  spaces', 'cmos');
     out.length = 0;
-    await runDoctor(['--offline', '--project-root', spaced], io, { ephemeralRoots: [] });
+    await runDoctor(['--offline', '--project-root', spaced], io, sources);
     expect(out.join('')).toContain(`migrate --project '${spaced}'`);
   });
 
@@ -1013,7 +1501,7 @@ describe('reasonbook doctor round 5: what round 4 left (s107-m03, decision #1763
   const codexToml = () => path.join(home, '.codex/config.toml');
   const configJson = () => path.join(home, '.config/rbook/config.json');
 
-  it('both editions off across scopes in one place: still one fix that enables one of them', async () => {
+  it('both editions off across scopes in one place: the existing scope fix still enables one of them', async () => {
     const root = project('scoped-off');
     put(path.join(home, '.claude/plugins/installed_plugins.json'), {
       plugins: {
@@ -1037,10 +1525,11 @@ describe('reasonbook doctor round 5: what round 4 left (s107-m03, decision #1763
       enabledPlugins: { 'reasonbook-chat@reasonbook': false },
     });
     const { ids, find } = await doctor({ cwd: root });
-    expect(ids).toEqual(['claude-plugin-disabled']);
+    expect(ids).toEqual(['claude-plugin-disabled', 'claude-plugin-off-in-project']);
     expect(find('claude-plugin-disabled')?.fix).toMatch(
       /^enable one edition: claude plugin enable reasonbook@reasonbook --scope user, or claude plugin enable reasonbook-chat@reasonbook --scope project/
     );
+    expect(find('claude-plugin-off-in-project')?.projectRoot).toBe(root);
   });
 
   it('an old plugin and a config.json the plugin refuses: the config comes first, as the old plugin’s fix installs the new one', async () => {
@@ -1161,9 +1650,12 @@ it('an edition off at user and project scope: the fix enables both copies, user 
     enabledPlugins: { 'reasonbook@reasonbook': false },
   });
   const { ids, find } = await doctor({ cwd: root });
-  expect(ids).toEqual(['claude-plugin-disabled']);
+  expect(ids).toEqual(['claude-plugin-disabled', 'claude-plugin-off-in-project']);
   expect(find('claude-plugin-disabled')?.fix).toBe(
     `claude plugin enable reasonbook@reasonbook --scope user, then claude plugin enable reasonbook@reasonbook --scope project (run in ${root})`
+  );
+  expect(find('claude-plugin-off-in-project')?.fix).toBe(
+    `claude plugin enable reasonbook@reasonbook --scope local (run in ${root})`
   );
 });
 

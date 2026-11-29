@@ -6,6 +6,7 @@ import { oneLine, resolveCliProject, type CliIo } from './core';
 import { observeCliResult } from './telemetry';
 import { withClient } from '../tools/rbook/client';
 import { createError } from '../tools/rbook/errors';
+import { boundErrorFields } from '../tools/rbook/error-bounds';
 import {
   applyFeedbackFixes,
   planFeedbackFixes,
@@ -48,6 +49,7 @@ export async function runFeedbackFixes(
   io: CliIo
 ): Promise<number> {
   const finish = (result: RbookToolResult<unknown>, text: () => string): number => {
+    result = boundErrorFields(result);
     observeCliResult(io, 'feedback', {}, result);
     if (flags.format === 'json') io.stdout(`${JSON.stringify(result)}\n`);
     else if (!result.success)

@@ -45,11 +45,11 @@ function createMockDashboardClient() {
   };
 
   client.resolveAddress.mockResolvedValue(
-    createSuccess({ resolved: true, projectName: 'oods-foundry' })
+    createSuccess({ resolved: true, projectName: 'loom-foundry' })
   );
   client.sendMessage.mockResolvedValue(
     createSuccess({
-      id: 'msg-stage1-regression',
+      id: 'msg-maple1-regression',
       type: 'question',
       summary: 'Regression send',
       status: 'pending',
@@ -76,9 +76,9 @@ async function makeTempDir(prefix: string): Promise<string> {
   return fs.mkdtemp(path.join(os.tmpdir(), prefix));
 }
 
-describe('P0 regression: Stage1 mis-attributed as cmos-mcp', () => {
+describe('P0 regression: Maple1 mis-attributed as cmos-mcp', () => {
   let rbookMcpProject: SeededRbookProject;
-  let stage1Project: SeededRbookProject;
+  let maple1Project: SeededRbookProject;
   let configDir: string;
   const originalCwd = process.cwd;
   const originalEnvProjectRoot = process.env['RBOOK_PROJECT_ROOT'];
@@ -97,19 +97,19 @@ describe('P0 regression: Stage1 mis-attributed as cmos-mcp', () => {
       },
       'p0-regression-cmos-mcp-'
     );
-    stage1Project = await createSeededRbookProject(
+    maple1Project = await createSeededRbookProject(
       {
-        projectName: 'Stage1',
-        projectId: 'stage1',
-        slug: 'stage1',
+        projectName: 'Maple1',
+        projectId: 'maple1',
+        slug: 'maple1',
         dashboardProjectId: 'ddb34d24-30e3-4eb3-b13c-20b106a75970',
-        rbookAddress: 'rbook://derek/stage1',
+        rbookAddress: 'rbook://derek/maple1',
       },
-      'p0-regression-stage1-'
+      'p0-regression-maple1-'
     );
     configDir = await makeTempDir('p0-regression-cfg-');
     await ProjectGraphRegistry.create({ configDir });
-    process.cwd = () => stage1Project.projectRoot;
+    process.cwd = () => maple1Project.projectRoot;
     process.env['RBOOK_PROJECT_ROOT'] = rbookMcpProject.projectRoot;
   });
 
@@ -124,19 +124,19 @@ describe('P0 regression: Stage1 mis-attributed as cmos-mcp', () => {
     ProjectGraphRegistry.resetInstance();
     await Promise.all([
       rbookMcpProject.cleanup(),
-      stage1Project.cleanup(),
+      maple1Project.cleanup(),
       fs.rm(configDir, { recursive: true, force: true }),
     ]);
   });
 
-  it('attributes the send to Stage1 even when RBOOK_PROJECT_ROOT points at cmos-mcp', async () => {
+  it('attributes the send to Maple1 even when RBOOK_PROJECT_ROOT points at cmos-mcp', async () => {
     const client = createMockDashboardClient();
 
     const result = await executeMissionProtocolTool(
       'rbook_message',
       {
         action: 'send',
-        targetAddress: 'rbook://derek/oods-foundry',
+        targetAddress: 'rbook://derek/loom-foundry',
         type: 'question',
         summary: 'Regression send',
       },
@@ -147,7 +147,7 @@ describe('P0 regression: Stage1 mis-attributed as cmos-mcp', () => {
     expect(client.sendMessage).toHaveBeenCalledWith(
       expect.objectContaining({
         senderProjectId: 'ddb34d24-30e3-4eb3-b13c-20b106a75970',
-        senderAddress: 'rbook://derek/stage1',
+        senderAddress: 'rbook://derek/maple1',
       })
     );
     expect(client.sendMessage).not.toHaveBeenCalledWith(

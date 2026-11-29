@@ -597,4 +597,4 @@ subagent type (e.g. the `Explore` agent) — that is a mitigation, not the machi
 
 ---
 
-_Last verified against the source for release 4.13.0._
+_Last verified against the source for release 4.14.0._

@@ -14,8 +14,8 @@ into.
 2. **Every session starts from the record.** Where hooks run (the Claude Code and Codex plugins), a
    digest of the record comes into each session on its own; elsewhere the agent starts with
    `rbook_review`.
-3. **Decisions are deliberate.** Record one when someone will later ask why. Never edit a decision;
-   record a new one that supersedes it.
+3. **Decisions are deliberate.** Record one when someone will later ask why. Correct a decision
+   by recording a replacement that supersedes it.
 4. **Nothing is forgotten silently.** Records expire, go stale or are superseded in the open. A
    sprint close keeps decisions and lessons active unless you ask it to archive them, and lists any
    next step it drops with the command that restores it.
@@ -29,6 +29,9 @@ collaboration and privacy experience remain unvalidated. Read the [sharing steps
 
 ## Corrections and work sessions
 
+When recording or capturing a choice that builds on decision 123 in the same project, pass
+`evidence=[{type: "decision", id: "123"}]`. The earlier decision keeps its status.
+
 To correct a decision, record the corrected choice with `supersedes=[<old id>]`. The headline may
 stay the same while its context, alternatives, consequences, deciders or mode changes. The old row
 keeps its history and points to the correction. Repeating the same call returns the existing row;
@@ -36,6 +39,8 @@ returning to an older choice records a new occurrence instead of reviving the ol
 already superseded by a different correction cannot be redirected. Two shared copies correcting
 the same target independently can still produce a `superseded_by` conflict when they sync; resolve
 that conflict through the existing shared-record conflict flow.
+
+If both `evidence` and `supersedes` name the same decision, `supersedes` takes precedence.
 
 Retry comparison uses only supplied decision fields; omission matches any stored value. Changing
 only `evidence` or `missionId` still counts as a repeat. Changing reasoning without naming a

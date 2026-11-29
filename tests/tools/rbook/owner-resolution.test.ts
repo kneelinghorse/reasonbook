@@ -289,7 +289,7 @@ describe('resolveAndPersistOwner', () => {
         client,
         stubDashboardClient({
           username: null,
-          projectsRbookAddress: 'rbook://derek/stage1',
+          projectsRbookAddress: 'rbook://derek/maple1',
         })
       );
       expect(result.owner).toBe('derek');
@@ -307,20 +307,20 @@ describe('resolveAndPersistOwner', () => {
       client.execute(`INSERT INTO metadata (key, value) VALUES ('dashboard_project_id', ?)`, [
         'ddb34d24-30e3-4eb3-b13c-20b106a75970',
       ]);
-      client.execute(`INSERT INTO metadata (key, value) VALUES ('dashboard_slug', 'stage1-2')`);
+      client.execute(`INSERT INTO metadata (key, value) VALUES ('dashboard_slug', 'maple1-2')`);
 
       const result = await resolveAndPersistOwner(
         client,
         stubDashboardClient({
           username: null,
           projectsId: 'ddb34d24-30e3-4eb3-b13c-20b106a75970',
-          projectsSlug: 'stage1',
-          projectsRbookAddress: 'rbook://derek/stage1',
+          projectsSlug: 'maple1',
+          projectsRbookAddress: 'rbook://derek/maple1',
         })
       );
 
       expect(result.owner).toBe('derek');
-      expect(readMeta(client, 'dashboard_slug')).toBe('stage1');
+      expect(readMeta(client, 'dashboard_slug')).toBe('maple1');
       expect(readMeta(client, 'owner')).toBe('derek');
     } finally {
       cleanup(tempDir, client);
@@ -334,11 +334,11 @@ describe('resolveAndPersistOwner', () => {
       client.execute(`INSERT INTO metadata (key, value) VALUES ('dashboard_project_id', ?)`, [
         'ddb34d24-30e3-4eb3-b13c-20b106a75970',
       ]);
-      client.execute(`INSERT INTO metadata (key, value) VALUES ('dashboard_slug', 'stage1-2')`);
+      client.execute(`INSERT INTO metadata (key, value) VALUES ('dashboard_slug', 'maple1-2')`);
       client.execute(
         `INSERT INTO contexts (id, source_path, content, updated_at)
          VALUES ('project_identity', 'rbook/contexts/project-identity.json', ?, datetime('now'))`,
-        [JSON.stringify({ [LEGACY.identityAddressKey]: `${LEGACY.addressScheme}unknown/stage1-2` })]
+        [JSON.stringify({ [LEGACY.identityAddressKey]: `${LEGACY.addressScheme}unknown/maple1-2` })]
       );
 
       const result = await resolveAndPersistOwner(
@@ -346,14 +346,14 @@ describe('resolveAndPersistOwner', () => {
         stubDashboardClient({
           username: 'derek',
           projectsId: 'ddb34d24-30e3-4eb3-b13c-20b106a75970',
-          projectsSlug: 'stage1',
-          projectsRbookAddress: 'rbook://derek/stage1',
+          projectsSlug: 'maple1',
+          projectsRbookAddress: 'rbook://derek/maple1',
         })
       );
 
       expect(result.owner).toBe('derek');
       expect(result.source).toBe('dashboard');
-      expect(readMeta(client, 'dashboard_slug')).toBe('stage1');
+      expect(readMeta(client, 'dashboard_slug')).toBe('maple1');
     } finally {
       cleanup(tempDir, client);
     }
@@ -365,23 +365,23 @@ describe('resolveAndPersistOwner', () => {
       client.execute(`INSERT INTO metadata (key, value) VALUES ('dashboard_project_id', ?)`, [
         '09fb9553-6413-479a-8a5c-af6a9d949ae6',
       ]);
-      client.execute(`INSERT INTO metadata (key, value) VALUES ('dashboard_slug', 'stage1-2')`);
-      client.execute(`INSERT INTO metadata (key, value) VALUES ('project_id', 'stage1')`);
-      client.execute(`INSERT INTO metadata (key, value) VALUES ('project_name', 'Stage1')`);
+      client.execute(`INSERT INTO metadata (key, value) VALUES ('dashboard_slug', 'maple1-2')`);
+      client.execute(`INSERT INTO metadata (key, value) VALUES ('project_id', 'maple1')`);
+      client.execute(`INSERT INTO metadata (key, value) VALUES ('project_name', 'Maple1')`);
 
       const result = await resolveAndPersistOwner(
         client,
         stubDashboardClient({
           username: 'derek',
           projectsId: 'ddb34d24-30e3-4eb3-b13c-20b106a75970',
-          projectsSlug: 'stage1',
-          projectsRbookAddress: 'rbook://derek/stage1',
+          projectsSlug: 'maple1',
+          projectsRbookAddress: 'rbook://derek/maple1',
         })
       );
 
       expect(result.owner).toBe('derek');
       expect(readMeta(client, 'dashboard_project_id')).toBe('09fb9553-6413-479a-8a5c-af6a9d949ae6');
-      expect(readMeta(client, 'dashboard_slug')).toBe('stage1-2');
+      expect(readMeta(client, 'dashboard_slug')).toBe('maple1-2');
       expect(result.incumbentConfirmed).toBe(false);
       expect(readMeta(client, 'owner')).toBe('derek');
     } finally {
@@ -395,9 +395,9 @@ describe('resolveAndPersistOwner', () => {
       client.execute(`INSERT INTO metadata (key, value) VALUES ('dashboard_project_id', ?)`, [
         '09fb9553-6413-479a-8a5c-af6a9d949ae6',
       ]);
-      client.execute(`INSERT INTO metadata (key, value) VALUES ('dashboard_slug', 'stage1-2')`);
-      client.execute(`INSERT INTO metadata (key, value) VALUES ('project_id', 'stage1')`);
-      client.execute(`INSERT INTO metadata (key, value) VALUES ('project_name', 'Stage1')`);
+      client.execute(`INSERT INTO metadata (key, value) VALUES ('dashboard_slug', 'maple1-2')`);
+      client.execute(`INSERT INTO metadata (key, value) VALUES ('project_id', 'maple1')`);
+      client.execute(`INSERT INTO metadata (key, value) VALUES ('project_name', 'Maple1')`);
       client.execute(
         `INSERT INTO contexts (id, source_path, content, updated_at)
          VALUES ('project_identity', 'rbook/contexts/project-identity.json', ?, datetime('now'))`,
@@ -413,14 +413,14 @@ describe('resolveAndPersistOwner', () => {
         stubDashboardClient({
           username: 'derek',
           projectsId: 'ddb34d24-30e3-4eb3-b13c-20b106a75970',
-          projectsSlug: 'stage1',
-          projectsRbookAddress: 'rbook://derek/stage1',
+          projectsSlug: 'maple1',
+          projectsRbookAddress: 'rbook://derek/maple1',
         })
       );
 
       expect(result.owner).toBe('derek');
       expect(readMeta(client, 'dashboard_project_id')).toBe('09fb9553-6413-479a-8a5c-af6a9d949ae6');
-      expect(readMeta(client, 'dashboard_slug')).toBe('stage1-2');
+      expect(readMeta(client, 'dashboard_slug')).toBe('maple1-2');
       expect(result.incumbentConfirmed).toBe(false);
     } finally {
       cleanup(tempDir, client);
@@ -436,8 +436,8 @@ describe('resolveAndPersistOwner', () => {
       client.execute(
         `INSERT INTO metadata (key, value) VALUES ('dashboard_slug', 'example-project')`
       );
-      client.execute(`INSERT INTO metadata (key, value) VALUES ('project_id', 'stage1')`);
-      client.execute(`INSERT INTO metadata (key, value) VALUES ('project_name', 'Stage1')`);
+      client.execute(`INSERT INTO metadata (key, value) VALUES ('project_id', 'maple1')`);
+      client.execute(`INSERT INTO metadata (key, value) VALUES ('project_name', 'Maple1')`);
 
       const result = await resolveAndPersistOwner(
         client,
@@ -452,9 +452,9 @@ describe('resolveAndPersistOwner', () => {
             },
             {
               id: 'ddb34d24-30e3-4eb3-b13c-20b106a75970',
-              name: 'stage1',
-              slug: 'stage1',
-              [LEGACY.wireAddressKey]: `${LEGACY.addressScheme}derek/stage1`,
+              name: 'maple1',
+              slug: 'maple1',
+              [LEGACY.wireAddressKey]: `${LEGACY.addressScheme}derek/maple1`,
             },
           ],
         })
@@ -530,9 +530,9 @@ describe('resolveAndPersistOwner', () => {
     const { tempDir, client } = await makeTempClient();
     try {
       client.execute(`INSERT INTO metadata (key, value) VALUES ('dashboard_project_id', 'id1')`);
-      client.execute(`INSERT INTO metadata (key, value) VALUES ('dashboard_slug', 'stage1')`);
-      client.execute(`INSERT INTO metadata (key, value) VALUES ('project_id', 'stage1')`);
-      client.execute(`INSERT INTO metadata (key, value) VALUES ('project_name', 'Stage1')`);
+      client.execute(`INSERT INTO metadata (key, value) VALUES ('dashboard_slug', 'maple1')`);
+      client.execute(`INSERT INTO metadata (key, value) VALUES ('project_id', 'maple1')`);
+      client.execute(`INSERT INTO metadata (key, value) VALUES ('project_name', 'Maple1')`);
 
       const result = await resolveAndPersistOwner(
         client,
@@ -540,14 +540,14 @@ describe('resolveAndPersistOwner', () => {
           username: 'derek',
           projects: [
             { id: 'other', name: 'Other', slug: 'other', owner: 'derek' },
-            { id: 'id1', name: 'Stage1', slug: 'stage1', owner: 'derek' },
+            { id: 'id1', name: 'Maple1', slug: 'maple1', owner: 'derek' },
           ],
         })
       );
 
       // byId('id1') matches and its slug 'stage1' is in trustedSlugs (from project_id) → confirmed.
       expect(result.incumbentConfirmed).toBe(true);
-      expect(readMeta(client, 'dashboard_slug')).toBe('stage1');
+      expect(readMeta(client, 'dashboard_slug')).toBe('maple1');
     } finally {
       cleanup(tempDir, client);
     }

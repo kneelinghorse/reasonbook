@@ -1,7 +1,6 @@
 // ABOUTME: Integration-style tests for the rbook_message pipeline.
 // ABOUTME: Uses a real seeded SQLite project so sender attribution follows the production DB path.
 
-import { LEGACY } from '../../../src/intelligence/legacy-compat';
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 
 import {
@@ -84,31 +83,31 @@ const DIRECTORY_PROJECTS = [
   },
   {
     id: '9566f5ce-f171-4e95-a24e-ad756c2b8807',
-    name: 'cmos-dashboard',
-    address: 'rbook://derek/cmos-dashboard',
+    name: 'demo-dashboard',
+    address: 'rbook://derek/demo-dashboard',
     owner: 'derek',
     description: 'Dashboard',
   },
   {
     id: '7422f5a1-b860-4b85-912d-e934cf6dba1b',
-    name: 'tracelab',
-    address: 'rbook://derek/tracelab',
+    name: 'test-lab',
+    address: 'rbook://derek/test-lab',
     owner: 'derek',
-    description: 'TraceLab',
+    description: 'Test Lab',
   },
   {
     id: 'b9338ed4-bad7-475b-be02-61efbdbb0731',
-    name: 'oods-foundry',
-    address: 'rbook://darryl/oods-foundry',
+    name: 'loom-foundry',
+    address: 'rbook://darryl/loom-foundry',
     owner: 'darryl',
-    description: 'OODS Foundry',
+    description: 'LOOM Foundry',
   },
   {
     id: 'c49caac3-1a47-4f40-bc04-21e88890fcb2',
-    name: 'oods-foundry-mcp',
-    address: 'rbook://derek/oods-foundry-mcp',
+    name: 'loom-foundry-mcp',
+    address: 'rbook://derek/loom-foundry-mcp',
     owner: 'derek',
-    description: 'OODS Foundry MCP',
+    description: 'LOOM Foundry MCP',
   },
 ];
 
@@ -124,7 +123,7 @@ function mockClient() {
 
   // Defaults
   client.resolveAddress.mockResolvedValue(
-    createSuccess({ resolved: true, projectName: 'cmos-dashboard' })
+    createSuccess({ resolved: true, projectName: 'demo-dashboard' })
   );
   // Default: /api/projects/me returns the FULL owned directory (every project derek
   // has). Tests that want to simulate "this cwd is cmos-mcp" must set the local
@@ -193,10 +192,10 @@ describe('E2E: discover → resolve → send → verify', () => {
     // Verify all 5 known projects are discoverable
     const addresses = (dirResult.data as any).projects.map((p: any) => p.address);
     expect(addresses).toContain('rbook://derek/cmos-mcp');
-    expect(addresses).toContain('rbook://derek/cmos-dashboard');
-    expect(addresses).toContain('rbook://derek/tracelab');
-    expect(addresses).toContain('rbook://darryl/oods-foundry');
-    expect(addresses).toContain('rbook://derek/oods-foundry-mcp');
+    expect(addresses).toContain('rbook://derek/demo-dashboard');
+    expect(addresses).toContain('rbook://derek/test-lab');
+    expect(addresses).toContain('rbook://darryl/loom-foundry');
+    expect(addresses).toContain('rbook://derek/loom-foundry-mcp');
 
     // Step 2: Send a message (resolveAddress and auto-detect happen internally)
     client.sendMessage.mockResolvedValueOnce(
@@ -212,7 +211,7 @@ describe('E2E: discover → resolve → send → verify', () => {
 
     const sendResult = await rbookMessage({
       action: 'send',
-      targetAddress: 'rbook://derek/cmos-dashboard',
+      targetAddress: 'rbook://derek/demo-dashboard',
       type: 'backlog_request',
       summary: 'Add sync status endpoint',
       body: 'Need GET /api/sync/status for reconciliation',
@@ -220,11 +219,11 @@ describe('E2E: discover → resolve → send → verify', () => {
 
     expect(sendResult.success).toBe(true);
     expect((sendResult.data as any).messageId).toBe('msg-e2e-001');
-    expect((sendResult.data as any).targetAddress).toBe('rbook://derek/cmos-dashboard');
+    expect((sendResult.data as any).targetAddress).toBe('rbook://derek/demo-dashboard');
 
     // Verify resolveAddress was called (pre-send validation)
     expect(client.resolveAddress).toHaveBeenCalledWith({
-      address: 'rbook://derek/cmos-dashboard',
+      address: 'rbook://derek/demo-dashboard',
     });
 
     // Verify senderProjectId was auto-detected
@@ -263,12 +262,12 @@ describe('error paths: unknown addresses', () => {
   it('returns helpful suggestions when target not found', async () => {
     const client = mockClient();
     client.resolveAddress.mockResolvedValueOnce(
-      createError(RbookErrors.dashboardNotFound('rbook://derek/rbook-dashbord'))
+      createError(RbookErrors.dashboardNotFound('rbook://derek/demo-dashb0ard'))
     );
 
     const result = await rbookMessage({
       action: 'send',
-      targetAddress: 'rbook://derek/rbook-dashbord', // typo
+      targetAddress: 'rbook://derek/demo-dashb0ard', // typo
       type: 'question',
       summary: 'Is the API ready?',
     });
@@ -276,7 +275,7 @@ describe('error paths: unknown addresses', () => {
     expect(result.success).toBe(false);
     expect(result.error?.code).toBe('DASHBOARD_NOT_FOUND');
     // Should suggest close matches from directory
-    expect(result.error?.suggestion).toContain('rbook://derek/cmos-dashboard');
+    expect(result.error?.suggestion).toContain('rbook://derek/demo-dashboard');
     expect(client.sendMessage).not.toHaveBeenCalled();
   });
 
@@ -343,7 +342,7 @@ describe('same-owner cross-project send', () => {
 
     const result = await rbookMessage({
       action: 'send',
-      targetAddress: 'rbook://derek/cmos-dashboard',
+      targetAddress: 'rbook://derek/demo-dashboard',
       type: 'status_update',
       summary: 'Phase 2 events ready',
       // No stored or explicit sender ID authorizes publishing under this address.
@@ -367,7 +366,7 @@ describe('same-owner cross-project send', () => {
 
     const result = await rbookMessage({
       action: 'send',
-      targetAddress: 'rbook://derek/tracelab',
+      targetAddress: 'rbook://derek/test-lab',
       type: 'question',
       summary: 'Test',
     });
@@ -524,7 +523,7 @@ describe('input normalization integration', () => {
 
     const result = await rbookMessage({
       action: 'send',
-      targetAddress: `rbook://Derek/${LEGACY.proseName} Dashboard`,
+      targetAddress: 'rbook://Derek/Demo Dashboard',
       type: 'question',
       summary: 'Test normalization',
     });
@@ -532,14 +531,14 @@ describe('input normalization integration', () => {
     expect(result.success).toBe(true);
     // Resolution should use normalized address
     expect(client.resolveAddress).toHaveBeenCalledWith({
-      address: 'rbook://derek/cmos-dashboard',
+      address: 'rbook://derek/demo-dashboard',
     });
     // Send should use normalized address
     expect(client.sendMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ targetAddress: 'rbook://derek/cmos-dashboard' })
+      expect.objectContaining({ targetAddress: 'rbook://derek/demo-dashboard' })
     );
     // Result should show normalized address
-    expect((result.data as any).targetAddress).toBe('rbook://derek/cmos-dashboard');
+    expect((result.data as any).targetAddress).toBe('rbook://derek/demo-dashboard');
   });
 
   it('handles multiple consecutive spaces in address', async () => {
@@ -556,13 +555,13 @@ describe('input normalization integration', () => {
 
     await rbookMessage({
       action: 'send',
-      targetAddress: 'rbook://derek/oods  foundry  mcp',
+      targetAddress: 'rbook://derek/loom  foundry  mcp',
       type: 'question',
       summary: 'Test',
     });
 
     expect(client.resolveAddress).toHaveBeenCalledWith({
-      address: 'rbook://derek/oods-foundry-mcp',
+      address: 'rbook://derek/loom-foundry-mcp',
     });
   });
 });
