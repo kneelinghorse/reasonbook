@@ -191,24 +191,40 @@ it('keeps the prompt unbound when an active project writer prevents a fresh appr
   }
 });
 
-it.each(['continue', 'no'])(
-  'consumes the current-only question on a busy project while processing "%s"',
-  (message) => {
-    showing.setShown(runtime, hash, [1], now, true);
-    project.exec('BEGIN IMMEDIATE');
-    try {
-      answer(message);
-      expect(showing.peekShown(runtime, hash, now)).toEqual([]);
-      expect(pendingDeclines(runtime)).toEqual([]);
-      expect(openWindow(runtime, hash, now)).toEqual([]);
-      expect(project.prepare('SELECT outcome FROM proposals WHERE id=1').pluck().get()).toBe(
-        'pending'
-      );
-    } finally {
-      project.exec('ROLLBACK');
-    }
+it('consumes the current-only question on a busy project while processing "continue"', () => {
+  showing.setShown(runtime, hash, [1], now, true);
+  project.exec('BEGIN IMMEDIATE');
+  try {
+    answer('continue');
+    expect(showing.peekShown(runtime, hash, now)).toEqual([]);
+    expect(pendingDeclines(runtime)).toEqual([]);
+    expect(openWindow(runtime, hash, now)).toEqual([]);
+    expect(project.prepare('SELECT outcome FROM proposals WHERE id=1').pluck().get()).toBe(
+      'pending'
+    );
+  } finally {
+    project.exec('ROLLBACK');
   }
-);
+});
+
+it('retains a no to the current-only question on a busy project for a later retry', () => {
+  // The agent's question is consumed before the write is attempted, but a no still reaches its
+  // draft: the decline is retained and applied once the project can be written, so the agent never
+  // asks the same question again.
+  showing.setShown(runtime, hash, [1], now, true);
+  project.exec('BEGIN IMMEDIATE');
+  try {
+    answer('no');
+    expect(showing.peekShown(runtime, hash, now)).toEqual([]);
+    expect(pendingDeclines(runtime).map((entry) => entry.id)).toEqual([1]);
+    expect(openWindow(runtime, hash, now)).toEqual([]);
+    expect(project.prepare('SELECT outcome FROM proposals WHERE id=1').pluck().get()).toBe(
+      'pending'
+    );
+  } finally {
+    project.exec('ROLLBACK');
+  }
+});
 
 it('clears the current-only showing before surfacing a project open error', () => {
   showing.setShown(runtime, hash, [1], now, true);
@@ -223,17 +239,26 @@ it('clears the current-only showing before surfacing a project open error', () =
   expect(pendingDeclines(runtime)).toEqual([]);
 });
 
+// Decision 1901: the operator's plain yes approves the drafts their agent's last reply showed.
 it.each(['yes', 'yes, please', 'record it', 'sounds good'])(
-  'a context-free answer creates no evidence for a legacy showing: %s',
+  'a plain approval binds the drafts the last reply showed: %s',
   (message) => {
-    expect(answer(message).reply).toBeNull();
-    expect(readExcerpt(runtime, hash, 1, now)).toBeNull();
-    expect(openWindow(runtime, hash, now)).toEqual([]);
+    expect(answer(message).reply).toBe('approval');
+    expect(readExcerpt(runtime, hash, 1, now)).toMatchObject({
+      message,
+      reply: 'approval',
+      windowSize: 1,
+      late: false,
+    });
+    expect(openWindow(runtime, hash, now)).toEqual([1]);
   }
 );
 
+// Decision 1901: a yes binds the old tagged question it answers, replacing earlier words. When a
+// busy project loses that yes, the earlier words go too, so they can never stand in for the lost
+// answer (critic round 2); the agent shows the draft again.
 it.each([false, true])(
-  'an old tagged question clears earlier evidence on a busy project (%s)',
+  'a yes to an old tagged question replaces earlier evidence, and a lost yes clears it (busy %s)',
   (busy) => {
     bindWindow(runtime, hash, [1], 'An earlier discussion.', 'other', now - 100);
     runtime.db
@@ -241,9 +266,15 @@ it.each([false, true])(
       .run(JSON.stringify({ question: 1, proof: 'older hook token' }), hash);
     if (busy) project.exec('BEGIN IMMEDIATE');
     try {
-      expect(answer('yes').reply).toBeNull();
-      expect(readExcerpt(runtime, hash, 1, now)).toBeNull();
-      expect(openWindow(runtime, hash, now)).toEqual([]);
+      expect(answer('yes').reply).toBe(busy ? null : 'approval');
+      if (busy) expect(readExcerpt(runtime, hash, 1, now)).toBeNull();
+      else
+        expect(readExcerpt(runtime, hash, 1, now)).toMatchObject({
+          message: 'yes',
+          reply: 'approval',
+          windowSize: 1,
+        });
+      expect(openWindow(runtime, hash, now)).toEqual(busy ? [] : [1]);
       expect(showing.peekShown(runtime, hash, now)).toEqual([]);
     } finally {
       if (busy) project.exec('ROLLBACK');
@@ -263,8 +294,10 @@ it('binds the full named choice and preserves every word of its confirmation', (
   expect(openWindow(runtime, hash, now)).toEqual([1]);
 });
 
+// Decision 1901: a near miss names no choice, so it answers the shown draft as the question it
+// reads as and can only be recorded as the agent's judgment; the exact text alone is approval.
 it.each(['I approve this decision: ', 'Yes, ', 'I approve '])(
-  'binds only the literal choice after the confirmation prefix %s',
+  'approves only the literal choice after the confirmation prefix %s',
   (prefix) => {
     const draft = 'Route `Release  notes.md` to /reports?format=weekly.';
     project.prepare('UPDATE proposals SET text=? WHERE id=1').run(draft);
@@ -277,9 +310,12 @@ it.each(['I approve this decision: ', 'Yes, ', 'I approve '])(
       ' ' + draft,
       draft + '?',
     ]) {
-      expect(answer(prefix + different).reply).toBeNull();
-      expect(readExcerpt(runtime, hash, 1, now)).toBeNull();
-      expect(openWindow(runtime, hash, now)).toEqual([]);
+      showing.setShown(runtime, hash, [1], now);
+      expect(answer(prefix + different).reply).toBe('question');
+      expect(readExcerpt(runtime, hash, 1, now)).toMatchObject({
+        message: prefix + different,
+        reply: 'question',
+      });
     }
     expect(answer(prefix + draft).reply).toBe('approval');
     expect(readExcerpt(runtime, hash, 1, now)?.message).toBe(prefix + draft);
@@ -305,41 +341,52 @@ it.each([
   expect(namesApprovedDraft(stored, row)).toBe(supplied === draft);
 });
 
-it('recognizes an explicit kind and choice after an unverified yes has consumed the question', () => {
+// Decision 1901: a plain yes answers the question that showed the draft, even one drafted in an
+// earlier chat; the explicit kind and choice still bind it after that showing is consumed.
+it('a yes to the shown question approves a draft from an earlier chat, as an explicit choice does', () => {
   project.prepare('UPDATE proposals SET source_session = ? WHERE id = 1').run('earlier-chat');
   showing.setShown(runtime, hash, [1], now, true);
-  expect(answer('yes').reply).toBeNull();
+  expect(answer('yes').reply).toBe('approval');
+  expect(readExcerpt(runtime, hash, 1, now)).toMatchObject({
+    message: 'yes',
+    reply: 'approval',
+    windowSize: 1,
+  });
   const words = 'I approve this decision: ' + choice;
   expect(answer(words).reply).toBe('approval');
   expect(readExcerpt(runtime, hash, 1, now)?.message).toBe(words);
 });
 
+// Decision 1901: "Yes, <choice>" names only a decision, so to a shown standing kind it is an
+// ordinary reply, which cannot write it; the typed kind and entire choice approve it.
 it.each(['rule', 'constraint', 'profile'])(
-  '%s approval identifies the kind and the entire choice',
+  '%s approval takes the typed kind and entire choice; "Yes, <choice>" only replies',
   (kind) => {
     project.prepare('UPDATE proposals SET kind=? WHERE id=1').run(kind);
     showing.setShown(runtime, hash, [1], now, true);
-    expect(answer(named).reply).toBeNull();
-    expect(readExcerpt(runtime, hash, 1, now)).toBeNull();
+    expect(answer(named).reply).toBe('other');
+    expect(readExcerpt(runtime, hash, 1, now)).toMatchObject({ message: named, reply: 'other' });
     const words = 'I approve this ' + kind + ': ' + choice;
     expect(answer(words).reply).toBe('approval');
     expect(readExcerpt(runtime, hash, 1, now)?.message).toBe(words);
   }
 );
 
+// Decision 1901: such a reply still answers the shown choice, so the agent judges it (an amendment
+// is recorded as amended); only a plain yes or the exact named choice is the operator's approval.
 it.each([
-  '    I approve this decision: ' + choice,
-  'Yes, Keep the import report.',
-  'Yes, ' + choice + ' Or move it to the archive.',
-  'Yes, "' + choice + '"',
-  'Yes, ' + choice.replace('next', 'first'),
-  'Yes, ' + choice + '?',
-  'Yes, ' + choice + '\nFurther discussion.',
-  'Yes, ' + ' '.repeat(1000) + choice,
-])('an incomplete or qualified named reply leaves the choice awaiting confirmation', (message) => {
-  expect(answer(message).reply).toBeNull();
-  expect(readExcerpt(runtime, hash, 1, now)).toBeNull();
-  expect(openWindow(runtime, hash, now)).toEqual([]);
+  ['other', '    I approve this decision: ' + choice],
+  ['other', 'Yes, Keep the import report.'],
+  ['other', 'Yes, ' + choice + ' Or move it to the archive.'],
+  ['other', 'Yes, "' + choice + '"'],
+  ['other', 'Yes, ' + choice.replace('next', 'first')],
+  ['question', 'Yes, ' + choice + '?'],
+  ['other', 'Yes, ' + choice + '\nFurther discussion.'],
+  ['other', 'Yes, ' + ' '.repeat(1000) + choice],
+])('an incomplete or qualified named reply binds the shown choice as %s', (reply, message) => {
+  expect(answer(message).reply).toBe(reply);
+  expect(readExcerpt(runtime, hash, 1, now)).toMatchObject({ reply, windowSize: 1 });
+  expect(openWindow(runtime, hash, now)).toEqual([1]);
 });
 
 it.each([
@@ -362,18 +409,20 @@ it.each([
   expect(readExcerpt(runtime, hash, 1, now)?.reply).toBe(expected);
 });
 
-it('requires a unique target for an unqualified named choice, including across kinds', () => {
+// Decision 1901: with two drafts of the same text, "Yes, <choice>" names neither; it is an
+// ordinary reply to the shown draft, and only the typed kind and choice approve the other.
+it('an unqualified named choice approves only a unique target, including across kinds', () => {
   project
     .prepare(
       "INSERT INTO proposals (text,kind,source_session,created_at) SELECT text,'rule',source_session,created_at FROM proposals WHERE id=1"
     )
     .run();
   showing.setShown(runtime, hash, [1], now, true);
-  expect(answer(named).reply).toBeNull();
-  expect(readExcerpt(runtime, hash, 1, now)).toBeNull();
+  expect(answer(named).reply).toBe('other');
+  expect(readExcerpt(runtime, hash, 1, now)).toMatchObject({ message: named, reply: 'other' });
   expect(readExcerpt(runtime, hash, 2, now)).toBeNull();
   expect(answer('I approve this rule: ' + choice).reply).toBe('approval');
-  expect(readExcerpt(runtime, hash, 1, now)).toBeNull();
+  expect(readExcerpt(runtime, hash, 1, now)?.reply).toBe('other');
   expect(readExcerpt(runtime, hash, 2, now)?.reply).toBe('approval');
 });
 

@@ -11,9 +11,10 @@ State the choice and its reason in one trailing line:
 
 Would record: <the choice and why, in one sentence>
 
-Wait for an explicit yes to that concrete choice. Approval already present in this conversation
-counts; do not ask again. A question, silence or an amendment is not approval of changed wording.
-Clarify or revise the proposal as needed, and never save a declined choice.
+Wait for a yes to that concrete choice. Approval already present in this conversation counts; do
+not ask again, and never ask the user to retype the choice. An amendment such as “yes, but weekly”
+is the user's own choice: record it as amended. A question or silence is not approval. Clarify or
+revise the proposal as needed, and never save a declined choice.
 
 After approval, call `rbook_decisions(action="record")` with the agreed sentence in `content`.
 This is a direct record: omit `fromDraft` and do not invent a draft id or approval mode. Put the

@@ -100,11 +100,29 @@ describe('a carried draft cannot acquire the next reply’s approval across the 
       expect(offer).toContain('Leave P2, P3, P4 pending');
       expect(offer).not.toMatch(/fromDraft|rbook_decisions\(action="record"|…$/);
       expect(offer).toMatch(/P1 \(decision\)[^\n]*shown before|shown before[^\n]*P1 \(decision\)/i);
-      expect(excerpt(1)).toMatchObject({ reply: 'other' });
+      // P1 was shown before the reply this question answers, so it takes no evidence from it.
+      expect(excerpt(1)).toBeNull();
     }
   );
 
-  it('prints a recording call only after naming the approved choice, with its own target', async () => {
+  it.each(Array.from({ length: 71 }, (_, i) => 90 + i))(
+    'a plain yes approves only the last reply’s drafts with %i extra characters',
+    async (extra) => {
+      // Decision 1901: a plain yes approves the drafts the last reply showed. P1 was shown a reply
+      // earlier and never answered; a plain yes answers the latest reply and settles nothing about
+      // P1 (s97-m12), so P1 gets no evidence and stays a pending reminder.
+      await showBand(extra);
+      const offer = await say('yes');
+      expect(offer.length).toBeLessThanOrEqual(1000);
+      expect(offer).toContain('approves P2, P3, P4 together: record each now');
+      expect(offer).not.toMatch(/fromDraft="P1"|…$/);
+      expect(offer).toMatch(/Still pending: P1 \(decision\)/);
+      expect(excerpt(1)).toBeNull();
+      expect(excerpt(2)).toMatchObject({ reply: 'approval', windowSize: 3 });
+    }
+  );
+
+  it('a named approval prints a recording call for its own target only', async () => {
     await showBand(120);
     const offer = await say(`I approve this decision: ${BAND_CHOICES[1]}`);
     const calls = [...offer.matchAll(/rbook_decisions\(action="record", fromDraft="(P\d+)"\)/g)];

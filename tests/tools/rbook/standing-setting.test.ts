@@ -83,9 +83,23 @@ it.each([
   });
 });
 
+it.each(['yes', 'record it'])(
+  'a plain %j approves the one standing setting just shown, without restating it',
+  (answer) => {
+    // Decision 1901: the operator's plain yes approves the draft just shown; nobody retypes it.
+    stop(line);
+    expect(prompt(answer).reply).toBe('approval');
+    expect(excerpt()).toEqual({
+      message: answer,
+      reply: 'approval',
+      windowSize: 1,
+      at: now,
+      late: false,
+    });
+  }
+);
+
 it.each([
-  'yes',
-  'record it',
   'as drafted',
   'yes. 5 rounds.',
   'yes. 4 review rounds.',

@@ -2,6 +2,28 @@
 
 All notable changes to Reasonbook (published as `@aquex/cmos-mcp` before 4.0.0) are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.14.1] — 2026-11-30
+
+Your yes counts again. When an agent puts a choice to you, a plain yes or your answer approves it,
+and Reasonbook never asks you to retype the choice.
+
+### Fixed
+
+- A plain yes to the drafts an agent just showed approves them again in Claude Code and Codex.
+  4.13.0 and 4.14.0 counted only a reply that repeated the whole choice word for word, so agents
+  asked you to type "I approve this decision:" followed by it. A reply that names one choice still
+  approves that draft alone, and a plain no still declines.
+- One yes to several shown drafts records each of them as the agent's judgment of your reply, and so
+  does a yes that arrives more than two hours after the agent showed the draft. A constraint, a
+  standing rule or a profile line still waits for a timely plain yes.
+- Your answer counts only for the drafts it answers. A question about a draft records nothing until
+  you answer the line shown again, and a draft shown before the agent's latest reply is shown to you
+  again rather than recorded on words you gave about something else.
+- When Reasonbook cannot link your reply to the draft, the agent records the decision you approved
+  directly instead of asking again. An amendment such as "yes, but weekly" is recorded as amended.
+  The record-decision skill, the reminders, the session digest, refusals, the server instructions
+  and the `rbook_decisions` description no longer ask you to name, copy or retype a choice.
+
 ## [4.14.0] — 2026-11-29
 
 Agents stop asking you to answer a question again when Reasonbook already has a verified answer.

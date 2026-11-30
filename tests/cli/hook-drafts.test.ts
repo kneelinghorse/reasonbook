@@ -5,8 +5,8 @@
 /**
  * What a harness does, simulated as tests/cli/hook-cli.test.ts does: each hook is a CLI run with
  * the harness's stdin. The operator's experience is the contract (#1186): the agent ends a proposal
- * with one "Would record:" line, the operator can name the choice to approve it, a question keeps it
- * open, "no" declines it, and nothing reappears forever.
+ * with one "Would record:" line, the operator's next "approved" binds to it (decision 1901: nobody
+ * retypes the choice), a question keeps it open, "no" declines it, and nothing reappears forever.
  */
 
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
@@ -355,7 +355,11 @@ describe('the offer rides on the operator’s next messages', () => {
     await stop('s-one', PROPOSAL);
     const first = context(await prompt('s-one', 'Let us also look at the export command next'));
     expect(first).toContain('Reasonbook draft P1 (decision):');
-    expect(first).toContain('name the choice they approve');
+    // Decision 1901: words that do not approve P1 leave it pending, and the offer never has the
+    // agent ask the operator to name or retype the choice.
+    expect(first).toContain(
+      'otherwise leave it pending. Never ask the operator to restate or retype a choice.'
+    );
     expect(first).not.toContain('fromDraft="P1"');
     expect(context(await prompt('s-one', 'Now the import command, same idea'))).toContain(
       'Still pending: P1'
@@ -390,26 +394,90 @@ describe('the offer rides on the operator’s next messages', () => {
     expect(store.includes(Buffer.from(APPROVE))).toBe(false);
   });
 
-  it('a bare approval cannot select multiple drafts and a named answer selects only its choice', async () => {
+  it('a plain yes approves the one draft the last reply showed, and fromDraft records it approved', async () => {
+    // Decision 1901: in one uninterrupted chat, the operator's yes to the agent's Would record line
+    // is their approval; they never name or retype the choice for it to count.
+    await start('s-one');
+    await stop('s-one', PROPOSAL);
+    expect(context(await prompt('s-one', 'yes'))).toContain(
+      'plain approval of P1: record it now with rbook_decisions(action="record", fromDraft="P1")'
+    );
+    setExternalSessionOwner('s-one');
+    let recorded: Awaited<ReturnType<typeof rbookDecisions>>;
+    try {
+      recorded = await rbookDecisions({ action: 'record', projectRoot, fromDraft: 'P1' });
+    } finally {
+      setExternalSessionOwner(null);
+    }
+    expect(recorded!.error).toBeUndefined();
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      expect(
+        db
+          .prepare(
+            'SELECT decision_text, approval_mode, approval_words FROM strategic_decisions WHERE approval_draft = ?'
+          )
+          .get('P1')
+      ).toEqual({ decision_text: CHOICE, approval_mode: 'approved', approval_words: 'yes' });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('a plain approval approves every draft the last reply showed, and each records agent-judged', async () => {
+    // Decision 1901: the operator's yes approves the drafts their agent just showed, so nobody
+    // retypes a choice; one word for two drafts attests neither alone, so each reads agent-judged.
     await start('s-one');
     await stop(
       's-one',
       `${PROPOSAL}\nWould record: Keep the decision folder under rbook/decisions, never at the root.`
     );
-    const unspecified = context(await prompt('s-one', 'approved'));
-    expect(unspecified).not.toContain('approves P1, P2 together');
+    const both = context(await prompt('s-one', 'approved'));
+    expect(both).toContain(
+      'approves P1, P2 together: record each now with rbook_decisions(action="record", fromDraft="P<n>")'
+    );
     expect(drafts().map((row) => row.outcome)).toEqual(['pending', 'pending']);
-    await stop('s-one', PROPOSAL);
+    setExternalSessionOwner('s-one');
+    try {
+      for (const fromDraft of ['P1', 'P2'])
+        expect((await rbookDecisions({ action: 'record', projectRoot, fromDraft })).error).toBe(
+          undefined
+        );
+    } finally {
+      setExternalSessionOwner(null);
+    }
+    expect(drafts()).toEqual([
+      expect.objectContaining({ outcome: 'approved', approval_mode: 'agent-judged' }),
+      expect.objectContaining({ outcome: 'approved', approval_mode: 'agent-judged' }),
+    ]);
+  });
+
+  it('a named answer selects only its choice, and a "yes, but" amendment is recorded as amended', async () => {
+    await start('s-one');
+    await stop(
+      's-one',
+      `${PROPOSAL}\nWould record: Keep the decision folder under rbook/decisions, never at the root.`
+    );
     const selected = context(await prompt('s-one', APPROVE));
     expect(selected).toContain('rbook_decisions(action="record", fromDraft="P1")');
     expect(selected).not.toContain('fromDraft="P2"');
+    const runtime = openDraftRuntime(dbPath, process.env, { readonly: true })!;
+    try {
+      // The words name P1, so they never become evidence for P2, though the reply showed both.
+      expect(readExcerpt(runtime, harnessSessionHash('s-one'), 2, Date.now())).toBeNull();
+    } finally {
+      runtime.close();
+    }
     await start('s-two');
     await stop(
       's-two',
       'Here is the plan.\n\nWould record: Run the importer nightly, because the source files change once a day.'
     );
     const nuance = context(await prompt('s-two', 'yes, but run it at two in the morning'));
-    expect(nuance).toContain('Leave P3 pending');
+    // Decision 1901: an amendment is recorded as amended, without fromDraft, never as the draft.
+    expect(nuance).toContain(
+      'If this message approves P3 as drafted, record with fromDraft (agent-judged); if it amends one, record the amended choice without fromDraft'
+    );
     expect(nuance).not.toContain('rbook_decisions(action="record"');
   });
 

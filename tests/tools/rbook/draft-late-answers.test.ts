@@ -129,28 +129,37 @@ function destinations() {
   };
 }
 
-describe('a three-hour answer to the same live conversation', () => {
-  it('requires the full choice after the showing has aged, then accepts fresh named approval', async () => {
-    propose();
-    expect(answer('yes').reply).toBeNull();
-    expect(runtimeState()).toEqual({ excerpt: null, window: [] });
-    const before = destinations();
-    expect((await record()).error?.code).toBe('APPROVAL_REQUIRED');
-    expect(destinations()).toEqual(before);
+const recorded = () =>
+  query<{ approval_mode: string; approval_words: string }>(
+    'SELECT approval_mode, approval_words FROM strategic_decisions WHERE decision_text = ?',
+    CONTENT
+  );
 
-    expect(answer(NAMED_APPROVAL).reply).toBe('approval');
+describe('a three-hour answer to the same live conversation', () => {
+  it('a late yes binds the aged showing as other words, so the decision records only as agent-judged', async () => {
+    // Decision 1901: a yes three hours on may answer something else, so the agent judges it.
+    propose();
+    expect(answer('yes').reply).toBe('other');
+    expect(runtimeState()).toMatchObject({
+      excerpt: { message: 'yes', reply: 'other', late: true },
+      window: [],
+    });
     expect((await record()).success).toBe(true);
-    expect(
-      query(
-        'SELECT approval_mode, approval_words FROM strategic_decisions WHERE decision_text = ?',
-        CONTENT
-      )
-    ).toEqual({ approval_mode: 'approved', approval_words: NAMED_APPROVAL });
+    expect(recorded()).toEqual({ approval_mode: 'agent-judged', approval_words: 'yes' });
+    expect(proposal()).toMatchObject({ outcome: 'approved', approval_mode: 'agent-judged' });
   });
 
-  it('requires a fresh named choice when the recording process cannot identify the conversation', async () => {
+  it('accepts a fresh named approval after the showing has aged, as approved', async () => {
     propose();
-    expect(answer('yes').reply).toBeNull();
+    expect(answer(NAMED_APPROVAL).reply).toBe('approval');
+    expect((await record()).success).toBe(true);
+    expect(recorded()).toEqual({ approval_mode: 'approved', approval_words: NAMED_APPROVAL });
+  });
+
+  it('refuses a late yes when the recording process cannot identify the conversation', async () => {
+    propose();
+    // Decision 1901: the late yes binds as other words, readable only by this conversation's server.
+    expect(answer('yes').reply).toBe('other');
     const before = destinations();
     expect((await record(true, null)).error?.code).toBe('APPROVAL_REQUIRED');
     expect(destinations()).toEqual(before);
@@ -160,24 +169,25 @@ describe('a three-hour answer to the same live conversation', () => {
   it.each([
     ['restated', { content: CONTENT }],
     ['fromDraft alone', {}],
-  ])('refuses a late bare yes %s through the real dispatch', async (_form, extra) => {
-    propose();
-    answer('yes');
-    const before = destinations();
-    const context = await buildMissionProtocolContext();
-    setExternalSessionOwner(SESSION);
-    const response = await executeMissionProtocolTool(
-      'rbook_decisions',
-      { action: 'record', fromDraft: 'P1', projectRoot, ...extra },
-      context
-    );
-    expect(response.structuredContent).toMatchObject({
-      success: false,
-      error: { code: 'APPROVAL_REQUIRED' },
-    });
-    expect(proposal().outcome).toBe('pending');
-    expect(destinations()).toEqual(before);
-  });
+  ])(
+    'a late bare yes, %s, records the decision through the real dispatch only as agent-judged',
+    async (_form, extra) => {
+      // Decision 1901: a late yes binds as other words; a decision records on them as the agent's
+      // judgment, never as the operator's approval.
+      propose();
+      answer('yes');
+      const context = await buildMissionProtocolContext();
+      setExternalSessionOwner(SESSION);
+      const response = await executeMissionProtocolTool(
+        'rbook_decisions',
+        { action: 'record', fromDraft: 'P1', projectRoot, ...extra },
+        context
+      );
+      expect(response.structuredContent).toMatchObject({ success: true });
+      expect(proposal()).toMatchObject({ outcome: 'approved', approval_mode: 'agent-judged' });
+      expect(recorded()).toEqual({ approval_mode: 'agent-judged', approval_words: 'yes' });
+    }
+  );
 
   it.each([
     ['restated', CONTENT],
@@ -204,7 +214,8 @@ describe('a three-hour answer to the same live conversation', () => {
   it('does not let a direct record silently settle the late-answer draft', async () => {
     propose();
     answer('yes');
-    expect(runtimeState().excerpt).toBeNull();
+    // Decision 1901 keeps the late yes as other words, but a late answer opens no direct-record window.
+    expect(runtimeState()).toMatchObject({ excerpt: { reply: 'other', late: true }, window: [] });
     expect((await record(false)).success).toBe(true);
     expect(proposal()).toEqual({ outcome: 'pending', record_id: null, approval_mode: null });
   });
@@ -255,11 +266,13 @@ describe('a three-hour answer to the same live conversation', () => {
     async (kind) => {
       propose(kind);
       answer('yes');
-      expect(runtimeState().excerpt).toBeNull();
+      // Decision 1901 keeps the late yes as other words; a standing line needs a timely plain yes.
+      expect(runtimeState().excerpt).toMatchObject({ reply: 'other', late: true });
       const before = destinations();
       const result = await record();
       expect(result.success).toBe(false);
       expect(result.error?.code).toBe('APPROVAL_REQUIRED');
+      expect(result.error?.message).toContain('arrived late');
       expect(destinations()).toEqual(before);
       expect(proposal().outcome).toBe('pending');
     }
@@ -274,7 +287,8 @@ describe('a three-hour answer to the same live conversation', () => {
     expect(onSessionStart(otherDb, 'other-store-session', 'startup', process.env, now - 1)).toBe(
       true
     );
-    expect(answer('yes').reply).toBeNull();
+    // Decision 1901: the late yes reaches the kept showing, as other words; naming it approves it.
+    expect(answer('yes').reply).toBe('other');
     expect(answer(NAMED_APPROVAL).reply).toBe('approval');
     expect((await record()).success).toBe(true);
     expect(proposal().approval_mode).toBe('approved');
@@ -339,8 +353,9 @@ describe('a long-lived shown set is not approval from another turn or conversati
       expect(runtimeState().excerpt).toBeNull();
       expect((await record()).error?.code).toBe('APPROVAL_REQUIRED');
       expect(proposal().outcome).toBe('pending');
-      // A human prompt can still authorize this proposal by naming it.
-      expect(answer('yes').reply).toBeNull();
+      // The operator's own late yes still reaches the shown draft, as other words (decision 1901),
+      // and naming the choice approves it.
+      expect(answer('yes').reply).toBe('other');
       expect(answer(NAMED_APPROVAL).reply).toBe('approval');
       expect((await record()).success).toBe(true);
       expect(proposal().approval_mode).toBe('approved');

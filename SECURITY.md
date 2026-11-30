@@ -513,12 +513,13 @@ record: the table is outside search, embeddings and sync events, and nothing in 
 decision, constraint, learning or profile line without a `rbook_decisions(action="record",
 fromDraft=...)` call. The table is in `rbook.sqlite`, so a signed-in checkpoint upload carries it with
 the rest of the store. The operator's reply to a draft is never written to the store by a hook.
-A bare affirmative can approve a draft only when the client verifies which question immediately
-preceded this prompt. The Claude and Codex hook inputs currently lack that evidence. In these
-clients the operator names the choice in the current message, even in an uninterrupted chat.
-For example, `I approve this decision:` followed by the full decision text identifies the kind
-and choice. Reasonbook requires a unique eligible draft and retains the operator's approval words.
-The same requirement applies to a proposal shown with a `Would record:` line or a draft label.
+The operator's reply answers the drafts the agent's last reply showed: a bare affirmative approves
+them and a bare decline declines them, and Reasonbook retains the operator's words with the draft.
+Reasonbook never asks the operator to retype a choice. The Claude and Codex hook inputs do not show
+which question immediately preceded a prompt, so if a host loses a turn, or sends an automated
+prompt Reasonbook does not recognize as one, a reply can bind to the drafts of the last reply
+Reasonbook saw; the record keeps the reply's words, and a wrong record is corrected by superseding it. A reply naming one choice, such as `I approve this decision:` followed
+by the full decision text, binds that draft alone.
 For a single, freshly shown numeric profile setting, rule or constraint with a recognized label,
 the operator can also approve by affirming and repeating its complete value and recognized unit.
 The hook keeps the exact reply.
@@ -597,4 +598,4 @@ subagent type (e.g. the `Explore` agent) — that is a mitigation, not the machi
 
 ---
 
-_Last verified against the source for release 4.14.0._
+_Last verified against the source for release 4.14.1._

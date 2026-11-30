@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // ABOUTME: Binds a prompt to current project rows while the private runtime excludes concurrent settlement.
 // ABOUTME: A busy project retains a local decline intent and its original showing for a later retry.
-import { classifyReply, PLAIN_REPLY_MAX, type ReplyClass } from '../tools/rbook/draft-grammar';
+import { classifyReply, type ReplyClass } from '../tools/rbook/draft-grammar';
 import {
   namedApprovalTarget,
   restatesStandingSetting,
@@ -50,24 +50,6 @@ interface PromptBinding {
   readonly retryDecline: boolean;
 }
 
-/**
- * Preserve discussions of explicit legacy offers. "Yes, but …" amends an offer; a short
- * endorsement followed by a separate question keeps the existing question/nuance rule.
- * Neither is the grammar for a current-message confirmation naming a whole choice.
- */
-function triesToNameChoice(message: string): boolean {
-  const text = message.trimStart();
-  if (!/^(?:yes\s*,|i approve\b)/i.test(text)) return false;
-  if (/^yes\s*,\s*but\b/i.test(text)) return false;
-  if (text.includes('?')) {
-    const opening = /^yes\s*,\s*(?:this\s+|that\s+|it\s+)?([^.!?\r\n]+)[.!]\s/i.exec(
-      text.slice(0, PLAIN_REPLY_MAX + 2)
-    );
-    if (opening && classifyReply(opening[1]) === 'approval') return false;
-  }
-  return true;
-}
-
 function bindCurrentRows(
   run: SqlRunner,
   runtime: DraftRuntime,
@@ -81,7 +63,14 @@ function bindCurrentRows(
   const declined = new Set(pendingDeclines(runtime).map((entry) => entry.id));
   const live = unexpired(runtime, pendingDrafts(run), now).filter((row) => !declined.has(row.id));
   const showing = readShown(runtime, session, now);
-  const shown = takeShown(runtime, session, now);
+  // bindPrompt consumed the agent's question before this transaction (clearCurrentQuestion); the
+  // operator's reply still answers the draft that question showed (decision 1901).
+  const shown = [
+    ...new Set([
+      ...takeShown(runtime, session, now),
+      ...(previous?.currentQuestion ? previous.ids : []),
+    ]),
+  ];
   const kept = takeKeptWithTimes(runtime, session, now).filter((row) => !shown.includes(row.id));
   const earlier = new Set(kept.map((row) => row.id));
   const ordinaryQuestion = previous?.currentQuestion ? previous.ids[0] : undefined;
@@ -104,14 +93,10 @@ function bindCurrentRows(
   // "Yes, …" may simultaneously name a different decision and restate the shown
   // numeric setting. Only an unambiguous affirmative identifies an operation.
   const target = named && setting ? undefined : (named ?? setting);
-  const nameRequired =
-    named !== undefined ||
-    setting !== undefined ||
-    ordinaryQuestion !== undefined ||
-    triesToNameChoice(options.message) ||
-    classifyReply(options.message) === 'approval';
-  // Historical ordered showings may still bind a refusal or question. A context-free approval
-  // cannot use those arrays, a carried showing, or an old question token as predecessor evidence.
+  // Decision 1901: the operator's reply answers the drafts their agent just showed, whatever its
+  // class, so a plain yes approves them as a plain no declines them; nobody retypes a choice. A
+  // reply naming one live choice, or restating one shown standing setting, binds that draft alone.
+  const nameRequired = named !== undefined || setting !== undefined;
   const bound = nameRequired ? [] : live.filter((row) => shown.includes(row.id));
   if (
     target &&
@@ -119,10 +104,17 @@ function bindCurrentRows(
     readExcerpt(runtime, session, target.id, now)?.reply !== 'decline'
   )
     bound.push(target);
-  const carried = nameRequired ? [] : live.filter((row) => earlier.has(row.id));
+  // A message answers the latest reply. A draft shown before it (carried) takes no evidence from it,
+  // whatever its words, so it can never be recorded on words that answered another question; the
+  // offer names it so the agent shows it again (critic rounds 1 and 2). A plain yes or no lists it
+  // only as a pending reminder (s97-m12).
+  const plainAnswer = ['approval', 'decline'].includes(classifyReply(options.message));
+  const carried = nameRequired || plainAnswer ? [] : live.filter((row) => earlier.has(row.id));
   const late = !nameRequired && showing !== null && showing.at <= now - EXCERPT_TTL_MS;
   let reply: ReplyClass | null = carried.length ? 'other' : null;
   if (bound.length) reply = nameRequired ? 'approval' : classifyReply(options.message, bound);
+  // A yes to a showing older than the excerpt TTL may answer something else: the agent judges it.
+  if (late && reply === 'approval') reply = 'other';
   if (nameRequired && !bound.length) forgetShownAnswers(runtime, session, [...shown, ...earlier]);
   const boundIds = bound.map((row) => row.id);
   checkDeadline(options.deadlineAtMs);
@@ -145,12 +137,6 @@ function bindCurrentRows(
         setting ? 'standing-setting' : reply,
         now
       );
-    const carriedIds = new Set(carried.map((row) => row.id));
-    for (const draft of kept.filter((row) => carriedIds.has(row.id)))
-      bindExcerpt(runtime, session, [draft.id], options.message, 'other', now, {
-        late: draft.at <= now - EXCERPT_TTL_MS,
-        windowSize: bound.length + carried.length,
-      });
   }
   return { live, bound, carried, reply, retainedDecline: false, retryDecline: false };
 }
@@ -162,9 +148,11 @@ function retainUnwrittenDecline(
   options: PromptOptions,
   session: string,
   now: number,
-  busy: boolean
+  busy: boolean,
+  previous: ReturnType<typeof readShown>
 ): PromptBinding | null {
-  const showing = readShown(runtime, session, now);
+  // bindPrompt consumed the agent's question before the failed write; a no still reaches its draft.
+  const showing = previous?.currentQuestion ? previous : readShown(runtime, session, now);
   if (!showing) return null;
   const pending = pendingDrafts(run).filter((row) => showing.ids.includes(row.id));
   const retained = new Set(pendingDeclines(runtime).map((row) => row.id));
@@ -191,13 +179,17 @@ function recoverFailedBinding(
   runtime: DraftRuntime,
   options: PromptOptions,
   session: string,
-  now: number
+  now: number,
+  previous: ReturnType<typeof readShown>
 ): PromptBinding | null {
   const code = (error as { code?: string }).code ?? '';
   const busy = code === 'SQLITE_BUSY' || code === 'SQLITE_LOCKED';
   if (!code.startsWith('SQLITE_')) throw error;
   if (classifyReply(options.message) !== 'decline') {
     if (!busy) throw error;
+    // This answer is lost, so no earlier words may stand in for it on the drafts it answered
+    // (critic round 2): their stored evidence goes, and the agent shows them again.
+    forgetShownAnswers(runtime, session, previous?.ids ?? []);
     process.stderr.write(`drafts unavailable: project busy; answer not saved: ${String(error)}\n`);
     return null;
   }
@@ -205,7 +197,7 @@ function recoverFailedBinding(
   const reader = openStore(options.dbPath, true, options.deadlineAtMs);
   try {
     return reader.transaction(() =>
-      retainUnwrittenDecline(rawRunner(reader), runtime, options, session, now, busy)
+      retainUnwrittenDecline(rawRunner(reader), runtime, options, session, now, busy, previous)
     )();
   } finally {
     reader.close();
@@ -223,16 +215,9 @@ export function bindPrompt(
     .transaction(() => {
       // A new prompt ends the previous turn, even if its Stop or the next offer is lost.
       closeWindow(runtime, session, now);
-      // Consume any ordinary showing before opening the project; even failed prompts cannot
-      // revive its earlier words or let a retained decline pick up an unverified question.
+      // The showing this prompt answers. Binding takes it below, so a yes or a no to the agent's
+      // question reaches its draft, and a busy store's retained decline still finds it.
       const previous = readShown(runtime, session, now);
-      if (
-        previous &&
-        (previous.currentQuestion ||
-          previous.standingSetting ||
-          classifyReply(options.message) === 'approval')
-      )
-        forgetShownAnswers(runtime, session, previous.ids);
       clearCurrentQuestion(runtime, session);
       try {
         checkDeadline(options.deadlineAtMs);
@@ -253,7 +238,7 @@ export function bindPrompt(
       } catch (error) {
         try {
           const binding = runtime.db.transaction(() =>
-            recoverFailedBinding(error, runtime, options, session, now)
+            recoverFailedBinding(error, runtime, options, session, now, previous)
           )();
           return { binding };
         } catch (failure) {

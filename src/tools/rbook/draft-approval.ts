@@ -30,7 +30,7 @@ import { storedTimeMs } from './stored-time';
 import type { RbookToolResult } from './types';
 import { sanitizeContentField } from '../../intelligence/content-sanitizer';
 import { computeContentHash, SAME_TEXT_SQL } from './schema-migrations';
-import { harnessSessionOf, namesApprovedDraft, type DraftEvaluation } from './draft-evaluation';
+import { harnessSessionOf, type DraftEvaluation } from './draft-evaluation';
 
 export {
   draftOwnText,
@@ -41,8 +41,8 @@ export {
 
 /**
  * Build plan B9–B12: hooks bind words by store/session/draft for two hours; subagents share that
- * binding. Drafts need named operator approval. Standing kinds need timely approval and use draft
- * text. Approved decisions retain the exact text of the one draft the operator named;
+ * binding. Drafts need the operator's reply (decision 1901: a plain yes). Standing kinds need a
+ * timely plain yes and use draft text. Approved decisions retain the exact text of the one draft;
  * other same-subject wording reads agent-judged, without guessing at equivalent meaning.
  * Decisions approve atomically; other kinds claim first and release on failure.
  */
@@ -97,7 +97,8 @@ export function directRecordAnswers(
         !isExpired(row, startsSince(runtime, storedTimeMs(row.createdAt)), now)
     );
     // s97-m12: only a record holding what the draft itself proposed answers it; one that says
-    // part of a longer draft leaves it pending, and named.
+    // part of a longer draft leaves it pending, and named. Decision 1901: the operator's reply in
+    // this turn is the evidence, so a plain yes needs no restatement of the choice.
     const answered = drafts
       .filter((row) => {
         const excerpt = readExcerpt(runtime, session, row.id, now);
@@ -105,7 +106,6 @@ export function directRecordAnswers(
           excerpt &&
           !excerpt.late &&
           !excerpt.standingSetting &&
-          namesApprovedDraft(excerpt, row) &&
           draftCoverage(row.text, content) >= ANSWER_COVERAGE
         );
       })

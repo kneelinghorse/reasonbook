@@ -26,8 +26,9 @@ import { rbookDecisions } from '../../../src/tools/rbook/rbook-decisions';
 import { setExternalSessionOwner } from '../../../src/tools/rbook/session-owner';
 import { reidentifyRbookTestStore, seedRbookDb } from '../../helpers/seedRbookDb';
 
-const OLD_QUESTION = 'Should I record this decision?';
-const QUESTION = 'Reply “I approve this decision:” followed by the full choice. ' + OLD_QUESTION;
+const QUESTION = 'Should I record this decision?';
+/** 4.13.0 and 4.14.0 taught this typed-sentence form; a showing that uses it is still recognized. */
+const LEGACY_QUESTION = 'Reply “I approve this decision:” followed by the full choice. ' + QUESTION;
 const FULL_TEXT =
   'Store project decisions as one JSON file per decision, because diffs stay readable.';
 const ASK = `${FULL_TEXT}\n\n${QUESTION}`;
@@ -95,7 +96,9 @@ describe('answered decisions are connected privately and open choices are asked 
       `${remedyCommand()} drafts settle --draft P<n> --decision N --project-root '${projectRoot}'`
     );
     expect(reminder).toMatch(/unless a recorded decision already answers it/i);
-    expect(reminder).toContain(QUESTION);
+    // Decision 1901: the agent asks the plain question once; the operator's yes is the approval.
+    expect(reminder).toContain(`"${QUESTION}"; a yes approves it.`);
+    expect(reminder).not.toContain('I approve this decision:');
     expect(reminder).not.toContain('Settled:');
   });
 
@@ -103,8 +106,10 @@ describe('answered decisions are connected privately and open choices are asked 
     expect(DRAFTS_ASK).toMatch(/^For a decision draft,/);
     expect(DRAFTS_ASK).toContain('If a recorded decision answers it');
     expect(DRAFTS_ASK).toContain('settle with the command a reminder or a refusal prints');
-    expect(DRAFTS_ASK).toContain('Unbound: get a named choice before recording');
-    expect(DRAFTS_ASK).toContain(QUESTION);
+    // Decision 1901: an approval the hook could not link is recorded directly, never re-asked.
+    expect(DRAFTS_ASK).toContain('Unbound: record an approved decision without fromDraft');
+    expect(DRAFTS_ASK).toContain(`"${QUESTION}"; a yes approves it.`);
+    expect(DRAFTS_ASK).not.toMatch(/named choice|I approve this/);
     expect(DRAFTS_ASK).not.toContain('Settled:');
   });
 
@@ -118,7 +123,11 @@ describe('answered decisions are connected privately and open choices are asked 
     expect(suggestion).toContain(
       `${remedyCommand()} drafts settle --draft P1 --decision N --project-root '${projectRoot}'`
     );
-    expect(result.error?.message).toContain(QUESTION);
+    // Decision 1901: the refusal never sends the operator back to name or retype the choice.
+    expect(result.error?.message).toContain(
+      'If the operator approved the choice, record it without fromDraft; if it is still open, ask once in plain words.'
+    );
+    expect(`${result.error?.message} ${suggestion}`).not.toContain('I approve this');
     expect(suggestion).not.toContain('Settled:');
     // Within error-bounds.ts's limit, so no layer cuts it to a preview.
     expect(JSON.stringify(suggestion).length).toBeLessThanOrEqual(512);
@@ -131,7 +140,10 @@ describe('answered decisions are connected privately and open choices are asked 
     });
     await hook('prompt', { prompt: 'Let us look at the export command', prompt_id: 'first' });
     const reminder = await hook('prompt', { prompt: 'And the import command', prompt_id: 'next' });
-    expect(reminder).toMatch(/named choice.{0,24}without fromDraft/i);
+    // Decision 1901: an unlinked approval is recorded directly instead of asking again.
+    expect(reminder).toContain(
+      'If the operator approved it and it is unbound, record it without fromDraft. Never ask them to retype it.'
+    );
     setExternalSessionOwner('other-hooked-session');
     const result = await rbookDecisions({ action: 'record', fromDraft: 'P1', projectRoot });
     expect(result.error?.code).toBe('APPROVAL_REQUIRED');
@@ -145,6 +157,9 @@ describe('answered decisions are connected privately and open choices are asked 
     );
     expect(skill).toContain('exact settle command a refusal or reminder prints');
     expect(skill).toContain(QUESTION);
+    // Decision 1901: the skill teaches the plain question and never a typed confirmation.
+    expect(skill).toMatch(/never ask them to\s+name, copy or retype the choice/);
+    expect(skill).not.toContain('I approve this');
     expect(skill).toMatch(/shell|CLI is unavailable/);
     expect(skill).not.toMatch(/name it to the operator.*draft P<n>/);
     expect(skill).toMatch(/`settled`,\s+which is a draft's mode and never a decision's/);
@@ -167,16 +182,21 @@ async function answer(message = 'yes') {
 }
 
 describe('the question Claude actually showed', () => {
-  it.each([QUESTION, OLD_QUESTION])(
-    'requires a named choice even in one uninterrupted Claude chat (%s)',
-    async (question) => {
+  // Decision 1901: the operator's yes to the question approves its draft; nobody retypes the
+  // choice. A named approval still records the same choice in the operator's own words.
+  it.each([
+    [QUESTION, 'yes'],
+    [LEGACY_QUESTION, 'yes'],
+    [QUESTION, NAMED],
+    [LEGACY_QUESTION, NAMED],
+  ])(
+    'records the answer to the question Claude showed in one uninterrupted Claude chat (%s / %s)',
+    async (question, words) => {
       expect(await awaitingChoice()).toContain(QUESTION);
       await hook('stop', { last_assistant_message: `${FULL_TEXT}\n\n${question}` });
-      expect((await answer()).error?.code).toBe('APPROVAL_REQUIRED');
-      expect(decisionRows()).toEqual([]);
-      expect((await answer(NAMED)).success).toBe(true);
+      expect((await answer(words)).success).toBe(true);
       expect(decisionRows()).toEqual([
-        { decision_text: FULL_TEXT, approval_mode: 'approved', approval_words: NAMED },
+        { decision_text: FULL_TEXT, approval_mode: 'approved', approval_words: words },
       ]);
     }
   );
@@ -197,7 +217,11 @@ describe('the question Claude actually showed', () => {
     }
   });
 
-  it('leaves a later discussion unrelated when the previous hook could not acquire its turn receipt', async () => {
+  // Decision 1901 accepts the lost-turn case that 4.13.0's typed confirmation guarded: when the
+  // hooks never processed a prompt and no Stop followed, the next processed message answers the
+  // agent's last question. A discussion binds only as words for the agent to judge, and nothing is
+  // recorded unless the agent records it; a lost-turn detector is next step work, not a retyped choice.
+  it('binds a later discussion only as words after the previous hook could not acquire its turn receipt', async () => {
     await awaitingChoice();
     await hook('stop', { last_assistant_message: ASK, prompt_id: 'question' });
     const key = hookRuntimeIdentity({ session_id: 's-teach', cwd: projectRoot }, process.env)!;
@@ -213,14 +237,17 @@ describe('the question Claude actually showed', () => {
       readonly: true,
     })!;
     try {
-      expect(readExcerpt(runtime, harnessSessionHash('s-teach'), 1, Date.now())).toBeNull();
+      expect(readExcerpt(runtime, harnessSessionHash('s-teach'), 1, Date.now())).toMatchObject({
+        reply: 'other',
+        message: 'List the sample filenames.',
+      });
       expect(decisionRows()).toEqual([]);
     } finally {
       runtime.close();
     }
   });
 
-  it('requires a freshly shown choice after a discussion during a config outage', async () => {
+  it('binds a discussion during a config outage only as words, then records a fresh answer', async () => {
     await awaitingChoice();
     await hook('stop', { last_assistant_message: ASK, prompt_id: 'before-recovery' });
     const config = process.env.RBOOK_CONFIG_DIR!;
@@ -238,7 +265,9 @@ describe('the question Claude actually showed', () => {
       readonly: true,
     })!;
     try {
-      expect(readExcerpt(runtime, harnessSessionHash('s-teach'), 1, Date.now())).toBeNull();
+      expect(readExcerpt(runtime, harnessSessionHash('s-teach'), 1, Date.now())).toMatchObject({
+        reply: 'other',
+      });
     } finally {
       runtime.close();
     }

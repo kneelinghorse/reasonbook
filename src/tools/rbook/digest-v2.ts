@@ -79,7 +79,7 @@ export const DIGEST_POINTER =
 export const DRAFTS_SECTION_CAP = 450;
 /** s96-m12: the shared record's section, which takes its room before the drafts do. */
 export const SHARED_SECTION_CAP = 600;
-export const DRAFTS_ASK = `For a decision draft, read drafts list. If open, send its full text, a blank line and "${DRAFT_QUESTIONS.decision}". If a recorded decision answers it, settle with the command a reminder or a refusal prints. Leave refusals pending. Unbound: get a named choice before recording.`;
+export const DRAFTS_ASK = `For a decision draft, read drafts list. If open, send its full text, a blank line and "${DRAFT_QUESTIONS.decision}"; a yes approves it. If a recorded decision answers it, settle with the command a reminder or a refusal prints. Leave refusals pending. Unbound: record an approved decision without fromDraft; never ask for a retyped choice.`;
 
 function projectSection(model: DigestV2Model): Section {
   const step =

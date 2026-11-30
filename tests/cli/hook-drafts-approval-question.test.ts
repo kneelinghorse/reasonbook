@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// ABOUTME: Drives discussions, questions and named decision approvals through the real hook path.
-// ABOUTME: Drafts remain pending until the conversation supplies evidence for a single choice.
+// ABOUTME: Drives discussions, questions and plain or named decision approvals through the real hook path.
+// ABOUTME: A plain yes approves the drafts just shown; other answers leave a decision to the agent's judgment.
 
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import Database from 'better-sqlite3';
@@ -121,25 +121,40 @@ async function dispatch(fromDraft: string) {
   }
 }
 
+describe('a plain yes approves the draft just shown (decision 1901)', () => {
+  it('records the one draft the reply showed as approved, in the operator’s own words', async () => {
+    // The operator answers the agent's question with a yes, and never retypes the choice for it
+    // to count; the record keeps that yes as its approval words.
+    await start();
+    await stop(proposing(DRAFT));
+    expect(await say('yes')).toContain('plain approval of P1: record it now');
+    expect(excerpt(1)).toMatchObject({ reply: 'approval', message: 'yes', windowSize: 1 });
+    expect((await dispatch('P1')).isError).not.toBe(true);
+    expect(recorded('P1')).toEqual({ approval_mode: 'approved', approval_words: 'yes' });
+  });
+});
+
 describe('an approval that asks only about something else (#52)', () => {
-  it('keeps a multi-draft discussion open until the operator names a choice', async () => {
+  it('lets the agent record each draft the discussion approves as its own judgment, and a named answer as approved', async () => {
     await start();
     await stop(proposing(SPRINT, SETTLE));
     const offer = await say(RENAME_ASIDE);
-    expect(offer).toContain('Leave P1, P2 pending');
+    // Decision 1901: words that answer the drafts just shown are evidence, so a draft they approve
+    // records through the MCP dispatch as the agent's judgment; nobody retypes the choice.
+    expect(offer).toContain(
+      'If this message approves P1, P2 as drafted, record with fromDraft (agent-judged)'
+    );
     expect(offer).not.toContain('rbook_decisions(action="record"');
     expect(excerpt(1)).toMatchObject({ reply: 'other', message: RENAME_ASIDE });
-    for (const draft of ['P1', 'P2']) {
-      expect((await dispatch(draft)).isError).toBe(true);
-      expect(recorded(draft)).toBeUndefined();
-    }
+    expect((await dispatch('P1')).isError).not.toBe(true);
+    expect(recorded('P1')).toEqual({ approval_mode: 'agent-judged', approval_words: RENAME_ASIDE });
+    // A named answer binds its own choice alone, as the operator's approval in their words.
     await say(`I approve this decision: ${SETTLE}`);
     expect((await dispatch('P2')).isError).not.toBe(true);
     expect(recorded('P2')).toEqual({
       approval_mode: 'approved',
       approval_words: `I approve this decision: ${SETTLE}`,
     });
-    expect(recorded('P1')).toBeUndefined();
   });
 
   it('a constraint still needs a plain approval, and the refusal says the message was not one', async () => {
@@ -150,18 +165,24 @@ describe('an approval that asks only about something else (#52)', () => {
     const offer = await say(
       'yes, looks good.\n\nAlso, can we rename the project folder sometime soon?'
     );
-    expect(offer).toContain('name the choice');
-    // With no decision bound, the instruction offers no record (verifier B, round 2).
-    expect(offer).not.toContain('Only if this message approves');
+    // Decision 1901: a constraint reaches every later session, so only a timely plain yes writes
+    // it; the agent proposes the line again as a trailing Would record line (the only form that
+    // makes a draft) rather than asking for a retyped choice.
+    expect(offer).toContain(
+      'A constraint, rule or profile line needs a plain yes: end your reply with its Would record line again, revised if needed.'
+    );
     setExternalSessionOwner('s-one');
     const result = await rbookDecisions({ action: 'record', fromDraft: 'P1', projectRoot });
     expect(result.error?.code).toBe('APPROVAL_REQUIRED');
+    expect(result.error?.message).toContain(
+      "a constraint is written only on the operator's plain yes, and their reply was not one."
+    );
     expect(recorded('P1')).toBeUndefined();
   });
 });
 
 describe('a question about the drafts gets the conditional instruction (settled item 7)', () => {
-  it('answers the question without treating the accompanying yes as consent', async () => {
+  it('answers the question without treating the accompanying yes as consent, and refuses a record', async () => {
     await start();
     await stop(proposing(DRAFT));
     const offer = await say('yes, but why one file per decision?');
@@ -169,7 +190,10 @@ describe('a question about the drafts gets the conditional instruction (settled 
     expect(offer).toContain('Answer the question.');
     expect(offer).toContain('Leave P1 pending');
     expect(offer).not.toContain('rbook_decisions(action="record"');
+    // The offer leaves P1 pending, so the record path agrees: a question about the draft approves
+    // nothing, and the operator's next reply to the shown line decides.
     expect((await dispatch('P1')).isError).toBe(true);
+    expect(recorded('P1')).toBeUndefined();
   });
 
   it('an approval that amends the draft gets a revised line, not a record of the words it amends', async () => {
@@ -180,11 +204,12 @@ describe('a question about the drafts gets the conditional instruction (settled 
     );
     const offer = await say('yes, but weekly. When is the CI bill due?');
     expect(excerpt(1)).toMatchObject({ reply: 'question' });
-    expect(offer).toContain('propose the revised wording');
+    // Decision 1901: the revised line goes back to the operator, whose next plain yes approves it.
+    expect(offer).toContain('end with its Would record line again, revised if needed');
     expect(offer).not.toContain('rbook_decisions(action="record"');
   });
 
-  it('names a constraint’s plain-approval rule there too', async () => {
+  it('a question about a constraint shows its line again for a plain yes, and records nothing', async () => {
     await start();
     await stop(
       'Proposed.\n\nWould record (constraint): Keep every hook inside its time budget, because the harness waits on it.'
@@ -194,7 +219,16 @@ describe('a question about the drafts gets the conditional instruction (settled 
     // With no decision bound, nothing could be recorded agent-judged, so the instruction offers none.
     expect(offer).not.toContain('Only if it approves');
     expect(offer).toContain('Leave P1 pending');
-    expect(offer).toContain('name the choice');
+    // Decision 1901: the constraint's line comes back with its question, and only the operator's
+    // next plain yes writes it; the question itself is refused.
+    expect(offer).toContain("so the operator's next reply can approve");
+    expect(offer).toContain('It is recorded as a constraint, and only on the operator’s approval.');
+    setExternalSessionOwner('s-one');
+    const result = await rbookDecisions({ action: 'record', fromDraft: 'P1', projectRoot });
+    expect(result.error?.code).toBe('APPROVAL_REQUIRED');
+    expect(result.error?.message).toContain(
+      'the operator asked about it; answer the question and end with its Would record line again'
+    );
   });
 
   it('a question is judged against the drafts the message answers', async () => {
@@ -215,7 +249,7 @@ describe('the offer stays whole where it matters (critic B, round 1; verifier B,
     );
     const offer = await say('let me think about these');
     expect(offer.length).toBeLessThanOrEqual(1_000);
-    expect(offer.startsWith('Leave P1, P2, P3 pending')).toBe(true);
+    expect(offer.startsWith('If this message approves P1, P2, P3 as drafted')).toBe(true);
     for (const label of ['P1 (decision)', 'P2 (decision)', 'P3 (constraint)'])
       expect(offer.toLowerCase()).toContain(`draft ${label.toLowerCase()}:`);
     expect(offer).toContain('It is recorded as a constraint, and only on the operator’s approval.');
@@ -254,7 +288,7 @@ describe('the failure cases (the design, m03)', () => {
     expect(excerpt(1)).toMatchObject({ reply: 'other' });
   });
 
-  it('a late discussion remains outside the recording window', async () => {
+  it('a late discussion records a decision only as the agent’s judgment', async () => {
     const SESSION = 'late-conversation';
     const now = Date.now();
     const shownAt = now - 3 * 60 * 60 * 1000;
@@ -279,12 +313,14 @@ describe('the failure cases (the design, m03)', () => {
     expect(offer.reply).toBe('other');
     expect(excerpt(1, SESSION)).toMatchObject({ reply: 'other', late: true });
     setExternalSessionOwner(SESSION);
+    // Decision 1901: words answering a showing older than two hours may answer something else, so
+    // the decision records as the agent's judgment of them, never as the operator's approval.
     const result = await rbookDecisions({ action: 'record', fromDraft: 'P1', projectRoot });
-    expect(result.error?.code).toBe('APPROVAL_REQUIRED');
-    expect(recorded('P1')).toBeUndefined();
+    expect(result.error).toBeUndefined();
+    expect(recorded('P1')).toEqual({ approval_mode: 'agent-judged', approval_words: RENAME_ASIDE });
   });
 
-  it('a draft carried past a harness turn still binds only as other', async () => {
+  it('a draft carried past a harness turn takes no evidence from words that answered a later question', async () => {
     await start();
     await stop(proposing(DRAFT));
     await say(
@@ -292,10 +328,14 @@ describe('the failure cases (the design, m03)', () => {
     );
     await stop('The background test run passed. Shall I delete the scratch branch now?');
     const offer = await say('yes.\n\nAlso, can we rename the project folder sometime soon?');
+    // The offer still names P1 so the agent shows it again, but the operator's words answered the
+    // branch question, so P1 gets no evidence and cannot be recorded on them (critic round 2).
     expect(offer).toMatch(/P1 \(decision\) was shown before your last reply/);
     expect(offer).toContain('Unless a recorded decision already answers it,');
     expect(offer).toContain('drafts settle --draft P<n> --decision N');
-    expect(excerpt(1)).toMatchObject({ reply: 'other' });
+    expect(excerpt(1)).toBeNull();
+    expect((await dispatch('P1')).isError).toBe(true);
+    expect(recorded('P1')).toBeUndefined();
   });
 
   it('leaves the draft pending when the recording client cannot link the operator’s words', async () => {

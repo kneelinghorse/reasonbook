@@ -297,7 +297,9 @@ describe('pending drafts in the digest', () => {
       expect(text).toContain('\nFor a decision draft, read drafts list.');
       expect(text).toContain('If a recorded decision answers it');
       expect(text).toContain('settle with the command a reminder or a refusal prints');
-      expect(text).toContain('Unbound: get a named choice before recording');
+      // Decision 1901: an approval the hook could not link is recorded directly, never re-asked.
+      expect(text).toContain('Unbound: record an approved decision without fromDraft');
+      expect(text).not.toContain('named choice');
     }
   );
 
@@ -339,9 +341,9 @@ describe('pending drafts in the digest', () => {
     expect(text.length).toBeLessThanOrEqual(4000);
     expect(text).toMatch(/Pending drafts:[\s\S]*P3 \[decision\]/);
     expect(text).toContain('P4 [constraint]');
-    expect(text).toContain(
-      'Reply “I approve this decision:” followed by the full choice. Should I record this decision?'
-    );
+    // Decision 1901: the digest asks the plain question; the operator never retypes the choice.
+    expect(text).toContain('"Should I record this decision?"; a yes approves it.');
+    expect(text).not.toContain('I approve this decision:');
     expect(text).not.toContain('Name each as "draft P<n>"');
     expect(text.endsWith('end with Would record: <decision>.')).toBe(true);
   });

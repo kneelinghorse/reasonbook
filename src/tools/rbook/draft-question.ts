@@ -5,35 +5,34 @@ import { DRAFT_TEXT_MAX, type DraftKind, type DraftReply } from './draft-grammar
 import { classifyReply, PLAIN_REPLY_MAX } from './draft-reply';
 import { EXCERPT_MAX } from './draft-runtime-excerpts';
 
-const QUESTIONS: Readonly<Record<DraftKind, string>> = {
+/** Decision 1901: the question an agent asks. The operator's plain yes to it is the approval. */
+export const DRAFT_QUESTIONS: Readonly<Record<DraftKind, string>> = {
   decision: 'Should I record this decision?',
   constraint: 'Should I record this constraint?',
   rule: 'Should I make this a standing rule?',
   profile: 'Should I add this to your operator profile?',
 };
 
-function namedQuestion(kind: DraftKind): string {
-  return `Reply “I approve this ${kind}:” followed by the full choice. ${QUESTIONS[kind]}`;
+/** 4.13.0 and 4.14.0 told agents to ask the operator to retype the choice; agents may still send it. */
+function legacyNamedQuestion(kind: DraftKind): string {
+  return `Reply “I approve this ${kind}:” followed by the full choice. ${DRAFT_QUESTIONS[kind]}`;
 }
 
-export const DRAFT_QUESTIONS: Readonly<Record<DraftKind, string>> = {
-  decision: namedQuestion('decision'),
-  constraint: namedQuestion('constraint'),
-  rule: namedQuestion('rule'),
-  profile: namedQuestion('profile'),
-};
-
-/** Both generations of the question require the same evidence of approval. */
+/** Either generation of the question shows its choice, so the operator's answer binds to it. */
 export function draftQuestionKind(line: string): DraftKind | undefined {
-  return (Object.keys(QUESTIONS) as DraftKind[]).find(
-    (kind) => line === QUESTIONS[kind] || line === DRAFT_QUESTIONS[kind]
+  return (Object.keys(DRAFT_QUESTIONS) as DraftKind[]).find(
+    (kind) => line === DRAFT_QUESTIONS[kind] || line === legacyNamedQuestion(kind)
   );
 }
 
 // Accept exactly two plain paragraphs in the current reply. A digest headline or a quoted
 // example is insufficient evidence of the full choice the operator was asked to approve.
 const QUESTION_REPLY_MAX =
-  DRAFT_TEXT_MAX + 4 + Math.max(...Object.values(DRAFT_QUESTIONS).map((line) => line.length));
+  DRAFT_TEXT_MAX +
+  4 +
+  Math.max(
+    ...(Object.keys(DRAFT_QUESTIONS) as DraftKind[]).map((k) => legacyNamedQuestion(k).length)
+  );
 
 export function visibleQuestion(reply: string | undefined) {
   if (!reply || reply.length > QUESTION_REPLY_MAX) return;
@@ -79,12 +78,12 @@ export function namedApprovalTarget<T extends { readonly kind: DraftKind; readon
 
 // A short affirmative followed by a full stop and only the complete numeric setting.
 // A single quote inside an approval word (such as "that's good") is not quotation.
-// Only these complete count or duration units have a shorthand. A new unit, modifier
-// or trailing clause needs a full named choice, even if the operator repeated it exactly.
+// Only these complete count or duration units have a shorthand. A new unit, modifier or
+// trailing clause is not this shorthand; the operator's plain yes approves the shown setting.
 const SETTING =
   /^(\d+ (?:(?:critic |review )?rounds?|(?:review )?pass(?:es)?|attempts?|retry|retries|(?:second|minute|hour|day|week|month|year)s?))[.!…]*$/;
 // The shorthand omits its subject, so only these complete standing-setting labels
-// identify a choice. An unfamiliar or qualified label requires the full typed choice.
+// identify a choice. An unfamiliar or qualified label has no shorthand; a plain yes approves it.
 const SETTING_LABELS = new Set([
   'plan critics',
   'review budget',

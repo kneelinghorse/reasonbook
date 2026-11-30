@@ -74,7 +74,7 @@ function draftEntry(draft: DraftRow, role: Role): Entry {
     return { compact: text, expand: () => text };
   }
   const reminder = role !== 'bound';
-  const ask = reminder ? `${ASK_IF_OPEN} ask the operator to name the choice they approve.` : '';
+  const ask = reminder ? `${ASK_IF_OPEN} ask once in plain words; a yes approves it.` : '';
   return {
     id: draft.id,
     canSettle: reminder && draft.kind === 'decision',
@@ -88,11 +88,11 @@ function draftEntry(draft: DraftRow, role: Role): Entry {
       const prefix = role === 'bound' && maxExcerpt === 300 ? `Reasonbook draft ${target}:` : head;
       let text = `${prefix} "${excerpt(draft.text, maxExcerpt)}".${KIND_NOTE[draft.kind] ?? ''}${sources}${outside}`;
       if (reminder) {
-        text += `${ASK_IF_OPEN} use drafts list and send only the full text, a blank line and "${DRAFT_QUESTIONS[draft.kind]}".`;
+        text += `${ASK_IF_OPEN} use drafts list and send only the full text, a blank line and "${DRAFT_QUESTIONS[draft.kind]}"; a yes approves it.`;
         text +=
           draft.kind === 'decision'
-            ? ' If unbound, require a named choice before recording without fromDraft.'
-            : ' If unbound, ask for the kind and full choice again.';
+            ? ' If the operator approved it and it is unbound, record it without fromDraft. Never ask them to retype it.'
+            : ' If unbound, show it again with that question. Never ask them to retype it.';
       }
       return text;
     },
@@ -115,8 +115,22 @@ function instruction(
     const exact = bound[0].kind === 'decision' ? '' : 'Use the standing draft’s exact words. ';
     return `${exact}The operator’s message is a plain approval of ${targets}: record it now with rbook_decisions(action="record", fromDraft="${targets}").${bound[0].kind === 'decision' ? ' A record that adds to the draft reads agent-judged.' : ''}`;
   }
-  const answer = reply === 'question' ? 'Answer the question. ' : '';
-  return `${answer}Leave ${targets} pending. If the operator amends a choice, propose the revised wording. Ask the operator to name the choice they approve before you record it.`;
+  // Decision 1901: the operator answers in their own way and never retypes a choice. Several
+  // drafts approved at once each record, as the agent's judgment of that one reply.
+  if (reply === 'approval')
+    return `The operator’s message approves ${targets} together: record each now with rbook_decisions(action="record", fromDraft="P<n>"); several at once read agent-judged.`;
+  // A question here is about the drafts (the reply grammar reads other questions as other), so
+  // it gets an answer and the line again; the operator's next plain yes approves it.
+  if (reply === 'question')
+    return `Answer the question. Leave ${targets} pending, and end with ${bound.length === 1 ? 'its Would record line' : 'their Would record lines'} again, revised if needed, so the operator's next reply can approve. Never ask them to restate or retype a choice.`;
+  const standing = bound.some((draft) => draft.kind !== 'decision')
+    ? ' A constraint, rule or profile line needs a plain yes: end your reply with its Would record line again, revised if needed.'
+    : '';
+  // With only standing lines bound, the server refuses this reply, so no record is offered.
+  const record = bound.some((draft) => draft.kind === 'decision')
+    ? `If this message approves ${targets} as drafted, record with fromDraft (agent-judged); if it amends one, record the amended choice without fromDraft; otherwise leave it pending.`
+    : `Leave ${targets} pending.`;
+  return `${record} Never ask the operator to restate or retype a choice.${standing}`;
 }
 
 /** Reserve the small entries before expanding any one excerpt or evidence list. */

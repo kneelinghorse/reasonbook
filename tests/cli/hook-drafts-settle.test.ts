@@ -153,7 +153,8 @@ describe('a taught settle answers the draft at Stop (#1810)', () => {
       approval_mode: 'settled',
     });
     const next = context(await prompt('s-one', 'yes'));
-    expect(next).toContain('Still pending: P2'); // The new choice needs its own named answer.
+    // Decision 1901: the yes approves the new draft the settling reply showed, never the settled one.
+    expect(next).toContain('plain approval of P2: record it now');
     expect(next).not.toContain('P1');
     expect(context(await start('s-later'))).not.toContain('P1 [');
     expect(context(await prompt('s-later', 'continue with the parser'))).not.toContain('P1');
@@ -163,6 +164,23 @@ describe('a taught settle answers the draft at Stop (#1810)', () => {
     expect(again.success).toBe(false);
     expect(again.error?.code).toBe('DRAFT_NOT_PENDING');
     expect(`${again.error?.message} ${again.error?.suggestion}`).toContain(`d:${d}`);
+  });
+
+  it('the next "yes" approves the settling reply’s own new draft alone, and fromDraft records it approved', async () => {
+    // Decision 1901: a plain yes approves the drafts the agent's last reply showed. The settle took
+    // P1 out of that reply, so the yes reaches P2 alone, as the operator's own approval.
+    await start('s-one');
+    await stop('s-one', PROPOSAL);
+    const d = decision();
+    await stop('s-one', `Recorded as decision ${d}.\n\nSettled: P1 by decision ${d}\n${OTHER}`);
+    expect(context(await prompt('s-one', 'yes'))).toContain('plain approval of P2: record it now');
+    setExternalSessionOwner('s-one');
+    const recorded = await rbookDecisions({ action: 'record', fromDraft: 'P2', projectRoot });
+    expect(recorded.error).toBeUndefined();
+    expect([draft(1), draft(2)]).toEqual([
+      { outcome: 'answered', record_id: `d:${d}`, approval_mode: 'settled' },
+      expect.objectContaining({ outcome: 'approved', approval_mode: 'approved' }),
+    ]);
   });
 
   it('a settle that does not take effect leaves the draft pending, binds nothing to the next "yes", and is named', async () => {

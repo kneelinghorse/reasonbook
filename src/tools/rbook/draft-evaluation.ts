@@ -15,7 +15,7 @@ import {
   pendingDeclines,
   type StoredExcerpt,
 } from './draft-runtime';
-import { DRAFT_QUESTIONS, namedApprovalTarget, restatesStandingSetting } from './draft-question';
+import { namedApprovalTarget, restatesStandingSetting } from './draft-question';
 import { ERROR_FIELD_LIMIT } from './error-bounds';
 import { RBOOK_ERROR_CODES } from './errors';
 import {
@@ -40,7 +40,7 @@ export interface DraftEvaluation {
   readonly draft: DraftRow;
   readonly label: string;
   readonly mode: ApprovalMode;
-  /** The operator's named approval, retained verbatim. */
+  /** The operator's reply bound to the draft, as the hook kept it. */
   readonly words: string;
   /** s97-m12: the share of the draft's own subject the content holds (draftCoverage). */
   readonly coverage: number;
@@ -124,7 +124,7 @@ function approvalRequired(
     : '';
   let message = `Draft ${label} (${draft.kind}) was not recorded: ${why}`;
   let suggestion = (text: string) =>
-    `End a reply with "Would record (${draft.kind}): ${text}" (revised if needed), and ask for “I approve this ${draft.kind}:” followed by the full choice.${codexRemedy}`;
+    `Ask whether to record it, then end your reply with "Would record (${draft.kind}): ${text}" (revised if needed); the operator's plain yes approves it. Never ask them to retype it.${codexRemedy}`;
   if (draft.kind === 'decision') {
     const verb = `drafts settle --draft ${label} --decision N`;
     const prefix = 'If a recorded decision already answers it, try ';
@@ -140,7 +140,7 @@ function approvalRequired(
         ? ' Use the exact root on this answer’s Project: line, shell-quoted.'
         : ' Use the exact project root, shell-quoted.';
     }
-    message += ` If settlement refuses, leave the draft pending until it expires. For a choice still open, read the full text with drafts list. Send it, a blank line and "${DRAFT_QUESTIONS.decision}". If unbound, get a named choice before recording without fromDraft.`;
+    message += ` If settlement refuses, leave the draft pending until it expires. If the operator approved the choice, record it without fromDraft; if it is still open, ask once in plain words. Never ask them to name or retype it.`;
     suggestion = (text) =>
       `${prefix}${remedy}.${codexRemedy}${text ? ` Choice begins "${text}".` : ''}`;
   }
@@ -305,30 +305,48 @@ export function evaluateDraft(
           suggestion: cutRemedy,
         },
       };
-    if (!excerpt || !namesApprovedDraft(excerpt, draft))
+    // Decision 1901: the operator's reply to the drafts just shown is the evidence; nobody retypes
+    // a choice. A decision records on any bound reply, as the agent's judgment of it unless that was
+    // a timely plain yes to this draft alone (or named it) and the record states the draft exactly.
+    // A constraint, rule or profile line reaches every later session, so it needs a timely plain yes.
+    if (!excerpt)
       return {
         ok: false,
         error: approvalRequired(
           draft,
           label,
-          'this conversation has no current operator approval naming that choice.',
+          'the operator has not answered it in this conversation within the last two hours.',
           path.resolve(client.path, '../../..')
         ),
       };
-    if (draft.kind !== 'decision' && excerpt.late)
+    // The offer has the agent answer a question about the draft and leave it pending, so the
+    // question approves nothing: the operator's next reply decides.
+    if (excerpt.reply === 'question')
       return {
         ok: false,
         error: approvalRequired(
           draft,
           label,
-          `the earlier approval of this ${draft.kind} arrived late.`,
+          'the operator asked about it; answer the question and end with its Would record line again, so their next reply can approve it.',
           path.resolve(client.path, '../../..')
         ),
       };
+    const plain = excerpt.reply === 'approval' && !excerpt.late;
+    if (draft.kind !== 'decision' && !plain)
+      return {
+        ok: false,
+        error: approvalRequired(
+          draft,
+          label,
+          excerpt.late
+            ? `the operator's approval of this ${draft.kind} arrived late.`
+            : `a ${draft.kind} is written only on the operator's plain yes, and their reply was not one.`,
+          path.resolve(client.path, '../../..')
+        ),
+      };
+    const single = plain && (excerpt.windowSize === 1 || namesApprovedDraft(excerpt, draft));
     const mode: ApprovalMode =
-      !excerpt.late && (draft.kind !== 'decision' || draft.text === content)
-        ? 'approved'
-        : 'agent-judged';
+      single && (draft.kind !== 'decision' || draft.text === content) ? 'approved' : 'agent-judged';
     return { ok: true, value: { draft, label, mode, words: excerpt.message, coverage } };
   } finally {
     runtime?.close();

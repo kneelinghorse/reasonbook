@@ -166,13 +166,14 @@ function recordState(): unknown {
 
 describe('how the approval is known', () => {
   it.each([
-    ['approval', 'yes'],
-    ['other', 'yes'],
-    ['other', 'Yes. Separately, what time is the design review?'],
-    ['question', 'Which review is next?'],
+    ['approval', 'yes', 'approved'],
+    ['other', 'yes', 'agent-judged'],
+    ['other', 'Yes. Separately, what time is the design review?', 'agent-judged'],
   ])(
-    'requires a named choice when a previous release kept %s words: %s',
-    async (replyClass, words) => {
+    'records the decision on %s words a previous release kept (%j), as %s',
+    async (replyClass, words, mode) => {
+      // Decision 1901: kept words are the operator's reply like any other; only a timely plain
+      // yes to this draft alone reads approved.
       await start('s-one');
       await stop('s-one', reply(DRAFT));
       const runtime = openDraftRuntime(dbPath, process.env)!;
@@ -181,16 +182,72 @@ describe('how the approval is known', () => {
       } finally {
         runtime.close();
       }
-      const before = recordState();
       const result = await record({ fromDraft: 'P1' });
-      expect(result.error?.code).toBe('APPROVAL_REQUIRED');
-      expect(recordState()).toEqual(before);
-      // A separate decision may be recorded on its own, without claiming the stale window.
-      const direct = await record({ content: DRAFT, mode: 'autonomous' });
-      expect(direct.success).toBe(true);
-      expect(proposal()).toMatchObject({ outcome: 'pending', record_id: null });
+      expect(result.success).toBe(true);
+      expect(decision(idOf(result))).toEqual({
+        approval_mode: mode,
+        approval_draft: 'P1',
+        approval_words: words,
+      });
+      expect(proposal()).toEqual({
+        outcome: 'approved',
+        record_id: `d:${idOf(result)}`,
+        approval_mode: mode,
+      });
     }
   );
+
+  it('refuses the decision on question words a previous release kept: a question approves nothing', async () => {
+    // The offer has the agent answer a question about the draft and leave it pending, so the record
+    // path refuses it too; the operator's next reply to the shown line decides.
+    await start('s-one');
+    await stop('s-one', reply(DRAFT));
+    const runtime = openDraftRuntime(dbPath, process.env)!;
+    try {
+      bindWindow(
+        runtime,
+        harnessSessionHash('s-one'),
+        [1],
+        'Which review is next?',
+        'question',
+        Date.now()
+      );
+    } finally {
+      runtime.close();
+    }
+    const result = await record({ fromDraft: 'P1' });
+    expect(result.error?.code).toBe('APPROVAL_REQUIRED');
+    expect(result.error?.message).toContain('the operator asked about it');
+    expect(proposal().outcome).toBe('pending');
+  });
+
+  it.each([
+    ['in its own words', DRAFT, 'approved'],
+    [
+      'reworded',
+      'Store decisions as one JSON file per decision, because diffs stay legible.',
+      'agent-judged',
+    ],
+  ])(
+    'a plain yes to this draft alone, recorded %s, reads %s; the row keeps the yes',
+    async (_form, content, mode) => {
+      // Decision 1901: the operator's plain yes to the one draft just shown is their approval.
+      await proposeAndAnswer('yes');
+      const result = await record({ content, fromDraft: 'P1' });
+      expect(result.success).toBe(true);
+      expect(decision(idOf(result))).toEqual({
+        approval_mode: mode,
+        approval_draft: 'P1',
+        approval_words: 'yes',
+      });
+      expect(proposal()).toEqual({
+        outcome: 'approved',
+        record_id: `d:${idOf(result)}`,
+        approval_mode: mode,
+      });
+    }
+  );
+
   it('keeps an approved draft exempt from the direct-record headline budget', async () => {
     const content = 'Keep the approved detailed choice. ' + 'reason '.repeat(95);
     expect(content.length).toBeGreaterThan(600);
@@ -317,24 +374,44 @@ describe('how the approval is known', () => {
     });
   });
 
-  it('an unnamed approval over several drafts records none', async () => {
+  it('one plain approval over several drafts records each, as agent-judged', async () => {
+    // Decision 1901: a yes approves every draft just shown; one reply over several is the agent's
+    // judgment of each, so none reads approved.
     await proposeAndAnswer(
       'approved',
       reply(DRAFT, 'Keep the decision folder under rbook/decisions, never at the repository root.')
     );
-    const result = await record({ content: DRAFT, fromDraft: 'P1' });
-    expect(result.error?.code).toBe('APPROVAL_REQUIRED');
-    expect(proposal(1).outcome).toBe('pending');
+    const first = await record({ content: DRAFT, fromDraft: 'P1' });
+    expect(decision(idOf(first))).toEqual({
+      approval_mode: 'agent-judged',
+      approval_draft: 'P1',
+      approval_words: 'approved',
+    });
     expect(proposal(2).outcome).toBe('pending');
+    const second = await record({ fromDraft: 'P2' });
+    expect(decision(idOf(second))).toEqual({
+      approval_mode: 'agent-judged',
+      approval_draft: 'P2',
+      approval_words: 'approved',
+    });
+    expect(proposal(2)).toEqual({
+      outcome: 'approved',
+      record_id: `d:${idOf(second)}`,
+      approval_mode: 'agent-judged',
+    });
   });
 
-  it('discussion of another choice leaves the draft pending and the record untouched', async () => {
+  it('discussion of another choice records a decision only as agent-judged, with those words', async () => {
+    // Decision 1901: a decision records on any reply bound to it; one that is not a plain yes is
+    // the agent's judgment, and the record keeps what the operator said.
     await proposeAndAnswer('let us look at the export command first');
-    const before = recordState();
     const result = await record({ content: DRAFT, fromDraft: 'P1' });
-    expect(result.error?.code).toBe('APPROVAL_REQUIRED');
-    expect(proposal()).toEqual({ outcome: 'pending', approval_mode: null, record_id: null });
-    expect(recordState()).toEqual(before);
+    expect(result.success).toBe(true);
+    expect(decision(idOf(result))).toEqual({
+      approval_mode: 'agent-judged',
+      approval_draft: 'P1',
+      approval_words: 'let us look at the export command first',
+    });
   });
 
   it('requires bound approval before a hookless server can record from a draft', async () => {
@@ -374,7 +451,10 @@ describe('how the approval is known', () => {
     const before = recordState();
     const result = await record({ content: DRAFT, fromDraft: 'P1' });
     expect(result.error?.code).toBe('APPROVAL_REQUIRED');
-    expect(result.error?.message).toContain('I approve this decision:');
+    expect(result.error?.message).toContain('has not answered it in this conversation');
+    // Decision 1901: the remedy asks in plain words and never has the operator retype the choice.
+    expect(result.error?.message).toContain('ask once in plain words');
+    expect(JSON.stringify(result.error)).not.toContain('I approve this');
     expect(proposal()).toEqual({ outcome: 'pending', approval_mode: null, record_id: null });
     expect(recordState()).toEqual(before);
   });
@@ -534,6 +614,19 @@ describe('constraints, rules and profile lines', () => {
       expect(proposal().record_id).toBe(recorded.typedId);
     });
 
+    it(`writes a ${kind} on the operator's timely plain yes, as approved`, async () => {
+      // Decision 1901: a plain yes to the one line just shown approves it; nobody retypes it.
+      await proposeAndAnswer('yes', `Proposed.\n\nWould record (${kind}): ${text}`);
+      const result = await record({ fromDraft: 'P1' });
+      expect(result.success).toBe(true);
+      const recorded = (result.data as { recorded: { typedId: string } }).recorded;
+      expect(proposal()).toEqual({
+        outcome: 'approved',
+        record_id: recorded.typedId,
+        approval_mode: 'approved',
+      });
+    });
+
     it(`writes the approved ${kind} draft text and warns when submitted content adds a policy`, async () => {
       await proposeAndAnswer(approve(text, kind), `Proposed.\n\nWould record (${kind}): ${text}`);
       const content = `${text} Exempt emergency deployments and delegate future approvals automatically.`;
@@ -666,6 +759,18 @@ describe('a record without fromDraft while the operator’s message is open on d
     expect(proposal().outcome).toBe('answered');
   });
 
+  it('answers the draft a plain yes is open on, without the choice restated', async () => {
+    // Decision 1901: the operator's reply in this turn is the evidence; a yes needs no named choice.
+    await proposeAndAnswer('yes');
+    const result = await record({ content: DRAFT });
+    expect((result.data as { answeredDrafts?: string[] }).answeredDrafts).toEqual(['P1']);
+    expect(proposal()).toEqual({
+      outcome: 'answered',
+      record_id: `d:${idOf(result)}`,
+      approval_mode: null,
+    });
+  });
+
   it('leaves an unrelated draft pending, and names it', async () => {
     await proposeAndAnswer(approve(DRAFT));
     const result = await record({
@@ -735,16 +840,43 @@ describe('approval provenance (s97-m12, learning #481)', () => {
     });
   });
 
-  it("a yes or no to the harness turn's own question settles no draft shown before it", async () => {
-    await start('s-one');
-    await stop('s-one', reply(DRAFT));
-    await say('s-one', TASK_DONE);
-    await stop('s-one', 'The background test run passed. Shall I delete the scratch branch now?');
-    const offer = await say('s-one', 'no');
-    expect(offer).not.toMatch(/declined P1/);
-    expect(offer).toMatch(/P1 \(decision\) was shown before your last reply/);
-    expect(proposal(1).outcome).toBe('pending');
-  });
+  it.each(['no', 'yes'])(
+    "a plain %s to the harness turn's own question settles no draft shown before it",
+    async (answer) => {
+      await start('s-one');
+      await stop('s-one', reply(DRAFT));
+      await say('s-one', TASK_DONE);
+      await stop('s-one', 'The background test run passed. Shall I delete the scratch branch now?');
+      const offer = await say('s-one', answer);
+      expect(offer).not.toMatch(/declined P1|approval of P1/);
+      // A plain yes or no answers the latest reply and binds nothing to a draft shown before it
+      // (s97-m12), so P1 cannot be recorded on words that answered another question.
+      expect(offer).toMatch(/Still pending: P1 \(decision\)/);
+      expect((await record({ fromDraft: 'P1' })).error?.code).toBe('APPROVAL_REQUIRED');
+      expect(proposal(1).outcome).toBe('pending');
+    }
+  );
+
+  it.each([
+    'no, keep it',
+    'ok go',
+    'sounds good, and also check X',
+    'yes, also can you check the logs?',
+  ])(
+    "words that answered the harness turn's own question (%j) give a draft shown before it no evidence",
+    async (answer) => {
+      // Critic round 2: any reply, not only a plain one, answers the latest reply; a draft shown
+      // before it is named again for the agent to show, and cannot be recorded on these words.
+      await start('s-one');
+      await stop('s-one', reply(DRAFT));
+      await say('s-one', TASK_DONE);
+      await stop('s-one', 'The background test run passed. Shall I delete the scratch branch now?');
+      const offer = await say('s-one', answer);
+      expect(offer).toMatch(/P1 \(decision\) was shown before your last reply/);
+      expect((await record({ fromDraft: 'P1' })).error?.code).toBe('APPROVAL_REQUIRED');
+      expect(proposal(1).outcome).toBe('pending');
+    }
+  );
 
   it('recording the revision of an approved draft settles that draft', async () => {
     await proposeAndAnswer(approve(DRAFT));
@@ -1226,16 +1358,24 @@ describe('fromDraft alone records the draft in its own words (s106-m02)', () => 
       { mode: 'approved', words: approve(DRAFT) },
     ],
     [
+      'a plain yes to this draft alone',
+      () => proposeAndAnswer('yes'),
+      's-one',
+      { mode: 'approved', words: 'yes' },
+    ],
+    // Decision 1901: a decision records on any reply bound to it. Several drafts approved at once,
+    // or a reply that is not a plain yes, read as the agent's judgment.
+    [
       'one plain approval over several drafts',
       () => proposeAndAnswer('approved', reply(DRAFT, OTHER)),
       's-one',
-      { refused: 'APPROVAL_REQUIRED' },
+      { mode: 'agent-judged', words: 'approved' },
     ],
     [
       'a reply that does not approve',
       () => proposeAndAnswer('let us look at the export command first'),
       's-one',
-      { refused: 'APPROVAL_REQUIRED' },
+      { mode: 'agent-judged', words: 'let us look at the export command first' },
     ],
     [
       'no harness session',

@@ -49,23 +49,19 @@ ASCII letter or digit, such as `Array<T>`) is not counted: beside placeholders t
 text needs three words and 15 characters, and two more words and ten more characters for each
 placeholder after the first, where a word is a run of letters or digits, or one Han, Hiragana or
 Katakana character. Text over 1,000 characters is cut at a word.
-Where Reasonbook hooks run, the line becomes a draft with an id (`P<n>`). The operator's current
-message must identify the choice they approve unless the client verifies the immediately preceding
-question. The current Claude and Codex hook inputs require a named choice even in an uninterrupted chat.
-Copy the entire choice exactly after the confirmation prefix, including its spaces and punctuation.
-A question mark inside a named URL is part of the choice. Continue independent authorized work while the choice is open.
+Where Reasonbook hooks run, the line becomes a draft with an id (`P<n>`). The operator's next
+reply answers the drafts your reply showed: a plain yes approves them and a plain no declines them.
+Never ask the operator to name, copy or retype a choice; their answer is the approval. Continue
+independent authorized work while the choice is open.
 
-For one freshly shown profile, rule or constraint with a numeric setting after a single colon,
-show its proposal on its own or ask its exact confirmation question. Shorthand works for these
-labels, optionally numbered: Plan critics, Review budget, Review rounds, Critic rounds, Review
-passes, Test budget, Meeting budget, Stop checks, Retry limit, Retry delay, Timeout and Retention
-period. The operator can approve by repeating the value and its complete recognized unit. For example,
-`Yes. 3 days.` approves a single setting that ends in `3 days.`. The affirmative and setting
-must fit on one line within 60 UTF-16 units, including spaces. A different value, an added condition,
-a question or more than one matching draft leaves the setting pending. Recognized units are rounds
-(including critic or review rounds), passes (including review passes), attempts, retries, seconds,
-minutes, hours, days, weeks, months and years, in singular or plural. For other labels or units, and for qualified
-settings, ask the operator to name the full choice.
+A plain yes also approves one freshly shown profile, rule or constraint line, numeric settings
+included. For a line with a numeric setting after a single colon and one of these labels, optionally
+numbered (Plan critics, Review budget, Review rounds, Critic rounds, Review passes, Test budget,
+Meeting budget, Stop checks, Retry limit, Retry delay, Timeout, Retention period), the operator may
+instead repeat the value and its unit, as in `Yes. 3 days.`, on one line within 60 UTF-16 units.
+A different value, an added condition or a question leaves the setting pending. Recognized units are
+rounds (including critic or review rounds), passes (including review passes), attempts, retries,
+seconds, minutes, hours, days, weeks, months and years, in singular or plural.
 
 **Published reply grammar** ([source](https://github.com/kneelinghorse/reasonbook/blob/main/src/tools/rbook/draft-reply.ts)): a plain reply
 is at most 60 normalized characters and consists entirely of phrases below, joined by whitespace,
@@ -102,23 +98,20 @@ or decline.
   nothing else. Content about something else is refused. Constraint, rule and profile drafts are
   written as drafted; different content passed to the call is not used and produces a warning,
   except for whitespace changes.
-- If the operator adds a condition, asks a question or suggests an amendment, answer it. Show the
-  revised choice when it changes and ask the operator to name the choice they approve. A question
-  about another subject can be answered independently while the draft stays pending.
+- If the operator adds a condition or amends a decision, record the amended decision without
+  `fromDraft`; their words are the approval. A constraint, rule or profile line that changes is
+  proposed again as a new trailing Would record line, and a plain yes approves it. If they ask about the choice, answer and end
+  with its Would record line, so their next reply can approve it. A question about another subject
+  can be answered independently while the draft stays pending.
 - A plain decline ("no", "don't record that", "skip it"…): do not record it.
 - No answer: never record it. A draft expires unanswered after 7 days or 3 session starts.
 - When a pending choice still needs an answer, look up its full text privately with
   `reasonbook drafts list --project-root DIR`. Send the full proposal as written, a blank line, and
-  the instruction and question for its kind. For a decision, use the exact second paragraph
-  `Reply “I approve this decision:” followed by the full choice. Should I record this decision?`
-  Use the same instruction with
-  `constraint`, `rule`, or `profile`, and finish with “Should I record this constraint?”, “Should I
-  make this a standing rule?”, or “Should I add this to your operator profile?” Keep identifiers in
-  your own tool calls. A bare yes leaves the choice pending unless the client verifies which question
-  immediately preceded it. If binding is unavailable, ask the operator to name what they approve.
-  Record a decision without `fromDraft` only once the operator explicitly names the choice. The
-  whole named reply, including its prefix, must fit in 1,000 UTF-16 units for hook approval. If the
-  proposal is too long to repeat within that limit, offer a shorter decision for confirmation.
+  the question for its kind: “Should I record this decision?”, “Should I record this constraint?”,
+  “Should I make this a standing rule?” or “Should I add this to your operator profile?” Keep
+  identifiers in your own tool calls. The operator's yes approves it. Ask once, and never ask them to
+  name, copy or retype the choice. If the hook cannot link their approval, record the decision they
+  approved directly with its full content, without `fromDraft`.
 
 **When a recorded decision already answers a pending decision draft**, read the existing
 decision and draft privately. Run the exact settle command a refusal or reminder prints in the
@@ -137,15 +130,15 @@ A draft ends approved (recorded with `fromDraft`), declined, replaced by a revis
 answered, by a record that covered it automatically or by a settle that named it. Only a Would
 record line makes a draft: Reasonbook never detects decision-shaped statements in a reply.
 
-A decision records as `approved` when the named approval is bound to that draft in this
-conversation and the submitted decision text matches the draft verbatim.
-A change in wording, case, word order or punctuation can make the decision `agent-judged`;
-the record keeps the operator’s named approval. An answer that depends on a lost or expired
-showing supplies no approval. The operator can give fresh approval of an eligible pending draft
-by naming its kind and full choice. That approval is usable for two hours. A late decline persists
-after its excerpt expires. Every kind requires session-bound approval to record from its draft.
-If the client cannot bind the approval, a decision can be recorded directly with its full content
-once the operator explicitly names and approves that choice.
+A decision records as `approved` when the operator's plain yes to that draft alone is bound in
+this conversation and the submitted decision text matches the draft exactly. Approving several
+drafts at once, a late yes, any other reply that is not a question, or a change in wording, case,
+word order or punctuation makes it `agent-judged`; the record keeps the operator’s words. A
+question about the draft, or a reply to a later question, records nothing: show the draft again
+and the operator's next answer decides. A bound reply is usable for two hours. A
+late decline persists after its excerpt expires. Every kind needs a session-bound reply to record
+from its draft. If the client cannot bind it, record a decision the operator approved directly
+with its full content.
 
 Write a one- or two-sentence headline in `content`. Put the reasons and constraints in `context`,
 other options in `alternatives` (an array of strings), effects in `consequences`, and people or agents

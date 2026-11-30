@@ -31,7 +31,7 @@ export { draftStoreKey };
  *
  * WHAT A REPLY SHOWED (the plan critic, B1). Stop records the drafts the reply just put to the
  * operator: the ones its Would record lines created or repeated, and pending ones it named by id.
- * The next message can discuss or decline those drafts. Approval identifies a single named choice.
+ * The next message approves, discusses or declines those drafts (decision 1901: a yes is enough).
  *
  * THE SESSION MATCH IS THE LOOKUP. Words stored under one session can only be found by a lookup
  * under that session, so a recording server linked to another conversation (or to none) finds

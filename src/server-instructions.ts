@@ -28,7 +28,7 @@ export const SERVER_INSTRUCTIONS_LEVELS =
  */
 export const SERVER_INSTRUCTIONS_PROPOSALS =
   'When a choice is the operator’s to make (scope, cost, outside commitments, their ' +
-  'preferences), ask them to name the choice. End with Would record: <decision and reason>. ' +
+  'preferences), ask in plain words; their yes approves. End with Would record: <decision and reason>. ' +
   'Record their choice, with fromDraft for a linked approval. Record choices in your own remit directly.';
 
 export const SERVER_INSTRUCTIONS = `${SERVER_INSTRUCTIONS_LOOP}\n\n${SERVER_INSTRUCTIONS_LEVELS}\n\n${SERVER_INSTRUCTIONS_PROPOSALS}`;

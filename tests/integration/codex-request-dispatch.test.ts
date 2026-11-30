@@ -514,10 +514,15 @@ describe.each(['claude', 'codex'] as const)('%s standing-setting restatement', (
 describe.each(['claude', 'codex'] as const)('%s verbatim decision approval', (harness) => {
   const files = 'Save the export to `weekly  report.csv`';
   const url = 'Fetch reports from https://reports.example.test/export?format=weekly';
+  // These choices hold characters (a URL's "?" and "=", backticks) the question form's statement
+  // grammar does not accept, so the hooks see no showing of P1 in that reply. A plain yes then
+  // answers the latest reply and binds nothing to the earlier-shown P1, a near-miss named reply
+  // binds nothing either, and only the exact named choice records it approved (decision 1901: the
+  // agent records an approved decision directly rather than asking anyone to retype it).
   it.each([
     ['filename', files, [files.replace('  ', ' '), files + '.']],
     ['URL', url, [url.replace('weekly', 'daily'), url + '.']],
-  ] as const)('preserves the %s and requires the exact choice', async (_kind, choice, altered) => {
+  ] as const)('preserves the %s; a near miss never approves', async (_kind, choice, altered) => {
     const session = `${harness}-verbatim`;
     const send = (event: string, fields: Record<string, unknown>) =>
       hook(event, session, fields, harness);
@@ -527,13 +532,24 @@ describe.each(['claude', 'codex'] as const)('%s verbatim decision approval', (ha
         { action: 'record', projectRoot: project, fromDraft: 'P1' },
         harness === 'codex' ? meta(project, session) : undefined
       );
+    // How a fromDraft record would read now, without writing it.
+    const judged = async () => {
+      const reader = (await RbookDatabaseClient.create({ dbPath, readonly: true })).data!;
+      setExternalSessionOwner(session);
+      try {
+        return evaluateDraft(reader, 'P1', choice, process.env, Date.now());
+      } finally {
+        reader.close();
+        setExternalSessionOwner(null);
+      }
+    };
     const draft = () => rows('SELECT text, outcome, approval_mode, record_id FROM proposals');
     const pending = [{ text: choice, outcome: 'pending', approval_mode: null, record_id: null }];
     await send('session-start', { source: 'startup' });
     await send('stop', { last_assistant_message: `Would record: ${choice}` });
     expect(draft()).toEqual(pending);
     await send('stop', {
-      last_assistant_message: `${choice}\n\nReply “I approve this decision:” followed by the full choice. Should I record this decision?`,
+      last_assistant_message: `${choice}\n\nShould I record this decision?`,
     });
     const named = (text: string) => `I approve this decision: ${text}`;
     for (const [index, prompt] of ['yes', ...altered.map(named)].entries()) {
@@ -546,7 +562,7 @@ describe.each(['claude', 'codex'] as const)('%s verbatim decision approval', (ha
       } finally {
         runtime.close();
       }
-      expect((await record()).structuredContent.error?.code).toBe('APPROVAL_REQUIRED');
+      expect(await judged()).toMatchObject({ ok: false, error: { code: 'APPROVAL_REQUIRED' } });
       expect(rows('SELECT id FROM strategic_decisions')).toEqual([]);
       expect(draft()).toEqual(pending);
     }
@@ -605,7 +621,8 @@ it('binds hook-stored operator approval once, without a global owner override', 
   );
 });
 
-it('retains a known Codex conversation after its last showing is consumed without approval', async () => {
+// Decision 1901: a yes to the question approves its draft; the conversation stays known until it ends.
+it('retains a known Codex conversation after a yes answers its last showing', async () => {
   // A startup before the first draft intentionally leaves the start counter untouched.
   await offer('codex-one');
   await hook('stop', 'codex-one', {
@@ -621,10 +638,10 @@ it('retains a known Codex conversation after its last showing is consumed withou
     runtime.close();
   }
   const args = { action: 'record', fromDraft: 'P1' };
-  expect((await invoke('rbook_decisions', args, meta())).structuredContent.error?.code).toBe(
-    'APPROVAL_REQUIRED'
-  );
-  expect(rows('SELECT id FROM strategic_decisions')).toEqual([]);
+  expect((await invoke('rbook_decisions', args, meta())).structuredContent.success).toBe(true);
+  expect(
+    rows('SELECT decision_text, approval_mode, approval_words FROM strategic_decisions')
+  ).toEqual([{ decision_text: DRAFT, approval_mode: 'approved', approval_words: 'yes' }]);
   await hook('session-end', 'codex-one');
   const ended = openDraftRuntime(dbPath, process.env, { readonly: true })!;
   try {
@@ -634,7 +651,9 @@ it('retains a known Codex conversation after its last showing is consumed withou
   }
 });
 
-it('requires Codex to name the choice, including in the same uninterrupted conversation', async () => {
+// Decision 1901: the operator's yes approves the draft only in the conversation that was just
+// shown its question; another conversation, or a turn after it, binds nothing.
+it('approves on a Codex yes only in the conversation just shown the question', async () => {
   const ask = `${DRAFT}\n\nShould I record this decision?`;
   await offer('origin');
   await hook('session-start', 'codex-one', { source: 'startup' });
@@ -681,16 +700,10 @@ it('requires Codex to name the choice, including in the same uninterrupted conve
 
   await hook('stop', 'codex-one', { last_assistant_message: ask, turn_id: 'visible-question' });
   await hook('prompt', 'codex-one', { prompt: 'yes', turn_id: 'answer' });
-  expect((await invoke('rbook_decisions', args, meta())).structuredContent.error?.code).toBe(
-    'APPROVAL_REQUIRED'
-  );
-  expect(rows('SELECT id FROM strategic_decisions')).toEqual([]);
-  const named = `I approve this decision: ${DRAFT}`;
-  await hook('prompt', 'codex-one', { prompt: named, turn_id: 'named-choice' });
   expect((await invoke('rbook_decisions', args, meta())).structuredContent.success).toBe(true);
   expect(
     rows('SELECT decision_text, approval_mode, approval_words FROM strategic_decisions')
-  ).toEqual([{ decision_text: DRAFT, approval_mode: 'approved', approval_words: named }]);
+  ).toEqual([{ decision_text: DRAFT, approval_mode: 'approved', approval_words: 'yes' }]);
 });
 
 it.each([
@@ -729,10 +742,11 @@ it.each([
       `${remedyCommand()} drafts settle --draft P1 --decision N --project-root ${rootArg}`
     );
     expect(suggestion.match(/--project-root/g)).toHaveLength(1);
-    expect(message).toContain('I approve this decision:');
-    expect(message).toContain('Should I record this decision?');
+    // Decision 1901: the refusal never asks the operator to name or retype the choice.
+    expect(message).not.toContain('I approve this decision:');
+    expect(message).toContain('if it is still open, ask once in plain words');
     expect(suggestion.includes('one Codex conversation running')).toBe(codex);
-    expect(message).toContain('full text with drafts list');
+    expect(message).toContain('Never ask them to name or retype it.');
     expect(message).toContain('without fromDraft');
     if (length > 120) expect(message).toContain('exact root on this answer’s Project: line');
     expect(suggestion).toContain('Keep the project record');

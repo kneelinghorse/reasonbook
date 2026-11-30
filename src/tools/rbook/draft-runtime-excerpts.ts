@@ -3,7 +3,6 @@
 // ABOUTME: Late evidence remains conservative across old runtime schemas and old hook writers.
 import type Database from 'better-sqlite3';
 import type { DraftRuntime } from './draft-runtime';
-import { classifyReply } from './draft-reply';
 
 export const EXCERPT_TTL_MS = 2 * 60 * 60 * 1000;
 export const EXCERPT_MAX = 1000;
@@ -31,11 +30,12 @@ function has(runtime: DraftRuntime, table: string): boolean {
   );
 }
 
-/** Old hooks kept an unqualified yes as approval, or as other for late/carried drafts. */
+/**
+ * Decision 1901: the operator's plain yes to the drafts just shown is their approval, so stored
+ * words count whatever their class. Only an empty or missing message is no evidence.
+ */
 function usableWords(message: string): boolean {
-  return (
-    typeof message === 'string' && message.trim() !== '' && classifyReply(message) !== 'approval'
-  );
+  return typeof message === 'string' && message.trim() !== '';
 }
 
 /** Store words only. A late answer never grants a direct-record window. */
