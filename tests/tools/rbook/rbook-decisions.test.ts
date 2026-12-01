@@ -96,14 +96,15 @@ describe('rbook_decisions', () => {
 
   describe('RBOOK_DECISIONS_ACTIONS', () => {
     // s91-m04: `record` is the sixth — a decision written outside a session, with supersedes.
-    it('contains 7 actions', () => {
-      // s92-m08: show reads one decision in full by id.
-      expect(RBOOK_DECISIONS_ACTIONS).toHaveLength(7);
+    it('contains 8 actions', () => {
+      // s113-m05: reaffirm stamps a decision's review date through an explicit action.
+      expect(RBOOK_DECISIONS_ACTIONS).toHaveLength(8);
       expect([...RBOOK_DECISIONS_ACTIONS]).toEqual([
         'list',
         'search',
         'show',
         'update',
+        'reaffirm',
         'review',
         'batch_update',
         'record',

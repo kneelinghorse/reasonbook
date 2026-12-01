@@ -2,6 +2,32 @@
 
 All notable changes to Reasonbook (published as `@aquex/cmos-mcp` before 4.0.0) are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.15.0] — 2026-11-30
+
+Prompt recall marks archived decisions and decisions due for review, and superseded decisions
+point to their replacements. Your timely approval still counts when the agent repeats the same proposal.
+
+### Changed
+
+- Keyword search favors rarer terms in long queries and considers more matches before ranking.
+- The opener, context view, signals and review agree on records due for review. They honor the same
+  threshold of actual sprint closes (20 by default) and the 280-day review window. The opener shows
+  the due count and the review lists due rows oldest first, with source and citation facts.
+- A decision, like a learning, can be reaffirmed to stamp its review date. The review prints the
+  command for each row. Close-out reads and triages due rows explicitly, and ratification records
+  which earlier decisions a plan replaces.
+- Prompt recall marks archived decisions and decisions due for review. Showing a superseded
+  decision gives the replacement chain and the current decision or its new home. A reaffirmation
+  no longer counts as a new decision or learning in the weekly digest.
+
+### Fixed
+
+- Plain approvals such as “Sure, why not?” and “Why not? Go ahead.” approve the decision just
+  shown. A genuine question about the draft keeps it pending.
+- A missed draft reply clears the earlier approval words it would replace and keeps a decline
+  for retry. Repeating the same standing draft preserves a timely approval until its original expiry.
+- Read-only sender validation preserves the database's existing journal mode.
+
 ## [4.14.1] — 2026-11-30
 
 Your yes counts again. When an agent puts a choice to you, a plain yes or your answer approves it,

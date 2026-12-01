@@ -5,7 +5,14 @@ import Database from 'better-sqlite3';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { DraftRuntime } from './draft-runtime';
-import { EXCERPT_TTL_MS } from './draft-runtime-excerpts';
+import { EXCERPT_TTL_MS, readExcerpt } from './draft-runtime-excerpts';
+import { missedAfter } from './draft-runtime-loss';
+import {
+  draftTurnOrder,
+  recordShowingTurn,
+  SHOWING_ITEM,
+  stampDraftTurn,
+} from './draft-runtime-turns';
 import { runtimeDir } from './harness-session';
 import { safeDestination } from './local-telemetry';
 import { DRAFT_EXPIRY_DAYS, DRAFT_EXPIRY_STARTS } from './proposals';
@@ -32,37 +39,62 @@ export function setShown(
   ids: readonly number[],
   now: number,
   currentQuestion = false,
-  standingSetting = false
+  standingSetting = false,
+  sequence = draftTurnOrder()
 ): void {
-  if (currentQuestion || standingSetting) forgetShownAnswers(runtime, session, ids);
-  runtime.db
-    .prepare(
-      `INSERT INTO shown (session, draft_ids, at) VALUES (?, ?, ?)
+  runtime.db.transaction(() => {
+    if (currentQuestion || standingSetting) {
+      const invalidate = currentQuestion
+        ? ids
+        : ids.filter((id) => {
+            const answer = readExcerpt(runtime, session, id, now);
+            return answer?.reply !== 'approval' || answer.late || answer.at > now;
+          });
+      forgetShownAnswers(runtime, session, invalidate);
+    }
+    runtime.db
+      .prepare(
+        `INSERT INTO shown (session, draft_ids, at) VALUES (?, ?, ?)
        ON CONFLICT(session) DO UPDATE SET draft_ids = excluded.draft_ids, at = excluded.at`
-    )
-    .run(
+      )
+      .run(
+        session,
+        JSON.stringify(
+          currentQuestion ? { question: ids[0] } : standingSetting ? { standing: ids[0] } : ids
+        ),
+        now
+      );
+    stampDraftTurn(runtime, session, SHOWING_ITEM, now, sequence);
+    recordShowingTurn(
+      runtime,
       session,
-      JSON.stringify(
-        currentQuestion ? { question: ids[0] } : standingSetting ? { standing: ids[0] } : ids
-      ),
-      now
+      { at: now, sequence },
+      {
+        ids: [...ids],
+        at: now,
+        ...(currentQuestion ? { currentQuestion: true as const } : {}),
+        ...(standingSetting ? { standingSetting: true as const } : {}),
+      }
     );
+  })();
 }
 
 /** A re-asked or unconfirmed choice cannot borrow an earlier answer in this session. */
 export function forgetShownAnswers(
   runtime: DraftRuntime,
   session: string,
-  ids: readonly number[]
+  ids: readonly number[],
+  through?: number
 ): void {
   if (!ids.length) return;
   const encoded = JSON.stringify(ids);
   runtime.db
     .prepare(
-      `DELETE FROM excerpts WHERE session = ? AND reply <> 'decline'
+      `DELETE FROM excerpts WHERE session = ? AND reply <> 'decline' AND at <= ?
     AND draft_id IN (SELECT value FROM json_each(?))`
     )
-    .run(session, encoded);
+    .run(session, through ?? Number.MAX_SAFE_INTEGER, encoded);
+  if (through !== undefined) return; // The recovery caller handles the window's own turn order.
   runtime.db
     .prepare(
       `UPDATE windows SET open = 0 WHERE session = ? AND open = 1
@@ -173,6 +205,19 @@ export interface ShownDrafts {
 
 /** Original showing time distinguishes a late answer without extending the identifier lifetime. */
 export function readShown(runtime: DraftRuntime, session: string, now: number): ShownDrafts | null {
+  const missed = missedAfter(runtime, session, SHOWING_ITEM);
+  return runtime.db.transaction(() => {
+    const shown = readStoredShowing(runtime, session, now);
+    return shown && !missed(shown.at) ? shown : null;
+  })();
+}
+
+/** Recovery must see which showing existed before its failed prompt or Stop. */
+export function readStoredShowing(
+  runtime: DraftRuntime,
+  session: string,
+  now: number
+): ShownDrafts | null {
   if (!has(runtime.db, 'shown')) return null;
   const row = runtime.db
     .prepare(
@@ -246,6 +291,11 @@ export function pruneAllRuntimes(env: NodeJS.ProcessEnv, now: number): number {
           db.prepare(`DELETE FROM ${table} WHERE ${expired(db, table)}`).run(cutoff(now));
         else db.prepare(`DELETE FROM ${table} WHERE at <= ?`).run(now - EXCERPT_TTL_MS);
       }
+      if (has(db, 'turn_order'))
+        db.prepare(
+          `DELETE FROM turn_order WHERE (item >= 0 AND at <= ?)
+          OR (item = ${SHOWING_ITEM} AND at < ?)`
+        ).run(now - EXCERPT_TTL_MS, cutoff(now));
       pruned++;
     } catch {
       // A held or damaged file is left for the next start.

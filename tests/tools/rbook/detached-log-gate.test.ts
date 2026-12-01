@@ -135,9 +135,9 @@ describe('s86-m01 detached-log gate', () => {
 
   // ── ARM B ────────────────────────────────────────────────────────────────────────────────────
   /**
-   * Census of every exported, NON-async, explicitly-`Promise<…>`-annotated function declaration
-   * under src/tools/rbook. That shape is the fingerprint of a function that hands back a promise
-   * its caller is expected to ignore — precisely the hazard this mission cleaned up.
+   * Census of every exported, non-async, explicitly-`Promise<…>`-annotated function body under
+   * src/tools/rbook. TypeScript erases overload signatures, which have no executable body.
+   * The runtime shape can hand a caller a promise that outlives the call.
    *
    * Adding one is allowed; adding one SILENTLY is not. A new entry reds this test and the author
    * has to say, in this list, that the new function is safe to detach.
@@ -152,13 +152,13 @@ describe('s86-m01 detached-log gate', () => {
    */
   const ARM_B_EXPECTED = ['trackDashboardUpload', 'triggerCheckpointBackfill'];
 
-  it('ARM B: the exported non-async Promise-returning declarations under src/tools/rbook are exactly the known set', () => {
+  it('ARM B: the exported non-async Promise-returning bodies under src/tools/rbook are exactly the known set', () => {
     const found: string[] = [];
 
     for (const file of walkTsFiles(RBOOK_TOOLS_ROOT)) {
       const sf = parse(file);
       sf.forEachChild((node) => {
-        if (!ts.isFunctionDeclaration(node) || !node.name) return;
+        if (!ts.isFunctionDeclaration(node) || !node.name || !node.body) return;
         if (!hasExportModifier(node)) return;
         if (hasAsyncModifier(node)) return;
         if (!returnsAnnotatedPromise(node)) return;

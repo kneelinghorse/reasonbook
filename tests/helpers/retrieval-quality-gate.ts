@@ -47,6 +47,10 @@ export function setup(mirror = false) {
     `const fs=require('fs'),path=require('path');
 const args=process.argv.slice(2),root=process.cwd(),fixture=path.join(root,${JSON.stringify(fixturePath)});
 if(JSON.stringify(args.slice(0,6))!==JSON.stringify(['--mode','candidate','--fixture',fixture,'--source-root',root])||args.length!==8||args[6]!=='--output')throw Error('unexpected override');
+const config=process.env.RBOOK_CONFIG_DIR || path.join(require('os').homedir(),'.config','rbook');
+fs.mkdirSync(config,{recursive:true});
+fs.writeFileSync(path.join(config,'recall-state'),'private scratch state');
+fs.writeFileSync(path.join(root,'child-config'),config);
 fs.writeFileSync(path.join(root,'child-ran'),'yes');
 fs.writeFileSync(args[7],fs.readFileSync(path.join(fixture,'candidate-fixture.json')));
 const mutation=path.join(root,'child-mutation.json');

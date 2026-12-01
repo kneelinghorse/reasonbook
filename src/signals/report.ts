@@ -32,6 +32,8 @@ export const SIGNALS_DEFAULT_WINDOW_DAYS = 7;
 export interface ReadSignalsOptions {
   /** The instant every rule is applied at; the report's computedAt is this instant. */
   readonly now: Date | number | string;
+  /** Review age in closed sprints. Defaults to the process setting or the standard 20 closes. */
+  readonly reviewThreshold?: number;
   /** Row ids each signal reports, 0 to 20 (default 20). */
   readonly maxIds?: number;
   /** The window's length in days (default 7). */

@@ -88,21 +88,10 @@ function recordRows(
   );
 }
 
-function changedAt(row: RecordRow): number {
-  const created = storedTimeMs(row.createdAt);
-  const reviewed = storedTimeMs(row.reviewedAt);
-  const changed = Math.max(
-    Number.isFinite(created) ? created : -Infinity,
-    Number.isFinite(reviewed) ? reviewed : -Infinity
-  );
-  if (!Number.isFinite(changed))
-    throw new Error('Digest record has no readable creation or review date.');
-  return changed;
-}
-
 /**
- * The week's records, newest first. On a shared record (`writer` given) each names its author when
- * someone other than this copy's writer wrote it (s96-m12), as the structured review does (s96-m02).
+ * The week's newly created records, newest first. On a shared record (`writer` given) each names
+ * its author when someone other than this copy's writer wrote it (s96-m12), as the structured
+ * review does (s96-m02). A legacy row with only a readable review date stays outside the window.
  */
 function recent(
   records: RecordRow[],
@@ -112,16 +101,21 @@ function recent(
   writer?: string | null
 ): { rows: DigestRow[]; total: number } {
   const selected = records
-    .map((row) => ({ row, changed: changedAt(row) }))
-    .filter((item) => item.changed >= now - 7 * 86_400_000 && item.changed <= now)
-    .sort((a, b) => b.changed - a.changed || b.row.id - a.row.id);
+    .map((row) => {
+      const created = storedTimeMs(row.createdAt);
+      if (!Number.isFinite(created) && !Number.isFinite(storedTimeMs(row.reviewedAt)))
+        throw new Error('Digest record has no readable creation or review date.');
+      return { row, created };
+    })
+    .filter((item) => item.created >= now - 7 * 86_400_000 && item.created <= now)
+    .sort((a, b) => b.created - a.created || b.row.id - a.row.id);
   return {
     total: selected.length,
-    rows: selected.slice(0, max).map(({ row, changed }) => ({
+    rows: selected.slice(0, max).map(({ row, created }) => ({
       id: `${kind}:${row.id}`,
       text: row.text,
       projectId: row.projectId,
-      date: new Date(changed).toISOString().slice(0, 10),
+      date: new Date(created).toISOString().slice(0, 10),
       ...(writer !== undefined && row.author && row.author !== writer
         ? { author: row.author }
         : {}),

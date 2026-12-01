@@ -65,4 +65,5 @@ export {
   type BriefSection,
   type BriefSectionId,
 } from './brief';
-export { SIGNALS_REVIEW_THRESHOLD } from './rules-records';
+/** Default review threshold. Reports publish the effective threshold when it is overridden. */
+export { DEFAULT_STALENESS_THRESHOLD as SIGNALS_REVIEW_THRESHOLD } from '../tools/rbook/staleness-detection';

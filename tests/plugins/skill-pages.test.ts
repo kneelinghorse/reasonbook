@@ -11,6 +11,7 @@ import { NEXT_STEP_ACTIONS } from '../../src/tools/rbook/rbook-next-steps';
 import { requiresPrivateEvidence } from '../helpers/public-mirror';
 
 const ROOT = path.resolve(__dirname, '../..');
+const normalized = (text: string) => text.replace(/\s+/g, ' ').toLowerCase();
 const CAP_AUTHORITY = requiresPrivateEvidence({
   reason: 'this repository’s plan-review cap and rules pointer',
   paths: {
@@ -130,7 +131,6 @@ describe('shipped skills follow the pages of a paged list (s106-m03)', () => {
 
 describe('plan-time review stops at the ratified five-round cap (s110-m05)', () => {
   const plan = fs.readFileSync(path.join(ROOT, 'plugins/reasonbook/skills/plan/SKILL.md'), 'utf8');
-  const normalized = (text: string) => text.replace(/\s+/g, ' ').toLowerCase();
   const rounds = 'four blocking rounds and one verification round';
   const precedence = 'after round five, the feasibility rule gives way to the cap';
   const carry = 'carried forward as a next step on the mission it touches';
@@ -154,5 +154,68 @@ describe('plan-time review stops at the ratified five-round cap (s110-m05)', () 
       expect(agents).toContain('later findings carry forward');
       expect(agents).toContain('(rbook/docs/build-session-prompt.md)');
     });
+  });
+});
+
+describe('shipped decision review at ratification and close (s113-m05)', () => {
+  const close = normalized(
+    fs.readFileSync(path.join(ROOT, 'plugins/reasonbook/skills/close-out/SKILL.md'), 'utf8')
+  );
+  const plan = normalized(
+    fs.readFileSync(path.join(ROOT, 'plugins/reasonbook/skills/plan/SKILL.md'), 'utf8')
+  );
+
+  it('bounds explicit triage across both row types before the pre-close validation boundary', () => {
+    const begin = close.indexOf('rbook_decisions(action="review", includeapproaching=false)');
+    const boundary = close.indexOf('after these writes, finish any final pre-close commit');
+    expect(begin).toBeGreaterThanOrEqual(0);
+    expect(begin).toBeLessThan(boundary);
+    const triage = close.slice(begin, boundary);
+    expect(triage).toMatch(/up to 50 due rows total across decisions and learnings/);
+    expect(triage).toMatch(
+      /read each selected row in full.*decisions\(action="show".*learnings\(action="show"/
+    );
+    expect(triage).toMatch(/re-read the same numbered page before.*`next page`/);
+    expect(triage).toMatch(/stop at the end of the due set or.*50/);
+    expect(triage).toMatch(/list each triaged id and its action in the close summary/);
+    expect(close.slice(boundary)).toMatch(
+      /preserve the default of leaving decisions and learnings active/
+    );
+  });
+
+  it('bases each lifecycle action on the row, with a pointer for a replaced decision', () => {
+    expect(close).toMatch(/archive.*recorded a moment.*tracked document/);
+    expect(close).toMatch(
+      /rbook_decisions\(action="batch_update", decisionids=\[[^\]]+\], status="archived"\)/
+    );
+    expect(close).toMatch(
+      /supersede.*one at a time.*rbook_decisions\(action="update", decisionid=[^,]+, supersededby=[^)]+\)/
+    );
+    expect(close).toMatch(/learnings one at a time/);
+    expect(close).toMatch(
+      /reaffirm.*still binds and has no tracked document home.*printed reaffirm command/
+    );
+    expect(close).toMatch(
+      /unresolved operator action.*resolved by a verified record or carried as an explicit next step.*archive/
+    );
+    expect(close).toMatch(/ask the operator only about a substantive choice/);
+    expect(close).toMatch(/lifecycle changes to this project's own rows/);
+    expect(close).toMatch(/verify each action.*receipt and saved state.*read each id again/);
+    expect(close).toMatch(/verify every requested id/);
+    expect(close).toMatch(
+      /verify each action.*receipt.*batch.*failed.*lookupfailed.*writefailures/
+    );
+  });
+
+  it('checks active decisions before ratification and distinguishes replacement from extension', () => {
+    const begin = plan.indexOf('before ratification, search');
+    expect(begin).toBeGreaterThanOrEqual(0);
+    const ratification = plan.slice(begin, plan.indexOf('capture the choices', begin));
+    expect(ratification).toMatch(/search.*plan's subjects.*active decisions/);
+    expect(ratification).toMatch(/active decisions from the current project/);
+    expect(ratification).toMatch(
+      /contradict.*restate every clause that still holds.*reason.*supersedes=\[/
+    );
+    expect(ratification).toMatch(/only adds.*evidence=\[\{type:"decision", id:.*leave.*active/);
   });
 });

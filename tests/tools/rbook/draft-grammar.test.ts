@@ -440,6 +440,46 @@ describe('classifyReply: only plain words bind as approval or decline', () => {
       expect([message, classifyReply(message)]).toEqual([message, 'decline']);
   });
 
+  it.each(['Sure, why not?', 'Why not? Go ahead.', 'Sure why not?', 'Yes — why not? Thanks!'])(
+    'treats a rhetorical acknowledgement beside a plain approval as approval (%s)',
+    (message) => expect(classifyReply(message)).toBe('approval')
+  );
+
+  it.each([
+    'Why not?',
+    'Sure, why not archive that draft?',
+    'Sure, why not? Does that cover the CLI too?',
+    'Why not? No, go ahead.',
+    'Go why not? ahead.',
+    'Sure. Why not? Only if it still uses SQLite.',
+    '> Sure, why not?',
+  ])('keeps a question or mixed reply pending (%s)', (message) => {
+    expect(classifyReply(message, [{ id: 7, text: 'Use SQLite for the CLI' }])).toBe('question');
+  });
+
+  it('does not count a rhetorical phrase in inline code as an approval', () => {
+    expect(classifyReply('Sure, `why not?`')).toBe('other');
+  });
+
+  it.each([
+    '"Sure, why not?"',
+    '“Sure, why not?”',
+    'Sure, “why not?”',
+    '    Sure, why not?',
+    '\tWhy not? Go ahead.',
+    ' \tSure, why not?',
+    'Sure,\n\n   \twhy not?',
+    'Sure,\n\n    why not?',
+    'Sure,\r\r \twhy not?',
+    'Sure,\r\r    why not?',
+  ])('does not accept quoted or indented rhetorical wording (%s)', (message) => {
+    expect(classifyReply(message)).not.toBe('approval');
+  });
+
+  it('applies the same length limit to a rhetorical approval', () => {
+    expect(classifyReply(`Yes, ${'thanks '.repeat(10)}why not?`)).toBe('question');
+  });
+
   it('never reads nuance, an amendment, a mix or a long message as plain', () => {
     // Each of these may still be recorded by an agent that judges it, but never as "approved".
     for (const message of [

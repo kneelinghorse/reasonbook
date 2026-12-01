@@ -10,6 +10,9 @@ import { seedRbookDb } from '../helpers/seedRbookDb';
 import { seedLegacyMigrationStore } from '../helpers/legacyMigrationStore';
 import { readDigestV2 } from '../../src/tools/rbook/digest-v2-store';
 import { digestHeadline, renderDigestV2 } from '../../src/tools/rbook/digest-v2';
+import { rbookReviewPresentation } from '../../src/tools/rbook/review-presentation';
+import { rbookDecisions } from '../../src/tools/rbook/rbook-decisions';
+import { rbookLearnings } from '../../src/tools/rbook/rbook-learnings';
 
 let root: string;
 let dbPath: string;
@@ -99,6 +102,40 @@ describe('the published headline rule', () => {
 });
 
 describe('the local stable digest', () => {
+  it('shows the due review count in the MCP opener beside the stable digest', async () => {
+    for (let i = 0; i < 20; i += 1) {
+      write(
+        "INSERT INTO sprints (id, title, status, end_date) VALUES (?, 'Old sprint', 'Completed', ?)",
+        `sprint-${i + 1}`,
+        date(25 + i)
+      );
+    }
+    decision(1, 'Confirm this rule still holds.', 300);
+    const presentation = await rbookReviewPresentation({ projectRoot: root }, { offline: true });
+    expect(presentation.result.data?.reviewsDue).toEqual({
+      decisions: 1,
+      learnings: 0,
+      threshold: 20,
+    });
+    expect(presentation.text).toContain('Reviews due: 1 decision(s), 0 learning(s)');
+    expect(presentation.text).toContain(
+      'rbook_decisions(action="review", includeApproaching=false'
+    );
+    expect(presentation.context?.text.length).toBeLessThanOrEqual(4000);
+  });
+
+  it('keeps the opener and its unavailable review warning on a store without close dates', async () => {
+    write('DROP VIEW IF EXISTS sprint_summary');
+    write('ALTER TABLE sprints DROP COLUMN end_date');
+    decision(1, 'Keep the record inspectable.', 300);
+    const presentation = await rbookReviewPresentation({ projectRoot: root }, { offline: true });
+    expect(presentation.result.success).toBe(true);
+    expect(presentation.text).toContain(
+      'Due review unavailable: no sprints table with status and end_date columns.'
+    );
+    expect(presentation.text).not.toContain('Reviews due: 0');
+  });
+
   it('includes the whole approved profile and no empty headers or changing measurements', async () => {
     fs.mkdirSync(env.RBOOK_CONFIG_DIR!, { recursive: true });
     const profile = 'Ask questions in prose.\n' + 'p'.repeat(1075);
@@ -123,21 +160,97 @@ describe('the local stable digest', () => {
     expect(result.text).not.toContain('p'.repeat(100));
   });
 
-  it('counts recent changes before the eight-row cap and excludes both forms of supersession', async () => {
+  it('counts recent creations before the eight-row cap and excludes both forms of supersession', async () => {
     for (let id = 1; id <= 11; id++)
       decision(id, `CHOICE: Preserve decision ${id} for future readers. ${'more '.repeat(100)}`);
     decision(20, 'Superseded status must never be injected.', 0, 'superseded');
     decision(21, 'Pointer supersession must never be injected.');
     write('UPDATE strategic_decisions SET superseded_by=1 WHERE id=21');
     decision(22, 'Old and unreviewed stays out of the digest.', 20);
-    decision(23, 'Reaffirmed decisions are recently changed.', 20);
+    decision(23, 'Reaffirmed decisions stay outside their creation window.', 20);
     write('UPDATE strategic_decisions SET last_reviewed_at=? WHERE id=23', date());
     const result = await render();
-    expect(result.text).toMatch(/8 of 12 this week/);
+    expect(result.text).toMatch(/8 of 11 this week/);
     expect(result.returnedIds.filter((id) => id.startsWith('d:'))).toHaveLength(8);
-    expect(result.text).not.toMatch(/d:20\b|d:21\b|d:22\b/);
-    expect(result.text).toContain('d:23');
+    expect(result.text).not.toMatch(/d:20\b|d:21\b|d:22\b|d:23\b/);
     expect(result.text.length).toBeLessThanOrEqual(4000);
+  });
+
+  it('keeps both weekly counts and their rows tied to creation after a batch of reaffirms', async () => {
+    for (let id = 1; id <= 9; id++) decision(id, `New decision ${id}.`, id === 1 ? 5 : 2);
+    for (let id = 1; id <= 4; id++) learning(id, `New learning ${id}.`, 0, id === 1 ? 5 : 2);
+    for (const id of [20, 21]) {
+      decision(id, `Older decision ${id}.`, id);
+      learning(id, `Older learning ${id}.`, 0, id);
+    }
+    const before = await readDigestV2(root, env);
+    expect(before.decisions.total).toBe(9);
+    expect(before.learnings.total).toBe(4);
+
+    // Review a row below the preview limit and two older rows in each section.
+    for (const id of [1, 20, 21]) {
+      expect(
+        await rbookDecisions({ action: 'reaffirm', decisionId: id, projectRoot: root })
+      ).toMatchObject({ success: true });
+      expect(
+        await rbookLearnings({ action: 'reaffirm', learningId: id, projectRoot: root })
+      ).toMatchObject({ success: true });
+    }
+    const db = new Database(dbPath, { readonly: true });
+    try {
+      for (const table of ['strategic_decisions', 'learnings']) {
+        expect(
+          db.prepare(`SELECT last_reviewed_at FROM ${table} WHERE id IN (1,20,21)`).pluck().all()
+        ).toEqual(Array(3).fill(expect.any(String)));
+      }
+    } finally {
+      db.close();
+    }
+
+    const after = await readDigestV2(root, env);
+    expect(after.decisions.total).toBe(9);
+    expect(after.learnings.total).toBe(4);
+    expect(after.decisions.rows).toEqual(before.decisions.rows);
+    expect(after.learnings.rows).toEqual(before.learnings.rows);
+    const rendered = renderDigestV2(after).text;
+    expect(rendered).toContain('Recent decisions: (8 of 9 this week)');
+    expect(rendered).toContain('Recent learnings: (3 of 4 this week)');
+  });
+
+  it('keeps reviewed legacy rows readable without counting them or extending the creation window', async () => {
+    for (const [id, days] of [
+      [1, 7 - 60_000 / day],
+      [2, 7 + 1 / day],
+      [3, 20],
+    ]) {
+      decision(id, `Decision ${id}.`, days);
+      learning(id, `Learning ${id}.`, id === 3 ? 1 : 0, days);
+    }
+    for (const table of ['strategic_decisions', 'learnings']) {
+      write(
+        `UPDATE ${table} SET created_at = 'unknown', last_reviewed_at = ? WHERE id = 3`,
+        date(1)
+      );
+    }
+    const before = await readDigestV2(root, env);
+    expect(before.decisions).toMatchObject({ total: 1, rows: [{ id: 'd:1' }] });
+    expect(before.learnings).toMatchObject({ total: 1, rows: [{ id: 'l:1' }] });
+
+    for (const id of [2, 3]) {
+      expect(
+        await rbookDecisions({ action: 'reaffirm', decisionId: id, projectRoot: root })
+      ).toMatchObject({ success: true });
+      expect(
+        await rbookLearnings({ action: 'reaffirm', learningId: id, projectRoot: root })
+      ).toMatchObject({ success: true });
+    }
+    const after = await readDigestV2(root, env);
+    expect(after.decisions).toEqual(before.decisions);
+    expect(after.learnings).toEqual(before.learnings);
+    expect(after.rules).toContainEqual(expect.objectContaining({ id: 'l:3' }));
+
+    write('UPDATE learnings SET last_reviewed_at = NULL WHERE id = 3');
+    await expect(readDigestV2(root, env)).rejects.toThrow('no readable creation or review date');
   });
 
   it('prioritizes active local rules by typed citation then review, without reviving foreign or expired rules', async () => {

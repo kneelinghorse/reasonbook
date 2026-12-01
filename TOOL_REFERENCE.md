@@ -471,15 +471,15 @@ Consolidated session tool with action parameter support. Actions: list, start, c
 
 ## rbook_decisions
 
-Consolidated decisions tool with action parameter support. Actions: list, search, show, update, review, batch_update, record. Use show to read one decision in full by id: search results and mission start carry 300-character previews. Use review to triage stale decisions with scores and suggested actions. Use batch_update to archive/supersede multiple decisions at once. Use record to write a decision without a session: one or two sentences state the choice, context holds the reasons, and consequences holds the effects. alternatives and deciders are optional string arrays. mode=autonomous declares work with no operator. Direct headlines over 600 UTF-16 units succeed with a length warning. Decision text is never amended in place: correct a decision by recording a new one with supersedes=[<old id>]. When the operator approves a pending choice in a linked conversation (a yes is enough), record it with fromDraft="P<n>". The record retains the approval words. A constraint, rule or profile draft is written as that kind. Without linked evidence, record a decision the operator approved by content; never ask them to retype it. A subagent shares its parent session and binds as the parent.
+Consolidated decisions tool with action parameter support. Actions: list, search, show, update, reaffirm, review, batch_update, record. Use show to read one decision in full by id: search results and mission start carry 300-character previews. Use review to triage due decisions and learnings. Reaffirm stamps a decision’s review time without changing its status. Use batch_update to archive multiple decisions, and update with supersededBy to mark an existing replacement. Use record to write a decision without a session: one or two sentences state the choice, context holds the reasons, and consequences holds the effects. alternatives and deciders are optional string arrays. mode=autonomous declares work with no operator. Direct headlines over 600 UTF-16 units succeed with a length warning. Decision text is never amended in place: correct a decision by recording a new one with supersedes=[<old id>]. When the operator approves a pending choice in a linked conversation (a yes is enough), record it with fromDraft="P<n>". The record retains the approval words. A constraint, rule or profile draft is written as that kind. Without linked evidence, record a decision the operator approved by content; never ask them to retype it. A subagent shares its parent session and binds as the parent.
 
-**Actions:** `list`, `search`, `show`, `update`, `review`, `batch_update`, `record`
+**Actions:** `list`, `search`, `show`, `update`, `reaffirm`, `review`, `batch_update`, `record`
 
 ### rbook_decisions(action="list")
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `action` | string | yes | Decisions action: list \| search \| show \| update \| review \| batch_update \| record |
+| `action` | string | yes | Decisions action: list \| search \| show \| update \| reaffirm \| review \| batch_update \| record |
 | `domain` | string | no | Filter by domain; for record, the row's project_domain |
 | `sprintId` | string | no | Filter by sprint ID; for record, an existing sprint to tag when missionId is absent |
 | `missionId` | string | no | Only rows recorded for this mission; for record, the mission to record it for (its sprint is used) |
@@ -494,7 +494,7 @@ Consolidated decisions tool with action parameter support. Actions: list, search
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `action` | string | yes | Decisions action: list \| search \| show \| update \| review \| batch_update \| record |
+| `action` | string | yes | Decisions action: list \| search \| show \| update \| reaffirm \| review \| batch_update \| record |
 | `domain` | string | no | Filter by domain; for record, the row's project_domain |
 | `sprintId` | string | no | Filter by sprint ID; for record, an existing sprint to tag when missionId is absent |
 | `query` | string | no | Search query for search action |
@@ -505,26 +505,34 @@ Consolidated decisions tool with action parameter support. Actions: list, search
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `action` | string | yes | Decisions action: list \| search \| show \| update \| review \| batch_update \| record |
-| `decisionId` | integer | no | Decision ID for show/update actions |
+| `action` | string | yes | Decisions action: list \| search \| show \| update \| reaffirm \| review \| batch_update \| record |
+| `decisionId` | integer | no | Decision ID for show/update/reaffirm actions |
 | `projectRoot` | string | no | Project root directory to search for Reasonbook database (defaults to cwd) |
 
 ### rbook_decisions(action="update")
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `action` | string | yes | Decisions action: list \| search \| show \| update \| review \| batch_update \| record |
-| `decisionId` | integer | no | Decision ID for show/update actions |
+| `action` | string | yes | Decisions action: list \| search \| show \| update \| reaffirm \| review \| batch_update \| record |
+| `decisionId` | integer | no | Decision ID for show/update/reaffirm actions |
 | `supersededBy` | integer | no | ID of the decision that supersedes this one (for update action) |
 | `status` | string | no | New status for update/batch_update action |
+| `projectRoot` | string | no | Project root directory to search for Reasonbook database (defaults to cwd) |
+
+### rbook_decisions(action="reaffirm")
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `action` | string | yes | Decisions action: list \| search \| show \| update \| reaffirm \| review \| batch_update \| record |
+| `decisionId` | integer | no | Decision ID for show/update/reaffirm actions |
 | `projectRoot` | string | no | Project root directory to search for Reasonbook database (defaults to cwd) |
 
 ### rbook_decisions(action="review")
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `action` | string | yes | Decisions action: list \| search \| show \| update \| review \| batch_update \| record |
-| `includeApproaching` | boolean | no | Include decisions approaching staleness in review (default true) |
+| `action` | string | yes | Decisions action: list \| search \| show \| update \| reaffirm \| review \| batch_update \| record |
+| `includeApproaching` | boolean | no | Add approaching and stored-stale records to the due set (default true) |
 | `page` | integer | no | Page number for list/review actions |
 | `pageSize` | integer | no | Page size for list (default 12) and review (default 8) actions |
 | `projectRoot` | string | no | Project root directory to search for Reasonbook database (defaults to cwd) |
@@ -533,7 +541,7 @@ Consolidated decisions tool with action parameter support. Actions: list, search
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `action` | string | yes | Decisions action: list \| search \| show \| update \| review \| batch_update \| record |
+| `action` | string | yes | Decisions action: list \| search \| show \| update \| reaffirm \| review \| batch_update \| record |
 | `status` | string | no | New status for update/batch_update action |
 | `decisionIds` | array | no | Array of decision IDs for batch_update action (max 100) |
 | `projectRoot` | string | no | Project root directory to search for Reasonbook database (defaults to cwd) |
@@ -542,7 +550,7 @@ Consolidated decisions tool with action parameter support. Actions: list, search
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `action` | string | yes | Decisions action: list \| search \| show \| update \| review \| batch_update \| record |
+| `action` | string | yes | Decisions action: list \| search \| show \| update \| reaffirm \| review \| batch_update \| record |
 | `content` | string | no | Decision text for record action (required unless fromDraft names a draft, whose own words are then recorded) |
 | `fromDraft` | string | no | record action: the Reasonbook draft id (P<n>) the operator just answered; its kind decides what is written |
 | `context` | string | no | record: reasons and background |

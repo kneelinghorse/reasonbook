@@ -184,10 +184,12 @@ it('an older stored approval supplies no evidence that the standing draft was th
   expect(namesApprovedDraft(excerpt(), { kind: 'rule', text: setting } as DraftRow)).toBe(false);
 });
 
-it('asking for the same setting again retires its earlier shorthand approval', () => {
+it('a repeated standing line keeps approval until an explicit new question', () => {
   stop(line);
   expect(prompt(words).reply).toBe('approval');
   stop(line);
+  expect(excerpt()?.message).toBe(words);
+  stop(setting + '\n\nShould I make this a standing rule?');
   expect(excerpt()).toBeNull();
 });
 

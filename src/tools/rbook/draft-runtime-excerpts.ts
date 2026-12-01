@@ -3,6 +3,8 @@
 // ABOUTME: Late evidence remains conservative across old runtime schemas and old hook writers.
 import type Database from 'better-sqlite3';
 import type { DraftRuntime } from './draft-runtime';
+import { missedAfter, missedAnswer } from './draft-runtime-loss';
+import { draftTurnOrder, stampDraftTurn, WINDOW_ITEM } from './draft-runtime-turns';
 
 export const EXCERPT_TTL_MS = 2 * 60 * 60 * 1000;
 export const EXCERPT_MAX = 1000;
@@ -46,7 +48,11 @@ export function bindExcerpt(
   message: string,
   reply: string,
   now: number,
-  options: { readonly late?: boolean; readonly windowSize?: number } = {}
+  options: {
+    readonly late?: boolean;
+    readonly windowSize?: number;
+    readonly sequence?: string;
+  } = {}
 ): void {
   const keep = runtime.db
     .prepare(`INSERT INTO excerpts (session, draft_id, message, reply, window_size, at, late)
@@ -54,7 +60,8 @@ export function bindExcerpt(
     reply = excluded.reply, window_size = excluded.window_size, at = excluded.at, late = excluded.late`);
   runtime.db.transaction(() => {
     runtime.db.prepare('DELETE FROM excerpts WHERE at <= ?').run(now - EXCERPT_TTL_MS);
-    for (const id of ids)
+    const sequence = options.sequence ?? draftTurnOrder();
+    for (const id of ids) {
       keep.run(
         session,
         id,
@@ -64,6 +71,8 @@ export function bindExcerpt(
         now,
         options.late ? 1 : 0
       );
+      stampDraftTurn(runtime, session, id, now, sequence);
+    }
   })();
 }
 
@@ -80,12 +89,14 @@ export function bindWindow(
   reply: string,
   now: number,
   /** s97-m12: drafts shown before the latest reply: the words bind them only as 'other'. */
-  earlier: readonly number[] = []
+  earlier: readonly number[] = [],
+  sequence = draftTurnOrder()
 ): void {
   runtime.db.transaction(() => {
-    bindExcerpt(runtime, session, ids, message, reply, now);
+    bindExcerpt(runtime, session, ids, message, reply, now, { sequence });
     bindExcerpt(runtime, session, earlier, message, 'other', now, {
       windowSize: ids.length + earlier.length,
+      sequence,
     });
     runtime.db
       .prepare(
@@ -93,41 +104,51 @@ export function bindWindow(
          ON CONFLICT(session) DO UPDATE SET draft_ids = excluded.draft_ids, open = 1, at = excluded.at`
       )
       .run(session, JSON.stringify(ids), now);
+    stampDraftTurn(runtime, session, WINDOW_ITEM, now, sequence);
   })();
 }
 
 /** Retire any direct-record window. An empty closed row remembers only hook presence. */
-export function closeWindow(runtime: DraftRuntime, session: string, now = Date.now()): void {
+export function closeWindow(
+  runtime: DraftRuntime,
+  session: string,
+  now = Date.now(),
+  sequence = draftTurnOrder()
+): void {
   runtime.db
     .prepare(
       `INSERT INTO windows (session, draft_ids, open, at) VALUES (?, '[]', 0, ?)
      ON CONFLICT(session) DO UPDATE SET draft_ids = '[]', open = 0, at = excluded.at`
     )
     .run(session, now);
+  stampDraftTurn(runtime, session, WINDOW_ITEM, now, sequence);
 }
 
 /** The drafts the session's latest message was bound to, while its turn runs and within the TTL. */
 export function openWindow(runtime: DraftRuntime, session: string, now: number): number[] {
-  if (!has(runtime, 'windows')) return [];
-  const row = runtime.db
-    .prepare('SELECT draft_ids, open, at FROM windows WHERE session = ?')
-    .get(session) as { draft_ids: string; open: number; at: number } | undefined;
-  if (!row || row.open !== 1 || row.at <= now - EXCERPT_TTL_MS) return [];
-  let ids: unknown;
-  try {
-    ids = JSON.parse(row.draft_ids);
-  } catch {
-    return [];
-  }
-  if (!Array.isArray(ids) || !has(runtime, 'excerpts')) return [];
-  // A window written by an older hook is usable only with its own surviving words.
-  const evidence = runtime.db
-    .prepare('SELECT draft_id, message FROM excerpts WHERE session = ? AND at = ?')
-    .all(session, row.at) as Array<{ draft_id: number; message: string }>;
-  const answered = new Set(
-    evidence.filter((item) => usableWords(item.message)).map((item) => item.draft_id)
-  );
-  return ids.filter((id): id is number => Number.isInteger(id) && answered.has(id));
+  const missed = missedAfter(runtime, session, WINDOW_ITEM);
+  return runtime.db.transaction(() => {
+    if (!has(runtime, 'windows')) return [];
+    const row = runtime.db
+      .prepare('SELECT draft_ids, open, at FROM windows WHERE session = ?')
+      .get(session) as { draft_ids: string; open: number; at: number } | undefined;
+    if (!row || row.open !== 1 || row.at <= now - EXCERPT_TTL_MS || missed(row.at)) return [];
+    let ids: unknown;
+    try {
+      ids = JSON.parse(row.draft_ids);
+    } catch {
+      return [];
+    }
+    if (!Array.isArray(ids) || !has(runtime, 'excerpts')) return [];
+    // A window written by an older hook is usable only with its own surviving words.
+    const evidence = runtime.db
+      .prepare('SELECT draft_id, message FROM excerpts WHERE session = ? AND at = ?')
+      .all(session, row.at) as Array<{ draft_id: number; message: string }>;
+    const answered = new Set(
+      evidence.filter((item) => usableWords(item.message)).map((item) => item.draft_id)
+    );
+    return ids.filter((id): id is number => Number.isInteger(id) && answered.has(id));
+  })();
 }
 
 export interface StoredExcerpt {
@@ -147,16 +168,20 @@ export function readExcerpt(
   draftId: number,
   now: number
 ): StoredExcerpt | null {
-  if (!has(runtime, 'excerpts')) return null;
-  const row = runtime.db
-    .prepare(
-      `SELECT message, reply, window_size AS windowSize, at, ${hasLate(runtime.db) ? 'late' : '0'} AS late FROM excerpts WHERE session = ? AND draft_id = ?`
-    )
-    .get(session, draftId) as (Omit<StoredExcerpt, 'late'> & { late: number }) | undefined;
-  if (!row || row.at <= now - EXCERPT_TTL_MS || !usableWords(row.message)) return null;
-  if (row.reply === 'standing-setting')
-    return row.at <= now
-      ? { ...row, reply: 'approval', late: row.late === 1, standingSetting: true }
-      : null;
-  return { ...row, late: row.late === 1 };
+  const missed = missedAnswer(runtime, session, draftId);
+  return runtime.db.transaction((): StoredExcerpt | null => {
+    if (!has(runtime, 'excerpts')) return null;
+    const row = runtime.db
+      .prepare(
+        `SELECT message, reply, window_size AS windowSize, at, ${hasLate(runtime.db) ? 'late' : '0'} AS late FROM excerpts WHERE session = ? AND draft_id = ?`
+      )
+      .get(session, draftId) as (Omit<StoredExcerpt, 'late'> & { late: number }) | undefined;
+    if (!row || row.at <= now - EXCERPT_TTL_MS || !usableWords(row.message)) return null;
+    if (row.reply !== 'decline' && missed(row.at)) return null;
+    if (row.reply === 'standing-setting')
+      return row.at <= now
+        ? { ...row, reply: 'approval', late: row.late === 1, standingSetting: true }
+        : null;
+    return { ...row, late: row.late === 1 };
+  })();
 }

@@ -30,6 +30,11 @@ import {
   type SqlRunner,
 } from '../tools/rbook/proposals';
 import { applyRetainedDeclines } from './drafts-decline';
+import {
+  assertNoNewerDraftTurn,
+  recordShowingTurn,
+  rememberLegacyShowing,
+} from '../tools/rbook/draft-runtime-turns';
 import { checkDeadline, openStore, storeTimeout, unexpired } from './drafts-hook-runtime';
 
 export interface PromptOptions {
@@ -39,6 +44,7 @@ export interface PromptOptions {
   readonly env: NodeJS.ProcessEnv;
   readonly deadlineAtMs: number;
   readonly now?: number;
+  readonly turnClock?: bigint;
 }
 
 interface PromptBinding {
@@ -56,7 +62,8 @@ function bindCurrentRows(
   options: PromptOptions,
   session: string,
   now: number,
-  previous: ReturnType<typeof readShown>
+  previous: ReturnType<typeof readShown>,
+  sequence: string
 ): PromptBinding {
   checkDeadline(options.deadlineAtMs);
   applyRetainedDeclines(run, runtime);
@@ -127,7 +134,7 @@ function bindCurrentRows(
     );
   if (reply) {
     if (late || reply === 'decline') {
-      bindExcerpt(runtime, session, boundIds, options.message, reply, now, { late });
+      bindExcerpt(runtime, session, boundIds, options.message, reply, now, { late, sequence });
     } else
       bindWindow(
         runtime,
@@ -135,7 +142,9 @@ function bindCurrentRows(
         boundIds,
         options.message,
         setting ? 'standing-setting' : reply,
-        now
+        now,
+        [],
+        sequence
       );
   }
   return { live, bound, carried, reply, retainedDecline: false, retryDecline: false };
@@ -158,7 +167,6 @@ function retainUnwrittenDecline(
   const retained = new Set(pendingDeclines(runtime).map((row) => row.id));
   const bound = unexpired(runtime, pending, now).filter((row) => !retained.has(row.id));
   if (!bound.length) return null;
-  checkDeadline(options.deadlineAtMs);
   const ids = bound.map((row) => row.id);
   retainDeclines(runtime, ids, now);
   bindExcerpt(runtime, session, ids, options.message, 'decline', now, {
@@ -190,6 +198,7 @@ function recoverFailedBinding(
     // This answer is lost, so no earlier words may stand in for it on the drafts it answered
     // (critic round 2): their stored evidence goes, and the agent shows them again.
     forgetShownAnswers(runtime, session, previous?.ids ?? []);
+    takeShown(runtime, session, now);
     process.stderr.write(`drafts unavailable: project busy; answer not saved: ${String(error)}\n`);
     return null;
   }
@@ -208,13 +217,17 @@ export function bindPrompt(
   runtime: DraftRuntime,
   options: PromptOptions,
   session: string,
-  now: number
+  now: number,
+  sequence: string
 ): PromptBinding | null {
   runtime.db.pragma(`busy_timeout = ${storeTimeout(options.deadlineAtMs)}`);
-  const outcome = runtime.db
+  return runtime.db
     .transaction(() => {
+      assertNoNewerDraftTurn(runtime, session, now, sequence);
+      rememberLegacyShowing(runtime, session, now);
+      recordShowingTurn(runtime, session, { at: now, sequence }, null);
       // A new prompt ends the previous turn, even if its Stop or the next offer is lost.
-      closeWindow(runtime, session, now);
+      closeWindow(runtime, session, now, sequence);
       // The showing this prompt answers. Binding takes it below, so a yes or a no to the agent's
       // question reaches its draft, and a busy store's retained decline still finds it.
       const previous = readShown(runtime, session, now);
@@ -227,30 +240,27 @@ export function bindPrompt(
           try {
             return writer
               .transaction(() =>
-                bindCurrentRows(rawRunner(writer), runtime, options, session, now, previous)
+                bindCurrentRows(
+                  rawRunner(writer),
+                  runtime,
+                  options,
+                  session,
+                  now,
+                  previous,
+                  sequence
+                )
               )
               .immediate();
           } finally {
             writer.close();
           }
         })();
-        return { binding };
+        return binding;
       } catch (error) {
-        try {
-          const binding = runtime.db.transaction(() =>
-            recoverFailedBinding(error, runtime, options, session, now, previous)
-          )();
-          return { binding };
-        } catch (failure) {
-          return { failure };
-        } finally {
-          // A current-only question belongs to this prompt even when the project write fails.
-          // Commit its invalidation before surfacing a failure. Legacy showings retain their lease.
-          clearCurrentQuestion(runtime, session);
-        }
+        // If recovery also fails, roll back the consumed showing. The independent loss marker
+        // will use its original IDs, even if a second SQLite writer could not be acquired.
+        return recoverFailedBinding(error, runtime, options, session, now, previous);
       }
     })
     .immediate();
-  if ('failure' in outcome) throw outcome.failure;
-  return outcome.binding;
 }

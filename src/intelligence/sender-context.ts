@@ -224,11 +224,9 @@ export class SenderResolutionError extends Error {
 /**
  * Read the sender-identity facts for a given project root.
  *
- * Opens the Reasonbook SQLite for `projectRoot` (via `withClientAsync({ projectRoot })`,
- * which bypasses the env-based fallback because the projectRoot is explicit),
- * reads `metadata.dashboard_project_id` and `project_identity.rbook_address`, and
- * attempts a one-shot heal when the address is `rbook://unknown/*` and an owner
- * exists in metadata.
+ * Opens the Reasonbook SQLite for the explicit `projectRoot`. Reads
+ * `metadata.dashboard_project_id` and `project_identity.rbook_address`, and attempts a one-shot
+ * heal when allowed if the address is `rbook://unknown/*` and an owner exists in metadata.
  *
  * Returns the gathered facts plus `hasValidSenderIdentity`, the resolver-facing
  * acceptance verdict.
@@ -323,10 +321,9 @@ export async function validateProject(
         };
         return { success: true, data: payload };
       },
-      // Candidate validation is observation, even when the enclosing tool call is a write.
-      // Without this override, a write request with several rejected MCP roots would mint an
-      // identity into every candidate before the resolver selected one.
-      { projectRoot: resolved, registerProject: false }
+      // The client sets WAL on a writable connection. Only a permitted heal needs that open.
+      // Candidate validation must never register the candidates it inspects.
+      { projectRoot: resolved, registerProject: false, readonly: heal !== true }
     );
 
     if (result.success && result.data) {

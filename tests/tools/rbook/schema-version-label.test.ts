@@ -582,8 +582,10 @@ const EXPECTED_WRITER_KEYS: readonly WriterKeySite[] = sortSourceSites([
     // s96-m03: down three lines (a shared record skips the restore).
     // s97-m13: up four (the close-time clock replaced the label cutoff).
     // s106-m03: down three (a reviewed decision's text is a preview with its full length).
+    // s113-m05: down 142 (shared review clock and row facts above the repair).
+    // s113-m04: down 26 (shortlisted prompt due reads and their deadline checks).
     file: 'tools/rbook/staleness-detection.ts',
-    line: 780,
+    line: 948,
     role: 'writeStalenessRepairLedger',
     callee: 'metadata.execute',
     key: 'STALENESS_REPAIR_LEDGER_KEY',

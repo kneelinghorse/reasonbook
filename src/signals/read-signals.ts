@@ -11,6 +11,11 @@ import { storeProjectId } from '../tools/rbook/store-key';
 import { storedTimeMs } from '../tools/rbook/stored-time';
 import { DRAFT_EXPIRY_DAYS, DRAFT_EXPIRY_STARTS } from '../tools/rbook/proposals';
 import { LEASE_LAPSE_AT, LEASE_MIN_AGE_DAYS, LEASE_WARN_AT } from '../tools/rbook/next-step-lease';
+import {
+  DEFAULT_STALENESS_THRESHOLD,
+  resolveThreshold,
+  STALENESS_COUNTING_RULE,
+} from '../tools/rbook/staleness-detection';
 import { FEEDBACK_KINDS_RULE } from './feedback-kinds';
 import { FEEDBACK_FIXES_RULE, FEEDBACK_GROUPS_RULE } from './feedback-fixes';
 import {
@@ -29,8 +34,6 @@ import {
   missionsBlocked,
   nextStepsLapsing,
   reviewsDue,
-  SIGNALS_REVIEW_THRESHOLD,
-  SIGNALS_REVIEW_WINDOW_MS,
   supersededCited,
   unavailable,
   type RecordsContext,
@@ -52,12 +55,19 @@ const DRAFTS_RULE = `proposals with outcome 'pending' and not revised after an a
 const DRAFTS_TAIL =
   "an unreadable draft time counts apart as undated; ids oldest first, and oldestAt is the oldest counted draft's time";
 
+function reviewsDueRule(threshold: number): string {
+  return (
+    `Due threshold: ${threshold} or more closes (${DEFAULT_STALENESS_THRESHOLD} default, configurable with RBOOK_STALENESS_THRESHOLD_SPRINTS). ` +
+    `${STALENESS_COUNTING_RULE}. becameDue counts rows due now that were not due at the window's start; an unreadable anchor counts apart as undated; ids oldest anchor first`
+  );
+}
+
 /** Each signal's rule, published in every report beside its count (decisions #1038, #1059). */
 export const SIGNAL_RULES: Readonly<Record<SignalKind | 'window' | 'feedbackKinds', string>> =
   Object.freeze({
     drafts_pending: `${DRAFTS_RULE}, with fewer than ${DRAFT_EXPIRY_STARTS} session starts after the draft and at or before now in this machine's draft runtime; a runtime that is not found or cannot be read is named in the reason, and its drafts expire by age only; ${DRAFTS_TAIL}`,
     next_steps_lapsing: `pending or carried next steps whose lease anchor (the day a dated row waits until, its last carry or the reopen that ended a wait, else the creation) is at or before now and has survived ${LEASE_WARN_AT} or more closes: sprints with status exactly 'Completed' whose recorded end_date is at or before now and after the anchor; lapseDue counts those at ${LEASE_LAPSE_AT} or more closes and ${LEASE_MIN_AGE_DAYS} days past the anchor, which the next close drops unless they are carried; an unreadable anchor counts apart as undated; ids most closes first, and oldestAt is the oldest counted anchor`,
-    reviews_due: `active decisions and active learnings that are not evergreen, made at or before now, whose review age is ${SIGNALS_REVIEW_THRESHOLD} or more closes (sprints Completed, without regard to case, closed at or before now and after the close of the row's own sprint, else after its creation), not reviewed in the ${SIGNALS_REVIEW_WINDOW_MS / DAY_MS} days before now, and for decisions without evidence and not a replacement in a supersession; the threshold is pinned and RBOOK_STALENESS_THRESHOLD_SPRINTS is not read; becameDue counts the rows due at now that were not due at the window's start; an unreadable anchor counts apart as undated; ids oldest anchor first`,
+    reviews_due: reviewsDueRule(DEFAULT_STALENESS_THRESHOLD),
     superseded_cited:
       "decisions and learnings with status 'active', made at or before now, that cite a decision with status 'superseded', by the project's own citation reader (typed citations only where no persisted citation graph exists), leaving out a decision's citations of a decision it replaced, directly or along the chain; statuses are read as stored, not as of now",
     missions_blocked:
@@ -86,7 +96,11 @@ export const SIGNAL_RULES_AGE_ONLY: Readonly<
 });
 
 function rulesOf(options: ReadSignalsOptions): SignalsReport['rules'] {
-  return options.draftRuntimeDir ? SIGNAL_RULES : SIGNAL_RULES_AGE_ONLY;
+  const rules = options.draftRuntimeDir ? SIGNAL_RULES : SIGNAL_RULES_AGE_ONLY;
+  const threshold = resolveThreshold(options.reviewThreshold);
+  return threshold === DEFAULT_STALENESS_THRESHOLD
+    ? rules
+    : Object.freeze({ ...rules, reviews_due: reviewsDueRule(threshold) });
 }
 
 const SIGNAL_RULE_FUNCTIONS: Readonly<Record<SignalKind, (ctx: RecordsContext) => SignalEntry>> = {
@@ -159,6 +173,7 @@ function contextOf(
   return {
     db,
     nowMs,
+    reviewThreshold: resolveThreshold(options.reviewThreshold),
     ...(withWindow ? { windowStartMs: nowMs - days * DAY_MS } : {}),
     maxIds,
     storePath: options.storePath,
@@ -306,7 +321,7 @@ export function unreadableReport(
  * never migrated or written. SQLite may create -shm and empty -wal sidecars in WAL mode.
  * One read transaction keeps the report consistent; in rollback-journal mode it holds a shared
  * lock until the report finishes, so a writer with a shorter busy timeout (including 250 ms)
- * can fail. The same file, `now` and draft runtime give the same report, byte for byte.
+ * can fail. The same file, `now`, draft runtime and review threshold give the same report.
  */
 export function readSignals(
   storePath: string,

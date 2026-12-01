@@ -248,7 +248,7 @@ const SITES_BY_MISSION = {
   's93-m11': [
     'src/tools/rbook/rbook-project-init.ts:566',
     'src/tools/rbook/rbook-project.ts:409',
-    'src/tools/rbook/rbook-decisions-update.ts:141',
+    'src/tools/rbook/rbook-decisions-update.ts:197',
     'src/tools/rbook/rbook-decisions-batch-update.ts:102',
     // A since/until no stored time can be compared with is refused (it used to match nothing);
     // driven in axis 5.
@@ -266,7 +266,7 @@ const SITES_BY_MISSION = {
   ],
   // s93-m05: a failed local v2 digest read is explicit, with a health-check remedy; driven in
   // review-v2-presentation.test.ts rather than returning an apparently empty successful digest.
-  's93-m05': ['src/tools/rbook/review-presentation.ts:91'],
+  's93-m05': ['src/tools/rbook/review-presentation.ts:102'],
   // s93-m08: count each authored suggestion PropertyAssignment, not each branch value: five
   // standalone CLI refusals and two fleet refusals. The CLI's write-failure and sanitized-empty
   // branches share one site. Portable cases drive every non-fault site and execute CLI remedies.
@@ -912,6 +912,16 @@ const SITES_BY_MISSION = {
   's112-m03': [
     'src/tools/rbook/decision-evidence-write.ts:47',
     'src/tools/rbook/decision-evidence-write.ts:78',
+  ],
+  // s113-m04: the decision show's read fallback says how to retry an unavailable store.
+  's113-m04': ['src/tools/rbook/rbook-decisions-show.ts:257'],
+  // s113-m05: decision reaffirm reports lookup, timestamp-schema and write failures.
+  // Learning reaffirm also refuses an update that did not stamp a row.
+  's113-m05': [
+    'src/tools/rbook/rbook-decisions-update.ts:91',
+    'src/tools/rbook/rbook-decisions-update.ts:108',
+    'src/tools/rbook/rbook-decisions-update.ts:128',
+    'src/tools/rbook/rbook-learnings-reaffirm.ts:130',
   ],
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 const RATIFIED_SITE_ADDS = Object.values(SITES_BY_MISSION).flat();
@@ -3583,7 +3593,7 @@ describe('s89-m08 T5 — every authored suggestion naming a shipped tool yields 
       'src/tools/rbook/errors.ts:399',
       'src/tools/rbook/errors.ts:408',
       'src/tools/rbook/rbook-db-backfill.ts:241',
-      'src/tools/rbook/rbook-decisions-update.ts:81',
+      'src/tools/rbook/rbook-decisions-update.ts:98',
       'src/tools/rbook/rbook-feedback.ts:608',
       'src/tools/rbook/rbook-learnings-reaffirm.ts:91',
       'src/tools/rbook/rbook-learnings-update.ts:104',

@@ -213,7 +213,7 @@ export const WIRE_TEXT: Readonly<Record<string, WireText>> = {
   },
   rbook_decisions: {
     description:
-      'The decision log: record a choice (content: one sentence stating it), list, search (query), show (decisionId); review finds aging records; update or batch_update change status. record writes a row and never edits text; correct a decision by recording another with supersedes=[ids], which marks the old ones superseded.' +
+      'Record a choice in 1–2 sentences. Show by ID. Review finds due rows. Reaffirm stamps review time. Archive with batch_update. Record with supersedes=[ids] to replace earlier choices, or set supersededBy on update to link an existing successor.' +
       USAGE_LINE +
       UNTRUSTED,
     parameters: {

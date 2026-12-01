@@ -98,20 +98,17 @@ export function buildUntaggedSessionAdvisory(
 /**
  * Build the decision-triage advisory, or `null` when there is nothing to report.
  *
- * s91-m08: `rbook_decisions(action="review")` now scores untagged decisions by wall-clock age
- * (they used to be permanently invisible to triage). The advisory still names how many there
- * are, because their age is approximate: it counts 14-day periods, not real sprint closes.
+ * An untagged decision's review age counts actual sprint closes after it was created.
  */
 export function buildUntaggedDecisionAdvisory(client: RbookDatabaseClient): string | null {
   const result = client.getOne<{ count: number }>(
-    "SELECT COUNT(*) AS count FROM strategic_decisions WHERE sprint_id IS NULL AND COALESCE(status, 'active') = 'active'",
+    "SELECT COUNT(*) AS count FROM strategic_decisions WHERE sprint_id IS NULL AND status = 'active'",
     []
   );
   if (!result.success || !result.data || result.data.count === 0) return null;
   return (
-    `${result.data.count} active decision(s) have no sprint tag and are aged on wall-clock time ` +
-    `because they carry no sprint tag (one sprint per 14 days since creation). Decisions ` +
-    `captured while no sprint was open are untagged by design. Review them directly ` +
-    `with rbook_decisions(action="list").`
+    `${result.data.count} active decision(s) have no sprint tag. Their review age counts ` +
+    `sprints that closed after the decision was created. Decisions captured while no sprint ` +
+    `was open are untagged by design.`
   );
 }

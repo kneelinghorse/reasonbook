@@ -390,7 +390,8 @@ describe('ACTION_PARAMS vacuity floor (s86-m04)', () => {
       // s97-m11: 92 -> 93 actions and 448 -> 455 entries: share gains via and confirm, join via and
       // project, and rbook_project adds move (action, projectRoot, to).
       // s102-m04: separately audited reopen adds one action and four parameter entries.
-      expect(actionCount).toBe(94);
+      // s113-m05: decision reaffirm adds one action with action, decisionId and projectRoot.
+      expect(actionCount).toBe(95);
       // s94-m04: record adds context, alternatives, consequences, deciders and mode.
       // s97-m13: start adds targetStatus (Current promotes without starting).
       // s97-m07: rbook_feedback resolve adds feedbackIds (many rows in one call): 456 -> 457.
@@ -399,7 +400,7 @@ describe('ACTION_PARAMS vacuity floor (s86-m04)', () => {
       // the next_steps and constraints actions: 469 -> 473; and on view, whose digest pages the
       // context documents' constraints and next steps: 473 -> 475. s108-m02 adds checkAfter on
       // capture, and reason and checkAfter on next_steps: 475 -> 478.
-      expect(entryCount).toBe(478);
+      expect(entryCount).toBe(481);
 
       // Floors, so a walker that silently stops producing branches fails here rather than passing
       // every applicability case with nothing to check.

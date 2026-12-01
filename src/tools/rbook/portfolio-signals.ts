@@ -14,6 +14,7 @@ import { resolveRecordPaths } from '../../intelligence/legacy-compat';
 import { computeSignals, type SignalKind, type SignalsReport } from '../../signals';
 import { computeSignalEntries } from '../../signals/read-signals';
 import { draftRuntimeDir } from './draft-runtime';
+import { resolveThreshold } from './staleness-detection';
 
 /**
  * The signals that need a person, which the review shows for every other project (the design's
@@ -106,10 +107,12 @@ export async function signalsAcrossProjects(options: {
   readonly now: number;
   readonly env: NodeJS.ProcessEnv;
   readonly stores: readonly ProjectGraphEntry[];
+  readonly reviewThreshold?: number;
   /** The window the reports count, in days (default 7). */
   readonly windowDays?: number;
 }): Promise<{ projects: ProjectSignals[]; errors: CrossStoreError[] }> {
   const runtime = draftRuntimeDir(options.env);
+  const reviewThreshold = resolveThreshold(options.reviewThreshold, options.env);
   const result = await queryAcrossStores<CrossStoreRow, SignalsReport>({
     sql: '',
     stores: options.stores,
@@ -118,6 +121,7 @@ export async function signalsAcrossProjects(options: {
       computeSignals(db, {
         storePath: storeFile(store),
         now: options.now,
+        reviewThreshold,
         draftRuntimeDir: runtime,
         ...(options.windowDays === undefined ? {} : { windowDays: options.windowDays }),
       }),

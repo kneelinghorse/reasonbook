@@ -516,7 +516,7 @@ the rest of the store. The operator's reply to a draft is never written to the s
 The operator's reply answers the drafts the agent's last reply showed: a bare affirmative approves
 them and a bare decline declines them, and Reasonbook retains the operator's words with the draft.
 Reasonbook never asks the operator to retype a choice. The Claude and Codex hook inputs do not show
-which question immediately preceded a prompt, so if a host loses a turn, or sends an automated
+which question immediately preceded a prompt, so if a host omits a turn entirely, or sends an automated
 prompt Reasonbook does not recognize as one, a reply can bind to the drafts of the last reply
 Reasonbook saw; the record keeps the reply's words, and a wrong record is corrected by superseding it. A reply naming one choice, such as `I approve this decision:` followed
 by the full decision text, binds that draft alone.
@@ -532,6 +532,7 @@ the project id and the store's native real path. It keeps:
 - the operator's reply, at most 1,000 characters, its class, the number of drafts it answered and
   the time it was received and whether it answered a showing more than two hours old;
 - the draft ids shown by the last reply, with their time;
+- recent showing and consumption times and draft IDs for resolving a missed turn across a lock;
 - declined draft ids awaiting a store write, with the first decline time and no words;
 - the draft ids in an approval window, its open/closed state and its time;
 - transcript scan offsets and outside-content flags, keyed by hashes of transcript paths;
@@ -552,6 +553,11 @@ days from their showing. A non-compact start clears that session’s sets. An an
 lost or expired showing supplies no approval and opens no direct-record window. Naming the kind and full
 choice can give fresh approval for an eligible pending draft. A late decline is persisted in the store.
 If a decline meets a busy store, its showing is retained and commit retries once after output delivery.
+If an admitted draft turn cannot finish, a local recovery marker under `runtime/drafts/lost/` can
+hold the store and session keys, turn timing and affected draft IDs. Readers use it to revoke the
+earlier non-decline words and retain eligible declines. A later runtime write replays the marker and
+clears it. The recovery marker contains no operator words. If the marker and the SQLite runtime
+both refuse the write, the hook reports that earlier evidence may remain.
 An id-only decline marker survives session cleanup and expiry until the store confirms the draft
 is no longer pending; later prompt and Stop hooks retry it. Record transactions apply retained
 declines before settling related revisions, and leave marker cleanup to a later hook. Current readers refuse that draft
@@ -598,4 +604,4 @@ subagent type (e.g. the `Explore` agent) — that is a mitigation, not the machi
 
 ---
 
-_Last verified against the source for release 4.14.1._
+_Last verified against the source for release 4.15.0._

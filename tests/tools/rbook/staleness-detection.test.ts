@@ -192,9 +192,8 @@ describe('staleness-detection', () => {
     db.close();
   }
 
-  // s91-m08 — untagged decisions used to be filtered out of review by `sprint_id IS NOT NULL`, so
-  // a 300-day-old one could never be flagged. They now age on wall-clock time (14 days/sprint).
-  it('scores untagged decisions by wall-clock age instead of excluding them', async () => {
+  // An untagged decision ages from its creation and includes only sprints that closed.
+  it('uses actual closes for untagged decisions instead of elapsed weeks', async () => {
     seedSprints(DEFAULT_STALENESS_THRESHOLD + 5);
     const db = new Database(dbPath);
     const insert = db.prepare(
@@ -203,7 +202,7 @@ describe('staleness-detection', () => {
     );
     const daysAgo = (d: number): string =>
       new Date(Date.now() - d * 24 * 60 * 60 * 1000).toISOString();
-    const old = Number(insert.run('Untagged, 300 days old', daysAgo(300)).lastInsertRowid);
+    const old = Number(insert.run('Untagged, 410 days old', daysAgo(410)).lastInsertRowid);
     const fresh = Number(insert.run('Untagged, 10 days old', daysAgo(10)).lastInsertRowid);
     db.close();
 
@@ -214,7 +213,7 @@ describe('staleness-detection', () => {
     const oldRow = review.decisions.find((d) => d.id === old);
     expect(oldRow).toBeDefined();
     expect(oldRow!.sprintId).toBeNull();
-    expect(oldRow!.sprintAge).toBe(Math.floor(300 / 14));
+    expect(oldRow!.sprintAge).toBe(DEFAULT_STALENESS_THRESHOLD + 4);
     const freshScore = review.decisions.find((d) => d.id === fresh)?.stalenessScore ?? 0;
     expect(oldRow!.stalenessScore).toBeGreaterThan(freshScore);
   });
@@ -828,7 +827,7 @@ describe('staleness-detection', () => {
       expect(review.decisions.find((d) => d.id === first)?.sprintAge).toBe(1);
     });
 
-    it('a store whose sprints carry no end_date column reads every age as 0, and no count fails', async () => {
+    it('warns that due review is unavailable when a legacy store cannot report close dates', async () => {
       const db = new Database(dbPath);
       db.exec('ALTER TABLE sprints DROP COLUMN end_date');
       const insert = db.prepare('INSERT INTO sprints (id, title, status) VALUES (?, ?, ?)');
@@ -839,13 +838,10 @@ describe('staleness-detection', () => {
       const read = await runWithClient((client) => readStaleness(client));
       const review = await runWithClient((client) => reviewDecisionStaleness(client));
 
-      expect({ due: read.dueDecisions, warnings: read.warnings, listed: review.decisions }).toEqual(
-        {
-          due: 0,
-          warnings: [],
-          listed: [],
-        }
-      );
+      const message = 'Due review unavailable: no sprints table with status and end_date columns.';
+      expect(read.warnings).toContain(message);
+      expect(review.warnings).toContain(message);
+      expect(review.decisions).toEqual([]);
     });
 
     it('publishes the counting rule beside the counts', async () => {

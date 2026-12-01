@@ -17,10 +17,10 @@ import type { RecallItem, RecallResult } from '../tools/rbook/first-prompt-recal
 import { markConflicts, rawQuery } from '../tools/rbook/record-conflict-marks';
 import { rankSelectedBuildsOn } from '../tools/rbook/decision-builds-on-ranking';
 import { previewText } from '../tools/rbook/text-preview';
+import { markDueRecall, type RecallDueOptions } from '../tools/rbook/prompt-recall-lifecycle';
 
 export const LATER_MIN_KEYWORD_MATCHES = 3;
-export interface LaterRecallOptions {
-  readonly deadlineAtMs?: number;
+export interface LaterRecallOptions extends RecallDueOptions {
   readonly minKeywordMatches?: number;
 }
 
@@ -130,10 +130,14 @@ export function recallLaterPrompt(
     const read = rawQuery(db);
     const ordered = rankSelectedBuildsOn(read, columns, items, localProjectId, spinOut);
     check();
+    const marked = markDueRecall(db, markConflicts(read, ordered), {
+      ...options,
+      deadlineAtMs: deadline,
+    });
     return {
-      items: markConflicts(read, ordered),
+      items: marked.items,
       localProjectId,
-      warnings: [],
+      warnings: marked.warnings,
       available: true,
     };
   } catch (error) {

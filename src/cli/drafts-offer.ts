@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // ABOUTME: Prepares replies about pending drafts with their conditions and retained Stop notices.
 // ABOUTME: After delivery, counts visible offers and acknowledges only the reported reasons.
-import type { ReplyClass } from '../tools/rbook/draft-grammar';
+import { classifyReply, type ReplyClass } from '../tools/rbook/draft-grammar';
 import {
   bumpOffers,
   offerCounts,
   openDraftRuntime,
   sessionStartedAt,
+  type DraftRuntime,
 } from '../tools/rbook/draft-runtime';
+import {
+  draftTurnOrder,
+  noteMissedDraftTurn,
+  observeDraftShowing,
+} from '../tools/rbook/draft-runtime-loss';
 import { harnessSessionHash } from '../tools/rbook/harness-session';
 import { markOffered, pendingDrafts, rawRunner, type DraftRow } from '../tools/rbook/proposals';
 import { isReadOnlyAgentSession } from '../tools/rbook/read-only-agent-guard';
@@ -92,26 +98,45 @@ function notesOnly(
 export function prepareOffer(options: PromptOptions, target?: OfferRemedyTarget): PreparedOffer {
   if (isReadOnlyAgentSession(options.env)) return NO_OFFER;
   const now = options.now ?? Date.now();
+  const sequence = draftTurnOrder(options.turnClock);
   const session = harnessSessionHash(options.rawSessionId);
-  const reader = openStore(options.dbPath, true, options.deadlineAtMs);
-  let pending: DraftRow[];
+  const showing = observeDraftShowing(options.dbPath, options.env, session, now);
+  const rememberLoss = () =>
+    noteMissedDraftTurn(
+      options.dbPath,
+      options.env,
+      session,
+      now,
+      classifyReply(options.message) === 'decline' ? 'decline' : 'prompt',
+      sequence,
+      showing
+    );
+  let runtime: DraftRuntime | null = null;
+  let boundPrompt = false;
   try {
-    pending = pendingDrafts(rawRunner(reader));
-  } finally {
-    reader.close();
-  }
-  // With nothing pending there is nothing to bind or remind: a shown set left behind names no
-  // pending draft, and expires with the session's other words. s109-m02: the lines the last reply
-  // lost are still named, from a runtime opened read-only, so none appears where none was; each
-  // Stop replaces its retained reasons.
-  if (!pending.length) return notesOnly(options.dbPath, options.env, session, now);
-  checkDeadline(options.deadlineAtMs);
-  const runtime = openDraftRuntime(options.dbPath, options.env, {
-    timeoutMs: storeTimeout(options.deadlineAtMs),
-  });
-  if (!runtime) return NO_OFFER;
-  try {
-    const binding = bindPrompt(runtime, options, session, now);
+    const reader = openStore(options.dbPath, true, options.deadlineAtMs);
+    let pending: DraftRow[];
+    try {
+      pending = pendingDrafts(rawRunner(reader));
+    } finally {
+      reader.close();
+    }
+    // With nothing pending there is nothing to bind. There can still be notes from the last Stop.
+    if (!pending.length) {
+      boundPrompt = true;
+      return notesOnly(options.dbPath, options.env, session, now);
+    }
+    checkDeadline(options.deadlineAtMs);
+    runtime = openDraftRuntime(options.dbPath, options.env, {
+      timeoutMs: storeTimeout(options.deadlineAtMs),
+    });
+    if (!runtime) {
+      boundPrompt = true;
+      rememberLoss();
+      return NO_OFFER;
+    }
+    const binding = bindPrompt(runtime, options, session, now, sequence);
+    boundPrompt = true;
     if (!binding) return NO_OFFER;
     const { live, bound, carried, reply } = binding;
     const startedAtMs = sessionStartedAt(runtime, session);
@@ -180,7 +205,10 @@ export function prepareOffer(options: PromptOptions, target?: OfferRemedyTarget)
         }
       },
     };
+  } catch (error) {
+    if (!boundPrompt) rememberLoss();
+    throw error;
   } finally {
-    runtime.close();
+    runtime?.close();
   }
 }

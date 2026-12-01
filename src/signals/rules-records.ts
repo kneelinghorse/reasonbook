@@ -9,18 +9,15 @@ import * as fs from 'fs';
 import { DRAFT_EXPIRY_DAYS, DRAFT_EXPIRY_STARTS } from '../tools/rbook/proposals';
 import { LEASE_WARN_AT, leaseState } from '../tools/rbook/next-step-lease';
 import { readRecordLinks } from '../tools/rbook/record-link-reader';
+import { readDueForReview } from '../tools/rbook/staleness-detection';
 import { draftRuntimeFile, draftStoreKey, plainSqliteFiles } from '../tools/rbook/store-key';
 import type { SignalEntry, SignalKind } from './report';
 import { closesAfter, closesAtOrBefore, columnsOf, DAY_MS, linkReader, timeOf } from './store-read';
 
-/** The review age, in closed sprints, pinned here whatever RBOOK_STALENESS_THRESHOLD_SPRINTS says. */
-export const SIGNALS_REVIEW_THRESHOLD = 20;
-/** The review window: a row reviewed within this many sprints of two weeks is not due again. */
-export const SIGNALS_REVIEW_WINDOW_MS = SIGNALS_REVIEW_THRESHOLD * 14 * DAY_MS;
-
 export interface RecordsContext {
   readonly db: Database.Database;
   readonly nowMs: number;
+  readonly reviewThreshold: number;
   /** The window's start, in a full report: reviews_due then also counts what became due in it. */
   readonly windowStartMs?: number;
   readonly maxIds: number;
@@ -173,104 +170,37 @@ function hasCloses(ctx: RecordsContext): boolean {
   return sprints.has('status') && sprints.has('end_date');
 }
 
-function reviewFields(columns: Set<string>, extra: string[]): string {
-  return ['id', 'created_at', ...extra]
-    .map((name) => (columns.has(name) ? name : `NULL AS ${name}`))
-    .join(', ');
-}
-
 export function reviewsDue(ctx: RecordsContext): SignalEntry {
-  const decisionColumns = columnsOf(ctx.db, 'strategic_decisions');
-  const learningColumns = columnsOf(ctx.db, 'learnings');
-  const decisionsReadable = decisionColumns.has('status') && decisionColumns.has('created_at');
-  const learningsReadable = learningColumns.has('status') && learningColumns.has('created_at');
-  if (!decisionsReadable && !learningsReadable)
-    return unavailable('reviews_due', 'no decisions or learnings with status and created_at');
-  if (!hasCloses(ctx))
-    return unavailable('reviews_due', 'no sprints table with status and end_date columns');
-  const allCloses = closesAtOrBefore(ctx.db, ctx.nowMs, false);
-  // The rows the rule could find due, its exclusions applied once: read once, judged per instant.
-  const candidates: Array<{ kind: 'd' | 'l'; row: Record<string, unknown> }> = [];
-  if (decisionsReadable) {
-    const superseders = new Set(
-      decisionColumns.has('superseded_by')
-        ? (
-            ctx.db
-              .prepare(
-                'SELECT superseded_by FROM strategic_decisions WHERE superseded_by IS NOT NULL'
-              )
-              .all() as Array<{ superseded_by: unknown }>
-          ).map((row) => String(row.superseded_by))
-        : []
-    );
-    const rows = ctx.db
-      .prepare(
-        `SELECT ${reviewFields(decisionColumns, ['sprint_id', 'last_reviewed_at', 'evidence'])} FROM strategic_decisions WHERE status = 'active'`
-      )
-      .all() as Array<Record<string, unknown>>;
-    for (const row of rows) {
-      if (superseders.has(String(row.id))) continue;
-      if (!(row.evidence == null || row.evidence === '' || row.evidence === '[]')) continue;
-      candidates.push({ kind: 'd', row });
-    }
-  }
-  if (learningsReadable) {
-    const rows = ctx.db
-      .prepare(
-        `SELECT ${reviewFields(learningColumns, ['sprint_id', 'last_reviewed_at', 'evergreen'])} FROM learnings WHERE status = 'active'`
-      )
-      .all() as Array<Record<string, unknown>>;
-    for (const row of rows)
-      if (!(learningColumns.has('evergreen') && Number(row.evergreen) !== 0))
-        candidates.push({ kind: 'l', row });
-  }
-  const dueAt = (
-    atMs: number
-  ): { due: Array<{ at: number; key: string; ref: string }>; undated: number } => {
-    const closes = allCloses.filter((close) => close.endMs <= atMs);
-    const closeOf = new Map(closes.map((close) => [close.id, close.endMs]));
-    const cutoff = atMs - SIGNALS_REVIEW_WINDOW_MS;
-    let undated = 0;
-    const due: Array<{ at: number; key: string; ref: string }> = [];
-    for (const { kind, row } of candidates) {
-      // A row reviewed in the review window is not due; the rule's exclusions came first, so
-      // `undated` counts only rows it applies to.
-      if (row.last_reviewed_at != null) {
-        const reviewed = timeOf(row.last_reviewed_at);
-        if (!(reviewed < cutoff)) continue;
-      }
-      const created = timeOf(row.created_at);
-      const own = row.sprint_id == null ? undefined : closeOf.get(String(row.sprint_id));
-      // The review age's anchor: the close of the row's own sprint, else its creation.
-      const anchor = own ?? created;
-      if (!Number.isFinite(anchor)) {
-        undated += 1;
-        continue;
-      }
-      if (Number.isFinite(created) && created > atMs) continue;
-      if (closesAfter(closes, anchor) < SIGNALS_REVIEW_THRESHOLD) continue;
-      due.push({
-        at: anchor,
-        key: `${kind}:${String(row.id).padStart(12, '0')}`,
-        ref: `${kind}:${row.id}`,
-      });
-    }
-    return { due, undated };
-  };
-  const { due, undated } = dueAt(ctx.nowMs);
-  due.sort(sameOrder);
+  const reader = linkReader(ctx.db, ctx.storePath);
+  const now = readDueForReview(reader, { nowMs: ctx.nowMs, threshold: ctx.reviewThreshold });
+  if (now.warnings.length) throw new Error(now.warnings.join(' '));
+  if (now.unavailableReason) return unavailable('reviews_due', now.unavailableReason);
+  const due = [
+    ...now.decisions.map((row) => ({ ...row, kind: 'd' })),
+    ...now.learnings.map((row) => ({ ...row, kind: 'l' })),
+  ]
+    .sort((a, b) => a.anchor - b.anchor || a.kind.localeCompare(b.kind) || a.id - b.id)
+    .map((row) => `${row.kind}:${row.id}`);
   let becameDue: number | undefined;
   if (ctx.windowStartMs !== undefined) {
-    const before = new Set(dueAt(ctx.windowStartMs).due.map((row) => row.ref));
-    becameDue = due.filter((row) => !before.has(row.ref)).length;
+    const earlier = readDueForReview(reader, {
+      nowMs: ctx.windowStartMs,
+      threshold: now.threshold,
+    });
+    if (earlier.warnings.length) throw new Error(earlier.warnings.join(' '));
+    const before = new Set([
+      ...earlier.decisions.map((row) => `d:${row.id}`),
+      ...earlier.learnings.map((row) => `l:${row.id}`),
+    ]);
+    becameDue = due.filter((ref) => !before.has(ref)).length;
   }
   return {
     kind: 'reviews_due',
     available: true,
     count: due.length,
-    ids: due.slice(0, ctx.maxIds).map((row) => row.ref),
+    ids: due.slice(0, ctx.maxIds),
     ...(becameDue === undefined ? {} : { becameDue }),
-    ...(undated ? { undated } : {}),
+    ...(now.undated ? { undated: now.undated } : {}),
   };
 }
 

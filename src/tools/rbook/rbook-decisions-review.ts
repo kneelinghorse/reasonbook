@@ -1,32 +1,27 @@
-/**
- * rbook_decisions review action
- *
- * Returns stale and approaching-stale decisions with per-decision
- * staleness scores and suggested lifecycle actions (archive/confirm/review),
- * and (s93-m11) the learnings past the review age or marked stale, each with its age.
- * Read-only — does not mutate the database (read-classified since s93-m11, so a review-role
- * agent can run the remedy the opener names).
- *
- * @module tools/rbook/rbook-decisions-review
- */
+// ABOUTME: Returns a read-only, paged review of due decisions and learnings, oldest due first.
+// ABOUTME: Shows citations and mission state, with commands to read and reaffirm each row.
 
 import { withClientValidated } from './client';
+import { frameInlineIfForeign } from '../../intelligence/provenance-frame';
+import { oneLine } from '../../utils/one-line';
 import type { RbookToolResult } from './types';
 import {
   reviewDecisionStaleness,
+  STALENESS_COUNTING_RULE,
   type DecisionReviewResult,
+  type ReviewLearningDetail,
   type StaleDecisionDetail,
 } from './staleness-detection';
 import { buildUntaggedDecisionAdvisory } from './untagged-advisory';
 import { appendWarnings } from './format-warnings';
 import {
+  callText,
   nextPageCall,
   pageFacts,
   pageRequest,
   REREAD_AFTER_ACTING,
   shownLine,
 } from './answer-page';
-import { PREVIEW_MAX_CHARS } from './text-preview';
 
 /**
  * s106-m03: a registered store's review was 258,332 characters, every candidate on one answer,
@@ -35,13 +30,20 @@ import { PREVIEW_MAX_CHARS } from './text-preview';
  */
 export const REVIEW_PAGE_SIZE = 8;
 
-export interface RbookDecisionsReviewResult extends DecisionReviewResult {
-  /** Decisions needing attention in all; `decisions` holds this page's, most stale first. */
+interface ReviewCommands {
+  showCall: string;
+  reaffirmCall: string;
+}
+
+export interface RbookDecisionsReviewResult extends Omit<DecisionReviewResult, 'warnings'> {
+  decisions: (StaleDecisionDetail & ReviewCommands)[];
+  learnings: (ReviewLearningDetail & ReviewCommands)[];
+  /** Decisions needing attention in all, including optional extra records. */
   decisionCount: number;
-  /** Learnings needing review in all; `learnings` holds this page's. */
+  /** Learnings needing review in all, including optional extra records. */
   learningCount: number;
   /** Every candidate decision by its suggested action, not only this page's. */
-  countsByAction: Record<StaleDecisionDetail['suggestedAction'], number>;
+  countsByAction: Record<StaleDecisionDetail['suggestedAction'] | 'archive', number>;
   page: number;
   pageSize: number;
   hasMore: boolean;
@@ -53,7 +55,7 @@ export interface RbookDecisionsReviewResult extends DecisionReviewResult {
 }
 
 export interface RbookDecisionsReviewParams {
-  /** Include decisions approaching staleness (default true) */
+  /** Add approaching decisions and records marked stale to the due set (default true). */
   includeApproaching?: boolean;
   /** s106-m03: page of decisions and learnings, 1-based */
   page?: number;
@@ -68,15 +70,14 @@ export async function rbookDecisionsReview(
 ): Promise<RbookToolResult<RbookDecisionsReviewResult>> {
   return withClientValidated(
     (client) => {
-      const result = reviewDecisionStaleness(client, {
-        includeApproaching: params.includeApproaching ?? true,
-      });
-
-      // s85-m03: staleness-detection.ts filters `sprint_id IS NOT NULL` when choosing
-      // candidates, so an untagged active decision can NEVER be flagged stale. After m03
-      // that set grows with normal use on a store with no open sprint, so report it rather
-      // than let triage silently shrink.
+      // The due IDs and their details come from the same SQLite read snapshot.
+      const read = client.transaction(() =>
+        reviewDecisionStaleness(client, { includeApproaching: params.includeApproaching })
+      );
+      if (!read.success || !read.data) return { success: false as const, error: read.error };
+      const { warnings, ...result } = read.data;
       const untagged = buildUntaggedDecisionAdvisory(client);
+      if (untagged) warnings.push(untagged);
 
       const request = pageRequest(params.page, params.pageSize, REVIEW_PAGE_SIZE);
       const longest = Math.max(result.decisions.length, result.learnings.length);
@@ -85,17 +86,35 @@ export async function rbookDecisionsReview(
         Math.min(request.pageSize, Math.max(0, longest - request.offset)),
         longest
       );
-      const countsByAction = { archive: 0, review: 0, confirm: 0 };
+      // Keep the legacy count key while age-based archive suggestions are gone.
+      const countsByAction = { archive: 0, reaffirm: 0, review: 0, confirm: 0 };
       for (const decision of result.decisions) countsByAction[decision.suggestedAction] += 1;
       const slice = <T>(rows: readonly T[]): T[] =>
         rows.slice(request.offset, request.offset + request.pageSize);
+      const commands = (
+        tool: 'rbook_decisions' | 'rbook_learnings',
+        id: number
+      ): ReviewCommands => {
+        const idKey = tool === 'rbook_decisions' ? 'decisionId' : 'learningId';
+        const idArgs = { [idKey]: id, projectRoot: params.projectRoot };
+        return {
+          showCall: callText(tool, { action: 'show', ...idArgs }),
+          reaffirmCall: callText(tool, { action: 'reaffirm', ...idArgs }),
+        };
+      };
 
       return {
         success: true as const,
         data: {
           ...result,
-          decisions: slice(result.decisions),
-          learnings: slice(result.learnings),
+          decisions: slice(result.decisions).map((row) => ({
+            ...row,
+            ...commands('rbook_decisions', row.id),
+          })),
+          learnings: slice(result.learnings).map((row) => ({
+            ...row,
+            ...commands('rbook_learnings', row.id),
+          })),
           decisionCount: result.decisions.length,
           learningCount: result.learnings.length,
           countsByAction,
@@ -111,7 +130,7 @@ export async function rbookDecisionsReview(
           }),
           pageNote: facts.nextPage === null ? null : REREAD_AFTER_ACTING,
         },
-        ...(untagged ? { warnings: [untagged] } : {}),
+        ...(warnings.length ? { warnings } : {}),
       };
     },
     { projectRoot: params.projectRoot }
@@ -134,102 +153,58 @@ export function formatDecisionsReviewForLLM(
   }
 
   const data = result.data;
-  const learnings = data.learnings ?? [];
-  const lines: string[] = [];
-
-  lines.push('📋 **Decision Lifecycle Review**');
-  lines.push('');
-  lines.push(
-    `Active: ${data.totalActive} | Stale: ${data.totalStale} | Threshold: ${data.threshold} sprints | Current Sprint: ${data.currentSprintNumber ?? 'unknown'}`
-  );
+  const lines = [
+    '📋 **Decision Lifecycle Review**',
+    '',
+    `Active: ${data.totalActive} | Stored stale: ${data.totalStale} | Threshold: ${data.threshold} closed sprints | Current Sprint: ${data.currentSprintNumber ?? 'unknown'}`,
+    `Due for review: ${data.dueDecisionCount} decision(s), ${data.dueLearningCount} learning(s).`,
+    STALENESS_COUNTING_RULE,
+  ];
 
   if (data.decisionCount === 0 && data.learningCount === 0) {
-    lines.push('');
-    lines.push('✅ No decisions or learnings need attention.');
+    if (!result.warnings?.length) lines.push('', '✅ No decisions or learnings need attention.');
     appendWarnings(lines, result);
     return lines.join('\n');
   }
 
-  // s106-m03: counts cover every candidate; the rows below are this page's.
-  const pageOf = (totalCount: number) => ({
-    page: data.page,
-    pageSize: data.pageSize,
-    totalCount,
-  });
-  lines.push('');
-  if (data.decisionCount === 0) {
-    lines.push('✅ No decisions need attention.');
-  } else {
-    const all = data.countsByAction;
-    lines.push(
-      `**${data.decisionCount} decision(s) need attention** (archive ${all.archive}, review ${all.review}, confirm ${all.confirm}). ${shownLine(pageOf(data.decisionCount), data.decisions.length, 'decisions')}.`
+  const mark = (fact: boolean | null): string => (fact === null ? 'unknown' : fact ? 'yes' : 'no');
+  const addRows = (
+    noun: 'decisions' | 'learnings',
+    rows: RbookDecisionsReviewResult[typeof noun],
+    totalCount: number
+  ): void => {
+    if (!totalCount) return;
+    const page = shownLine(
+      { page: data.page, pageSize: data.pageSize, totalCount },
+      rows.length,
+      noun
     );
-  }
-  lines.push('');
-
-  // Group by suggested action
-  const byAction = {
-    archive: data.decisions.filter((d) => d.suggestedAction === 'archive'),
-    review: data.decisions.filter((d) => d.suggestedAction === 'review'),
-    confirm: data.decisions.filter((d) => d.suggestedAction === 'confirm'),
+    lines.push('', page);
+    for (const row of rows) {
+      const mission = row.missionId
+        ? `${oneLine(row.missionId)} (${oneLine(row.missionStatus ?? 'state unknown')})`
+        : 'none';
+      const age = row.sprintAge === null ? 'age unknown' : `${row.sprintAge} closed sprints`;
+      const evidence = 'hasEvidence' in row ? `, evidence=${mark(row.hasEvidence)}` : '';
+      const label = row.due ? 'due' : row.status === 'stale' ? 'stored stale' : 'additional review';
+      const description = `[${oneLine(row.sprintId ?? 'no sprint')}] ${label}, ${age}, mission ${mission}, cited=${mark(row.cited)}, cites=${mark(row.cites)}${evidence} — ${row.text}`;
+      const details = frameInlineIfForeign(
+        description.replace(/\r\n?|\u2028|\u2029/g, '\n'),
+        row.projectId,
+        data.localProjectId
+      );
+      lines.push(
+        `  #${row.id} ${details}`,
+        `    Read in full: ${row.showCall}`,
+        `    If it still holds: ${row.reaffirmCall}`
+      );
+    }
   };
 
-  if (byAction.archive.length > 0) {
-    lines.push(`**🗄️ Suggested: Archive (${byAction.archive.length})**`);
-    for (const d of byAction.archive) {
-      lines.push(`  #${d.id} [${d.sprintId}] score=${d.stalenessScore} — ${d.text}`);
-    }
-    lines.push(
-      `  → this page's ${byAction.archive.length}: rbook_decisions(action="batch_update", decisionIds=[${byAction.archive.map((d) => d.id).join(',')}], status="archived")`
-    );
-    lines.push('');
-  }
-
-  if (byAction.review.length > 0) {
-    lines.push(`**🔍 Suggested: Review (${byAction.review.length})**`);
-    for (const d of byAction.review) {
-      lines.push(`  #${d.id} [${d.sprintId}] score=${d.stalenessScore} — ${d.text}`);
-    }
-    lines.push('');
-  }
-
-  if (byAction.confirm.length > 0) {
-    lines.push(`**✅ Suggested: Confirm (${byAction.confirm.length})**`);
-    for (const d of byAction.confirm) {
-      const tag = d.hasEvidence ? '(has evidence)' : '(referenced)';
-      lines.push(`  #${d.id} [${d.sprintId}] score=${d.stalenessScore} ${tag} — ${d.text}`);
-    }
-    lines.push('');
-  }
-
-  const cut = data.decisions.find((d) => d.truncated);
-  if (cut) {
-    lines.push(
-      `Decision previews are cut at ${PREVIEW_MAX_CHARS} characters; read one whole with rbook_decisions(action="show", decisionId=${cut.id}).`
-    );
-    lines.push('');
-  }
-
-  if (data.learningCount > 0) {
-    lines.push(
-      `**📚 Learnings: ${shownLine(pageOf(data.learningCount), learnings.length, 'learnings').replace(/^S/, 's')}**`
-    );
-    for (const l of learnings) {
-      const age = l.sprintAge === null ? 'age unknown' : `${l.sprintAge} sprints old`;
-      lines.push(`  #${l.id} [${l.sprintId ?? 'no sprint'}] ${l.status}, ${age} — ${l.text}`);
-    }
-    lines.push(
-      '  → still holds: rbook_learnings(action="reaffirm", learningId=…) records the review; ' +
-        'no longer holds: rbook_learnings(action="update", learningId=…, status="archived"); ' +
-        'show reads one in full.'
-    );
-    lines.push('');
-  }
-
-  if (data.nextPageCall) lines.push(`Next page: ${data.nextPageCall}.`);
+  addRows('decisions', data.decisions, data.decisionCount);
+  addRows('learnings', data.learnings, data.learningCount);
+  if (data.nextPageCall) lines.push('', `Next page: ${data.nextPageCall}.`);
   if (data.pageNote) lines.push(data.pageNote);
-
   appendWarnings(lines, result);
-
   return lines.join('\n');
 }

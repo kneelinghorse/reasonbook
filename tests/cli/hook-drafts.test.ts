@@ -19,6 +19,7 @@ import * as path from 'path';
 import { runCli } from '../../src/cli';
 import { HOOK_DEADLINES_MS, type CliIo } from '../../src/cli/core';
 import { onStop } from '../../src/cli/drafts-hook';
+import { CliTelemetry } from '../../src/cli/telemetry';
 import { transcriptKey } from '../../src/cli/transcript-scan';
 import { RbookDetector } from '../../src/intelligence/rbook-detector';
 import { rbookDecisions } from '../../src/tools/rbook/rbook-decisions';
@@ -124,6 +125,26 @@ const prompt = (session: string, text: string) =>
     prompt_id: `${Math.random()}`,
   });
 
+async function expiredAfterRouting(event: 'prompt' | 'stop', fields: Record<string, string>) {
+  const wall = Date.now.bind(Date);
+  const resolve = CliTelemetry.prototype.resolve;
+  let routed = false;
+  const time = jest.spyOn(Date, 'now').mockImplementation(() => wall() + (routed ? 21_000 : 0));
+  const routing = jest.spyOn(CliTelemetry.prototype, 'resolve').mockImplementation(function (
+    this: CliTelemetry,
+    ...args: Parameters<typeof resolve>
+  ) {
+    resolve.apply(this, args);
+    routed = true;
+  });
+  try {
+    return await hook(event, { session_id: 's-one', cwd: projectRoot, ...fields });
+  } finally {
+    routing.mockRestore();
+    time.mockRestore();
+  }
+}
+
 function drafts(): Array<{
   id: number;
   text: string;
@@ -140,6 +161,54 @@ function drafts(): Array<{
     db.close();
   }
 }
+
+it.each([
+  ['continue', 'APPROVAL_REQUIRED'],
+  ['no', 'DRAFT_NOT_PENDING'],
+])(
+  'recovers an admitted expired prompt (%s) before its draft handler begins',
+  async (message, error) => {
+    await start('s-one');
+    await stop('s-one', PROPOSAL);
+    await prompt('s-one', 'Hmm, maybe.');
+    await stop('s-one', PROPOSAL);
+    expect(await expiredAfterRouting('prompt', { prompt: message })).toEqual({
+      code: 0,
+      stdout: '',
+      stderr: ['reasonbook hook prompt: hook deadline exceeded'],
+    });
+    setExternalSessionOwner('s-one');
+    expect(
+      (await rbookDecisions({ action: 'record', projectRoot, fromDraft: 'P1' })).error?.code
+    ).toBe(error);
+  }
+);
+
+it('revokes the previous showing when an admitted Stop expires before its draft handler', async () => {
+  await start('s-one');
+  await stop('s-one', PROPOSAL);
+  expect(
+    await expiredAfterRouting('stop', { last_assistant_message: 'The archive is ready.' })
+  ).toEqual({
+    code: 0,
+    stdout: '',
+    stderr: ['reasonbook hook stop: hook deadline exceeded'],
+  });
+  expect(context(await prompt('s-one', 'yes'))).not.toContain('plain approval of P1');
+  setExternalSessionOwner('s-one');
+  expect(
+    (await rbookDecisions({ action: 'record', projectRoot, fromDraft: 'P1' })).error?.code
+  ).toBe('APPROVAL_REQUIRED');
+});
+
+it('does not revoke a showing when an admitted harness-generated prompt expires', async () => {
+  await start('s-one');
+  await stop('s-one', PROPOSAL);
+  await expiredAfterRouting('prompt', {
+    prompt: '<task-notification>process ended</task-notification>',
+  });
+  expect(context(await prompt('s-one', 'yes'))).toContain('plain approval of P1');
+});
 
 describe('Stop stores the proposal and says nothing', () => {
   it("keeps the stop hook's own budget: a stop that starts with it spent stores nothing (s100-m02)", async () => {
@@ -394,35 +463,38 @@ describe('the offer rides on the operator’s next messages', () => {
     expect(store.includes(Buffer.from(APPROVE))).toBe(false);
   });
 
-  it('a plain yes approves the one draft the last reply showed, and fromDraft records it approved', async () => {
-    // Decision 1901: in one uninterrupted chat, the operator's yes to the agent's Would record line
-    // is their approval; they never name or retype the choice for it to count.
-    await start('s-one');
-    await stop('s-one', PROPOSAL);
-    expect(context(await prompt('s-one', 'yes'))).toContain(
-      'plain approval of P1: record it now with rbook_decisions(action="record", fromDraft="P1")'
-    );
-    setExternalSessionOwner('s-one');
-    let recorded: Awaited<ReturnType<typeof rbookDecisions>>;
-    try {
-      recorded = await rbookDecisions({ action: 'record', projectRoot, fromDraft: 'P1' });
-    } finally {
-      setExternalSessionOwner(null);
+  it.each(['yes', 'Sure, why not?', 'Why not? Go ahead.'])(
+    '%s approves the one draft the last reply showed and records the original words',
+    async (approval) => {
+      // Decision 1901: in one uninterrupted chat, the operator's yes to the agent's Would record line
+      // is their approval; they never name or retype the choice for it to count.
+      await start('s-one');
+      await stop('s-one', PROPOSAL);
+      expect(context(await prompt('s-one', approval))).toContain(
+        'plain approval of P1: record it now with rbook_decisions(action="record", fromDraft="P1")'
+      );
+      setExternalSessionOwner('s-one');
+      let recorded: Awaited<ReturnType<typeof rbookDecisions>>;
+      try {
+        recorded = await rbookDecisions({ action: 'record', projectRoot, fromDraft: 'P1' });
+      } finally {
+        setExternalSessionOwner(null);
+      }
+      expect(recorded!.error).toBeUndefined();
+      const db = new Database(dbPath, { readonly: true });
+      try {
+        expect(
+          db
+            .prepare(
+              'SELECT decision_text, approval_mode, approval_words FROM strategic_decisions WHERE approval_draft = ?'
+            )
+            .get('P1')
+        ).toEqual({ decision_text: CHOICE, approval_mode: 'approved', approval_words: approval });
+      } finally {
+        db.close();
+      }
     }
-    expect(recorded!.error).toBeUndefined();
-    const db = new Database(dbPath, { readonly: true });
-    try {
-      expect(
-        db
-          .prepare(
-            'SELECT decision_text, approval_mode, approval_words FROM strategic_decisions WHERE approval_draft = ?'
-          )
-          .get('P1')
-      ).toEqual({ decision_text: CHOICE, approval_mode: 'approved', approval_words: 'yes' });
-    } finally {
-      db.close();
-    }
-  });
+  );
 
   it('a plain approval approves every draft the last reply showed, and each records agent-judged', async () => {
     // Decision 1901: the operator's yes approves the drafts their agent just showed, so nobody

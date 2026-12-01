@@ -374,12 +374,24 @@ describe('the signals library (s97-m01)', () => {
 
     it('counts active rows 20 closes old, not reviewed in the window, and leaves out what the rule leaves out', () => {
       twentyCloses();
+      current.db.exec("UPDATE sprints SET status = 'completed' WHERE id = 'sprint-c1'");
+      current.db
+        .prepare(
+          "INSERT INTO sprints (id, title, status, end_date) VALUES ('older-close', 'Closed', 'completed', ?)"
+        )
+        .run(iso(NOW - 250 * DAY));
       const decision = current.db.prepare(
         "INSERT INTO strategic_decisions (decision_text, created_at, status, evidence) VALUES (?, ?, 'active', ?)"
       );
       const due = decision.run('Old and unreviewed.', iso(NOW - 300 * DAY), null).lastInsertRowid;
       decision.run('Old but with evidence.', iso(NOW - 300 * DAY), '[{"type":"file","id":"x"}]');
       decision.run('Too young.', iso(NOW - 50 * DAY), null);
+      decision.run('A close at the anchor contributes no age.', iso(NOW - 200 * DAY), null);
+      current.db
+        .prepare(
+          "INSERT INTO strategic_decisions (decision_text, created_at, status, sprint_id) VALUES ('Future row tagged to an old close.', ?, 'active', 'older-close')"
+        )
+        .run(iso(NOW + DAY));
       const learning = current.db.prepare(
         "INSERT INTO learnings (content, created_at, status, evergreen) VALUES (?, ?, 'active', ?)"
       );
@@ -388,6 +400,88 @@ describe('the signals library (s97-m01)', () => {
       const entry = signal(readSignals(current.dbPath, { now: NOW }), 'reviews_due');
       expect(entry).toMatchObject({ available: true, count: 2 });
       expect([...entry.ids].sort()).toEqual([`d:${due}`, `l:${dueLearning}`].sort());
+    });
+
+    it('distinguishes a missing close clock from a failed due query', () => {
+      const db = new Database(':memory:');
+      const options = { storePath: current.dbPath, now: NOW, only: ['reviews_due'] as const };
+      try {
+        db.exec('CREATE TABLE strategic_decisions (status TEXT, created_at TEXT)');
+        expect(signal(computeSignals(db, options), 'reviews_due')).toMatchObject({
+          available: false,
+          count: null,
+          reason: 'no sprints table with status and end_date columns',
+        });
+        db.exec('CREATE TABLE sprints (id TEXT, status TEXT, end_date TEXT)');
+        expect(signal(computeSignals(db, options), 'reviews_due')).toMatchObject({
+          available: false,
+          failed: true,
+          count: null,
+          reason: expect.stringMatching(/Due review on strategic_decisions failed/),
+        });
+      } finally {
+        db.close();
+      }
+    });
+
+    it('uses creation when sprint tags cannot be resolved and treats an unset evergreen flag as false', () => {
+      const db = new Database(':memory:');
+      const options = { storePath: current.dbPath, now: NOW, only: ['reviews_due'] as const };
+      try {
+        db.exec(`
+          CREATE TABLE strategic_decisions (id INTEGER, status TEXT, created_at TEXT, sprint_id TEXT);
+          CREATE TABLE learnings (id INTEGER, status TEXT, created_at TEXT, evergreen INTEGER);
+          CREATE TABLE sprints (status TEXT, end_date TEXT);
+        `);
+        const old = iso(NOW - 100 * DAY);
+        db.prepare("INSERT INTO strategic_decisions VALUES (1, 'active', ?, 'old-sprint')").run(
+          old
+        );
+        db.prepare("INSERT INTO learnings VALUES (1, 'active', ?, NULL)").run(old);
+        db.prepare("INSERT INTO learnings VALUES (2, 'active', ?, 1)").run(old);
+        const insert = db.prepare("INSERT INTO sprints VALUES ('Completed', ?)");
+        for (let i = 1; i <= 20; i += 1) insert.run(iso(NOW - i * DAY));
+        expect(signal(computeSignals(db, options), 'reviews_due')).toMatchObject({
+          available: true,
+          count: 2,
+          ids: ['d:1', 'l:1'],
+        });
+      } finally {
+        db.close();
+      }
+    });
+
+    it('does not count SQLite relative-time expressions as recorded closes at a supplied instant', () => {
+      const now = Date.now() + DAY;
+      closes(current, ...Array.from({ length: 19 }, (_, i) => now - (20 + i) * DAY));
+      current.db
+        .prepare(
+          "INSERT INTO sprints (id, title, status, end_date) VALUES ('relative', 'No recorded close', 'Completed', 'now')"
+        )
+        .run();
+      current.db
+        .prepare(
+          "INSERT INTO strategic_decisions (decision_text, created_at, status) VALUES ('Needs a recorded close', ?, 'active')"
+        )
+        .run(iso(now - 100 * DAY));
+      expect(signal(readSignals(current.dbPath, { now }), 'reviews_due')).toMatchObject({
+        available: true,
+        count: 0,
+      });
+    });
+
+    it('uses a supplied Date even after SQLite’s calendar range', () => {
+      twentyCloses();
+      current.db
+        .prepare(
+          "INSERT INTO strategic_decisions (decision_text, created_at, status) VALUES ('Remains due at a distant read instant', ?, 'active')"
+        )
+        .run(iso(NOW - 300 * DAY));
+      const later = new Date(Date.UTC(10_000, 0, 1));
+      expect(signal(readSignals(current.dbPath, { now: later }), 'reviews_due')).toMatchObject({
+        available: true,
+        count: 1,
+      });
     });
 
     it('counts the rows that became due in the window, from the closes in it (s97-m03)', () => {
@@ -437,17 +531,29 @@ describe('the signals library (s97-m01)', () => {
       });
     });
 
-    it('ignores RBOOK_STALENESS_THRESHOLD_SPRINTS: the library pins its threshold at 20', () => {
+    it('uses the shared close threshold while keeping the elapsed review window at 280 days', () => {
       twentyCloses();
-      current.db
-        .prepare(
-          "INSERT INTO strategic_decisions (decision_text, created_at, status) VALUES ('Nineteen closes old.', ?, 'active')"
-        )
-        .run(iso(NOW - 196 * DAY));
+      const insert = current.db.prepare(
+        "INSERT INTO strategic_decisions (decision_text, created_at, status, last_reviewed_at) VALUES (?, ?, 'active', ?)"
+      );
+      const due = insert.run('Nineteen closes old.', iso(NOW - 196 * DAY), null).lastInsertRowid;
+      insert.run('Reviewed at the cutoff.', iso(NOW - 300 * DAY), iso(NOW - 280 * DAY));
+      const agedOut = insert.run(
+        'Review expired before the cutoff.',
+        iso(NOW - 310 * DAY),
+        iso(NOW - 281 * DAY)
+      ).lastInsertRowid;
       const saved = process.env.RBOOK_STALENESS_THRESHOLD_SPRINTS;
       process.env.RBOOK_STALENESS_THRESHOLD_SPRINTS = '1';
       try {
-        expect(signal(readSignals(current.dbPath, { now: NOW }), 'reviews_due').count).toBe(0);
+        const report = readSignals(current.dbPath, { now: NOW });
+        expect(signal(report, 'reviews_due')).toMatchObject({
+          count: 2,
+          ids: [`d:${agedOut}`, `d:${due}`],
+          becameDue: 1,
+        });
+        expect(report.rules.reviews_due).toContain('1 or more closes');
+        expect(report.rules.reviews_due).toContain('280 days');
       } finally {
         if (saved === undefined) delete process.env.RBOOK_STALENESS_THRESHOLD_SPRINTS;
         else process.env.RBOOK_STALENESS_THRESHOLD_SPRINTS = saved;

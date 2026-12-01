@@ -112,6 +112,8 @@ export interface RbookContextViewResult {
   staleness?: {
     staleDecisions: number;
     staleLearnings: number;
+    dueForReviewDecisions: number;
+    dueForReviewLearnings: number;
     threshold: number;
   };
 
@@ -326,6 +328,8 @@ export async function rbookContextView(
       const staleness = {
         staleDecisions: stalenessRead.storedStaleDecisions,
         staleLearnings: stalenessRead.storedStaleLearnings,
+        dueForReviewDecisions: stalenessRead.dueDecisions,
+        dueForReviewLearnings: stalenessRead.dueLearnings,
         threshold: stalenessRead.threshold,
       };
       const stalenessLine = stalenessAdvisory(stalenessRead);

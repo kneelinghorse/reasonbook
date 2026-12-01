@@ -3,6 +3,8 @@
 // ABOUTME: Mutations must fail closed; this synthetic process fixture is separate from private ranking acceptance.
 import * as fs from 'fs';
 import * as path from 'path';
+import * as os from 'os';
+import { spawnSync } from 'child_process';
 import {
   setup,
   put,
@@ -13,6 +15,7 @@ import {
   contractPath,
 } from '../helpers/retrieval-quality-gate';
 const { runGate } = require('../../scripts/retrieval-quality-gate');
+import { resolveConfigDirectory } from '../../src/intelligence/legacy-compat';
 afterEach(() => {
   if (root) fs.rmSync(root, { recursive: true, force: true });
 });
@@ -26,6 +29,60 @@ it('executes the candidate child with no tuning overrides and emits only aggrega
     result.diagnostics.floorSweeps.map((floor: { threshold: number }) => floor.threshold)
   ).toEqual([0, 1, 2, 3]);
   expect(JSON.stringify(result)).not.toMatch(/d:1|query\/|negative|private corpus/);
+});
+it('contains evaluator recall-state writes outside the operator config and removes them', () => {
+  setup();
+  const home = path.join(root, 'operator-home');
+  const previous = process.env.RBOOK_CONFIG_DIR;
+  const operatorConfig = resolveConfigDirectory({ RBOOK_CONFIG_DIR: home }, os.homedir());
+  fs.mkdirSync(operatorConfig);
+  fs.writeFileSync(path.join(operatorConfig, 'untouched'), 'original');
+  process.env.RBOOK_CONFIG_DIR = operatorConfig;
+  try {
+    runGate({ root });
+    const childConfig = fs.readFileSync(path.join(root, 'child-config'), 'utf8');
+    expect(childConfig).not.toBe(operatorConfig);
+    expect(fs.existsSync(childConfig)).toBe(false);
+    expect(fs.readdirSync(operatorConfig)).toEqual(['untouched']);
+    expect(fs.readFileSync(path.join(operatorConfig, 'untouched'), 'utf8')).toBe('original');
+  } finally {
+    if (previous === undefined) delete process.env.RBOOK_CONFIG_DIR;
+    else process.env.RBOOK_CONFIG_DIR = previous;
+  }
+});
+it('refuses an operating-system temp location inside the resolved operator config', () => {
+  setup();
+  const config = resolveConfigDirectory({ RBOOK_CONFIG_DIR: path.join(root, 'operator-config') });
+  fs.mkdirSync(config);
+  const checkout = path.resolve(__dirname, '../..');
+  const env = { ...process.env, RBOOK_CONFIG_DIR: config, TMPDIR: config };
+  const gate = spawnSync(
+    process.execPath,
+    ['-e', 'require("./scripts/retrieval-quality-gate").runGate({ root: process.argv[1] })', root],
+    { cwd: checkout, env, encoding: 'utf8' }
+  );
+  const measure = spawnSync(
+    process.execPath,
+    [
+      'scripts/measure-recall-quality.js',
+      '--baseline',
+      'HEAD',
+      '--candidate',
+      'HEAD',
+      '--registry',
+      path.join(config, 'fixture.sqlite'),
+      '--since',
+      new Date(Date.now() - 1000).toISOString(),
+      '--output',
+      path.join(root, 'point.json'),
+    ],
+    { cwd: checkout, env, encoding: 'utf8' }
+  );
+  for (const result of [gate, measure]) {
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/outside the real config/);
+  }
+  expect(fs.readdirSync(config)).toEqual([]);
 });
 it.each(['frozen-baseline.json', 'acceptance-fixture/corpus.json', 'frozen-labels/labels.json'])(
   'rejects changed sealed %s before starting a child',

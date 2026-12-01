@@ -135,6 +135,7 @@ export const TOOL_EFFECTS: Readonly<Record<string, ToolEffects>> = {
       search: read,
       show: read,
       update: write('local-write', 'overwrite'),
+      reaffirm: write('local-write', 'overwrite'),
       review: read,
       batch_update: write('local-write', 'overwrite'),
       record: write('local-write', 'overwrite'), // optional supersession replaces prior status

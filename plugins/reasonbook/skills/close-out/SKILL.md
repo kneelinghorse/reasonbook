@@ -14,9 +14,9 @@ https://github.com/kneelinghorse/reasonbook#readme.
 
 Read the project's agent rules and any named close or release checklist **before making close
 mutations**. Its ordering is authoritative: place reconciliation writes (mission completion,
-decision and learning captures, and next-step carry) before any final state commit and test
-boundary the checklist requires. Satisfy release evidence, runtime, review and commit prerequisites
-in their prescribed order before sprint close. Reuse authorization already
+decision and learning captures, review triage, and next-step carry) before any final state commit
+and test boundary the checklist requires. Satisfy release evidence, runtime, review and commit
+prerequisites in their prescribed order before sprint close. Reuse authorization already
 given for this work. If a required outward action is outside that authorization, prepare its
 reviewable result and identify the missing authorization instead of silently skipping it.
 
@@ -38,6 +38,37 @@ dropping a row moves the later rows up, so after acting on a page, read it again
 Add `carryToSprint` only for an existing target sprint; omit it to park work without inventing a
 sprint. Carry renews the lease, so do not carry everything automatically. Local next-step carry
 does not require cross-project messages. A closeout request alone does not authorize sending them.
+
+Use `rbook_decisions(action="review", includeApproaching=false)` to triage up to 50 due rows total
+across decisions and learnings. Work through both lists in the order shown. Read each selected row
+in full with `rbook_decisions(action="show", decisionId=<id>)` or
+`rbook_learnings(action="show", learningId=<id>)`. An unresolved operator action must be resolved
+by a verified record or carried as an explicit next step. Never archive its source while the
+action is unresolved, including at sprint close. Ask the operator only about a substantive choice.
+Apply lifecycle changes to this project's own rows. Record any foreign row you read as left in
+its current state and name its project of origin.
+Apply these rules to the record and its evidence.
+
+- Archive a row that recorded a moment, such as a receipt or sprint ratification, or whose rule
+  now lives in a tracked document. Archive a rule's ratification only once the rule itself has
+  that home. Eligible decisions can be archived together with
+  `rbook_decisions(action="batch_update", decisionIds=[<ids>], status="archived")`.
+  Archive learnings one at a time with `rbook_learnings(action="update", learningId=<id>, status="archived")`.
+- Supersede a row when a later record replaced it. Supersede decisions one at a time with
+  `rbook_decisions(action="update", decisionId=<old id>, supersededBy=<replacement id>)`.
+  Supersede learnings one at a time with `rbook_learnings(action="update", learningId=<id>, status="superseded")`.
+- Reaffirm a row that still binds and has no tracked document home. Use its printed reaffirm command.
+
+Verify each action's receipt and saved state before marking its id triaged. Read each id again
+to confirm its new status or review stamp, or confirm that a reaffirmed id has left the due set.
+For a batch archive, check `notFound`, `failed`, `lookupFailed` and `writeFailures`, and verify
+every requested id. Name each unverified id and its outcome in the summary.
+
+After acting on a page, re-read the same numbered page before following its `Next page` call. Track
+the kind and id of each row handled this close so a re-read counts it once. Stop at the end of the
+due set or when the shared total reaches 50. List each triaged id and its action in the close
+summary, including the replacement id for supersessions and any next step carried for an unresolved
+action.
 
 After these writes, finish any final pre-close commit and validation boundary required by the
 checklist. A later mutation invalidates that boundary: repeat the affected commit and validation

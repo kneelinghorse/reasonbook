@@ -60,7 +60,7 @@
 import { isDirectoryEdition } from '../../edition';
 import { resolveRecordPaths } from '../../intelligence/legacy-compat';
 import { isOpenStatus } from './terminal-status';
-import { countReflaggedSinceRepair } from './staleness-detection';
+import { countReflaggedSinceRepair, STALENESS_REVIEW_WINDOW_DAYS } from './staleness-detection';
 import type Database from 'better-sqlite3';
 import { realpathSync, statSync } from 'fs';
 import * as path from 'path';
@@ -101,6 +101,7 @@ import {
 import { isReadOnlyAgentSession } from './read-only-agent-guard';
 import { captureToolCall, currentToolCallActionMode } from './tool-call-context';
 import { appendWarnings } from './format-warnings';
+import { callText } from './answer-page';
 
 /**
  * Compact action descriptor for the flat top-level next_actions array.
@@ -314,6 +315,9 @@ export interface RbookReviewResult {
    * again. Only an older Reasonbook server writes 'stale' on its own, so one is still running. Read-only.
    */
   staleReflagged?: { count: number; lastRepair: string };
+
+  /** Active rows the shared review rule finds due. */
+  reviewsDue?: { decisions: number; learnings: number; threshold: number };
 
   /** Master-context freshness signal. */
   freshness: {
@@ -598,9 +602,15 @@ export async function rbookReview(
     recordProtocol: sharedRecord?.protocol,
   });
 
-  // Filter to auth + sync warnings only. Drop staleness/orphan/context-size
-  // warnings — those live on the long-form rbook_agent_onboard payload.
-  const reviewWarnings = filterReviewWarnings(onboardResult.warnings ?? []);
+  const onboardWarnings = onboardResult.warnings ?? [];
+  const reviewWarnings = [
+    ...new Set([
+      ...filterReviewWarnings(onboardWarnings),
+      ...onboardWarnings.filter((warning) =>
+        /^(?:Due review (?:on |unavailable:)|Staleness columns on )/.test(warning)
+      ),
+    ]),
+  ];
   if (sharedRecord?.warning) reviewWarnings.push(sharedRecord.warning);
   // s107-m04: a freshness check that could not run is said, never read as fresh.
   const freshnessFailure = gatedBuildFreshness
@@ -787,6 +797,14 @@ function buildDigest(
     draft.staleReflagged = {
       count: extras.reflagged.count,
       lastRepair: extras.reflagged.lastRestoredAt.slice(0, 10),
+    };
+  }
+  const staleness = onboard.staleness;
+  if (staleness && staleness.dueForReviewDecisions + staleness.dueForReviewLearnings > 0) {
+    draft.reviewsDue = {
+      decisions: staleness.dueForReviewDecisions,
+      learnings: staleness.dueForReviewLearnings,
+      threshold: staleness.threshold,
     };
   }
   if (extras.resolution) {
@@ -1676,9 +1694,7 @@ function normalizeAddress(raw: string | null): string {
 }
 
 /**
- * Keep only the high-signal warnings (auth, sync, attribution). Staleness,
- * orphan, and context-size warnings are valuable but heavy — they live on the
- * unchanged rbook_agent_onboard payload for callers that need them.
+ * Keep the auth, sync and attribution warnings from onboarding.
  */
 function filterReviewWarnings(warnings: string[]): string[] {
   const interesting = warnings.filter((w) => {
@@ -1696,10 +1712,25 @@ function filterReviewWarnings(warnings: string[]): string[] {
   return interesting.slice(0, 3);
 }
 
-/**
- * Render the review digest as a short human-readable string for the MCP
- * `content` text field.
- */
+/** Render the same due review advisory in either MCP opener presentation. */
+export function formatReviewDue(
+  due: RbookReviewResult['reviewsDue'],
+  projectRoot?: string | null
+): string[] {
+  if (!due) return [];
+  const { decisions, learnings, threshold } = due;
+  return [
+    '',
+    `Reviews due: ${decisions} decision(s), ${learnings} learning(s). Active rows with ${threshold}+ closes since their sprint closed or they were created, with no review in ${STALENESS_REVIEW_WINDOW_DAYS} days. The count excludes decisions with evidence, supersession targets and evergreen learnings.`,
+    `  ${callText('rbook_decisions', {
+      action: 'review',
+      includeApproaching: false,
+      projectRoot: projectRoot ?? undefined,
+    })}`,
+  ];
+}
+
+/** Render the bundled review as a short human-readable fallback. */
 export function formatReviewForLLM(result: RbookToolResult<RbookReviewResult>): string {
   if (!result.success || !result.data) {
     const error = result.error;
@@ -1853,6 +1884,8 @@ export function formatReviewForLLM(result: RbookToolResult<RbookReviewResult>): 
         'and the next Reasonbook server process to write here restores them.'
     );
   }
+
+  lines.push(...formatReviewDue(d.reviewsDue, d.projectRoot));
 
   // s80-m07 — self-capture advisory (present only when it fires). Rendered here, not
   // via d.warnings, because filterReviewWarnings drops non-auth/sync warnings.

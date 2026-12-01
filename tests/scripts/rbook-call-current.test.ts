@@ -8,6 +8,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { ProjectGraphRegistry } from '../../src/intelligence/project-graph-registry';
 import { harnessSessionHash, linkHarness } from '../../src/tools/rbook/harness-session';
+import { openDraftRuntime, recordSessionStart } from '../../src/tools/rbook/draft-runtime';
 import { seedRbookDb } from '../helpers/seedRbookDb';
 
 const ROOT = path.resolve(__dirname, '../..');
@@ -152,8 +153,10 @@ serveStdio(() => {
 const server = new Server({ name: 'fixture', version: '1.0.0' }, { capabilities: { tools: {} } });
 server.setRequestHandler('tools/call', async ({ params }) => {
   const owner = process.env.CURRENT_CALL_MODE === 'session-owner'
-    ? require(process.env.CURRENT_CALL_SOURCE_ROOT + '/src/tools/rbook/session-owner.ts')
-        .currentSessionOwner(require('path').join(params.arguments.projectRoot, 'rbook/db/rbook.sqlite'))
+    ? require(process.env.CURRENT_CALL_SOURCE_ROOT + '/src/codex-request-context.ts')
+        .withCodexRequest(params._meta, () =>
+          require(process.env.CURRENT_CALL_SOURCE_ROOT + '/src/tools/rbook/session-owner.ts')
+            .currentSessionOwner(require('path').join(params.arguments.projectRoot, 'rbook/db/rbook.sqlite')))
     : undefined;
   log({ event: 'call', name: params.name, args: params.arguments, owner });
   if (params.name === 'rbook_agent_onboard' && MODE === 'upload-old-marker') upload.mark(true);
@@ -264,7 +267,12 @@ interface Report {
   finishedAt: number;
 }
 
-function run(request: unknown, mode = 'fresh', env: NodeJS.ProcessEnv = {}): Promise<Report> {
+function run(
+  request: unknown,
+  mode = 'fresh',
+  env: NodeJS.ProcessEnv = {},
+  cwd = os.tmpdir()
+): Promise<Report> {
   return new Promise((resolve, reject) => {
     const merged: NodeJS.ProcessEnv = {
       ...process.env,
@@ -274,11 +282,12 @@ function run(request: unknown, mode = 'fresh', env: NodeJS.ProcessEnv = {}): Pro
       CURRENT_CALL_SOURCE_ROOT: ROOT,
       RBOOK_CONFIG_DIR: path.join(checkout, 'config'),
       CLAUDE_CODE_SESSION_ID: '',
+      CODEX_THREAD_ID: undefined,
       ...env,
     };
     // An undefined value removes the variable (the legacy-folder registry needs no RBOOK_CONFIG_DIR).
     for (const key of Object.keys(merged)) if (merged[key] === undefined) delete merged[key];
-    const child = spawn(process.execPath, [script], { cwd: os.tmpdir(), env: merged });
+    const child = spawn(process.execPath, [script], { cwd, env: merged });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk) => (stdout += String(chunk)));
@@ -382,6 +391,40 @@ describe('scripts/rbook-call-current.js', () => {
         success: true,
         data: { owner: { kind: 'process', key: expect.stringMatching(/^pid:/) } },
       });
+    }
+  });
+
+  it('keys both stdio calls only when the Codex thread has matching hook state in this store', async () => {
+    const dbPath = seedRbookDb(checkout);
+    const threadId = 'codex-helper-conversation';
+    const config = fs.mkdtempSync(path.join(os.tmpdir(), 'rbook-call-thread-config-'));
+    try {
+      const env = { ...process.env, RBOOK_CONFIG_DIR: config, CODEX_THREAD_ID: threadId };
+      const runtime = openDraftRuntime(dbPath, env)!;
+      recordSessionStart(runtime, harnessSessionHash(threadId), Date.now());
+      runtime.close();
+      const report = await run(request(), 'session-owner', env, checkout);
+      expect(report.status).toBe(0);
+      expect(
+        events()
+          .filter((event) => event.event === 'call')
+          .map((event) => event.owner?.key)
+      ).toEqual([`ext:${harnessSessionHash(threadId)}`, `ext:${harnessSessionHash(threadId)}`]);
+      expectClosed();
+
+      for (const [id, cwd] of [
+        ['other-thread', checkout],
+        [threadId, os.tmpdir()],
+      ]) {
+        const absent = await run(request(), 'session-owner', { ...env, CODEX_THREAD_ID: id }, cwd);
+        expect(absent.status).toBe(0);
+        expect(JSON.parse(absent.stdout).data.owner).toMatchObject({
+          kind: 'process',
+          key: expect.stringMatching(/^pid:/),
+        });
+      }
+    } finally {
+      fs.rmSync(config, { recursive: true, force: true });
     }
   });
 

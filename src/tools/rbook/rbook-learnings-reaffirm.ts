@@ -122,6 +122,14 @@ export async function rbookLearningsReaffirm(
           message: `Failed to reaffirm learning: ${writeSink[0] ?? 'Unknown error'}`,
         });
       }
+      if (updateResult.data?.changes !== 1) {
+        return createError<RbookLearningsReaffirmResult>({
+          code: RBOOK_ERROR_CODES.DB_QUERY_FAILED,
+          message: `Learning #${params.learningId} was not reaffirmed: no row was stamped.`,
+          suggestion:
+            'Check that the learning still exists and that the store accepts review writes.',
+        });
+      }
 
       return createSuccess<RbookLearningsReaffirmResult>({
         learningId: params.learningId,

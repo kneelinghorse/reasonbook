@@ -6,6 +6,7 @@ import { oneLine, parseArgs, type CliIo } from './core';
 import { listRegisteredStoresReadOnly } from '../intelligence/registered-stores-readonly';
 import { buildBrief, renderBrief, unreadableReport, type SignalsReport } from '../signals';
 import { signalsAcrossProjects } from '../tools/rbook/portfolio-signals';
+import { reviewThresholdForCli } from './review-threshold';
 
 const USAGE = 'Usage: reasonbook brief [--days <1..365>] [--format md|json]';
 
@@ -24,11 +25,13 @@ export async function runBrief(argv: readonly string[], io: CliIo): Promise<numb
   }
   try {
     const now = Date.now();
+    const reviewThreshold = reviewThresholdForCli(io);
     const stores = listRegisteredStoresReadOnly(io.env);
     const { projects, errors } = await signalsAcrossProjects({
       now,
       env: io.env,
       stores,
+      reviewThreshold,
       windowDays: days,
     });
     // A store the fan-out could not open is in the brief as unreadable, by its registry id.
@@ -39,6 +42,7 @@ export async function runBrief(argv: readonly string[], io: CliIo): Promise<numb
           {
             storePath: error.storePath,
             now,
+            reviewThreshold,
             windowDays: days,
             projectId: error.projectId,
             projectName: stores.find((store) => store.project_id === error.projectId)?.name,

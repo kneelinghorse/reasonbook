@@ -149,7 +149,9 @@ export function usedIds(
       if (!foreign(row, data.localProjectId)) ids.push(...typed('n', row.id));
     }
   }
-  if (tool === 'rbook_decisions' && action === 'update') ids.push(...typed('d', data.decisionId));
+  if (tool === 'rbook_decisions' && ['update', 'reaffirm'].includes(String(action))) {
+    ids.push(...typed('d', data.decisionId));
+  }
   if (tool === 'rbook_learnings' && ['update', 'reaffirm'].includes(String(action))) {
     ids.push(...typed('l', data.learningId));
   }

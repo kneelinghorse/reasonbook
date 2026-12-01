@@ -16,6 +16,7 @@ import { previewText } from './text-preview';
 import { getProjectId } from './project-id';
 import { markConflicts, rawQuery } from './record-conflict-marks';
 import { rankSelectedBuildsOn } from './decision-builds-on-ranking';
+import { markDueRecall, type RecallDueOptions } from './prompt-recall-lifecycle';
 import type { RbookDatabaseClient, QueryParams } from './client';
 import type { RbookToolResult } from './types';
 
@@ -32,6 +33,7 @@ export interface RecallItem {
   readonly truncated: boolean;
   readonly retrievalSource: 'keyword' | 'citation' | 'keyword+citation';
   readonly via: readonly RecallVia[];
+  readonly dueForReview?: true;
   /** s96-m12: on a shared record, the fields of this decision in conflict; its text may be provisional. */
   readonly conflicts?: readonly string[];
 }
@@ -48,9 +50,7 @@ interface Row extends Omit<DecisionTextRow, 'decision_text'> {
   status: string;
   projectId: string | null;
 }
-interface Options {
-  readonly nowMs?: number;
-  readonly deadlineAtMs?: number;
+interface Options extends RecallDueOptions {
   readonly minimumKeywordMatches?: number;
 }
 // Sprint94: floor2 costs .02469 recall on162 queries while control emissions fall39 to9.
@@ -182,10 +182,11 @@ export function recallFirstPrompt(
     const read = rawQuery(db);
     const ordered = rankSelectedBuildsOn(read, cols, items, localProjectId, spinOut);
     deadline(options);
+    const marked = markDueRecall(db, markConflicts(read, ordered), options);
     return {
-      items: markConflicts(read, ordered),
+      items: marked.items,
       localProjectId,
-      warnings: citations.warnings,
+      warnings: [...citations.warnings, ...marked.warnings],
       available: true,
     };
   } catch (error) {

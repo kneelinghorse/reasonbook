@@ -10,7 +10,8 @@ import { WIRE_TEXT } from '../../../src/tools/rbook/wire-descriptions';
 it('puts a short decision headline in content and its reasons in context', () => {
   expect(WIRE_TEXT.rbook_decisions.parameters.content).toContain('headline');
   expect(WIRE_TEXT.rbook_decisions.parameters.context).toMatch(/Reasons/);
-  expect(WIRE_TEXT.rbook_decisions.description).toMatch(/review finds aging records/);
+  expect(WIRE_TEXT.rbook_decisions.description).toMatch(/review finds due rows/i);
+  expect(WIRE_TEXT.rbook_decisions.description).toMatch(/reaffirm stamps review time/i);
 });
 
 it('names the required close summary, resolved sender and actual poll default', () => {

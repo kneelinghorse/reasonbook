@@ -6,6 +6,7 @@ import { frameInlineIfForeign } from '../../intelligence/provenance-frame';
 import {
   rbookReview,
   formatReviewForLLM,
+  formatReviewDue,
   type RbookReviewParams,
   type RbookReviewResult,
   type PortfolioSection,
@@ -67,14 +68,24 @@ export async function rbookReviewPresentation(
   options: Parameters<typeof rbookReview>[1] = {}
 ): Promise<ReviewPresentation> {
   const result = boundErrorFields(await rbookReview(params, options));
-  if (!result.success || !result.data)
+  // Digest v2 also needs recorded close dates to calculate next-step leases. A legacy
+  // store without that clock can still use the bundled opener and its availability warning.
+  if (
+    !result.success ||
+    !result.data ||
+    result.warnings?.includes(
+      'Due review unavailable: no sprints table with status and end_date columns.'
+    )
+  ) {
     return { result, context: null, text: formatReviewForLLM(result) };
+  }
   try {
     const root = params.projectRoot ?? result.data.projectRoot;
     if (!root) throw new Error('Resolved project root is unavailable for the digest.');
     const model = await readDigestV2(root);
     const context = renderDigestV2(model, { projectRoot: root, resolvedBy: options.resolvedBy });
     const lines = [formatReviewPresentation(context, result.data.portfolio, model.localProjectId)];
+    lines.push(...formatReviewDue(result.data.reviewsDue, root));
     // Preserve the existing action policy (including ambiguous-address whoami) without injecting
     // its dynamic descriptions or commands into the stable local hook/CLI core.
     if (result.data.next_actions.length) {

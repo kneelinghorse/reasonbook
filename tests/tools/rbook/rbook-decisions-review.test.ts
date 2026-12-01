@@ -13,6 +13,8 @@ import * as os from 'os';
 import * as path from 'path';
 import { rbookDecisions } from '../../../src/tools/rbook/rbook-decisions';
 import { formatDecisionsForLLM } from '../../../src/tools/rbook/rbook-decisions';
+import { rbookLearnings } from '../../../src/tools/rbook/rbook-learnings';
+import type { RbookDecisionsReviewResult } from '../../../src/tools/rbook/rbook-decisions-review';
 import {
   reviewDecisionStaleness,
   DEFAULT_STALENESS_THRESHOLD,
@@ -86,7 +88,7 @@ describe('rbook_decisions review & batch_update', () => {
        VALUES (?, ?, ?, ?, ?, ?, ?)`
     );
 
-    // Old decision (sprint-5, 30 closes after it) — should be "archive"
+    // Old decision (sprint-5, 30 closes after it) — due for a review
     insertDecision.run(
       'Use REST API for all endpoints',
       '2025-01-01T00:00:00Z',
@@ -185,6 +187,188 @@ describe('rbook_decisions review & batch_update', () => {
   });
 
   describe('review action', () => {
+    it('counts verified decision evidence as a citation without retargeting foreign or copied ids', async () => {
+      const db = new Database(dbPath);
+      try {
+        const daysAgo = (days: number): string =>
+          new Date(Date.now() - days * 86_400_000).toISOString();
+        db.exec(`
+          ALTER TABLE strategic_decisions ADD COLUMN project_id TEXT;
+          INSERT INTO metadata VALUES ('project_id', 'local');
+        `);
+        db.prepare('UPDATE strategic_decisions SET created_at = ? WHERE id = 1').run(daysAgo(740));
+        const add = db.prepare(`
+          INSERT INTO strategic_decisions (decision_text, created_at, sprint_id, evidence, project_id)
+          VALUES (?, ?, 'sprint-5', ?, ?)
+        `);
+        const target = Number(
+          add.run('Unrelated local decision', daysAgo(730), null, 'local').lastInsertRowid
+        );
+        const ref = (id: number) => JSON.stringify([{ type: 'decision', id: String(id) }]);
+        const local = Number(
+          add.run('Local evidence only', daysAgo(700), ref(1), 'local').lastInsertRowid
+        );
+        const foreign = Number(
+          add.run('Foreign evidence', daysAgo(700), ref(target), 'foreign').lastInsertRowid
+        );
+        db.prepare('UPDATE strategic_decisions SET mission_id = ? WHERE id = ?').run(
+          'm-foreign\nForeign mission wording',
+          foreign
+        );
+        const copied = Number(
+          add.run('Copied evidence', daysAgo(700), ref(target), 'local').lastInsertRowid
+        );
+        db.prepare('INSERT INTO metadata (key, value) VALUES (?, ?)').run(
+          `spin_out_origin:decision:${copied}`,
+          JSON.stringify({
+            operationId: 'older-copy',
+            sourceProjectId: 'foreign',
+            sourceRoot: '/source',
+            sourceId: 1,
+            targetProjectId: 'local',
+            targetRoot: tempDir,
+            targetId: copied,
+          })
+        );
+
+        const result = await rbookDecisions({
+          action: 'review',
+          projectRoot: tempDir,
+          pageSize: 20,
+        });
+        expect(result.success).toBe(true);
+        const rendered = formatDecisionsForLLM('review', result);
+        expect(rendered).toMatch(
+          /⟪untrusted, from proj:foreign⟫[^\n]*m-foreign Foreign mission wording[^\n]*Foreign evidence ⟪\/untrusted⟫/
+        );
+        expect(rendered).not.toContain('\nForeign mission wording');
+        const rows = (result.data as RbookDecisionsReviewResult).decisions;
+        expect(rows).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ id: 1, due: true, cited: true }),
+            expect.objectContaining({ id: target, due: true, cited: false }),
+            expect.objectContaining({ id: local, due: false, hasEvidence: true, cites: true }),
+            expect.objectContaining({
+              id: foreign,
+              projectId: 'foreign',
+              due: false,
+              hasEvidence: true,
+              cites: false,
+            }),
+            expect.objectContaining({ id: copied, due: false, hasEvidence: true, cites: false }),
+          ])
+        );
+      } finally {
+        db.close();
+      }
+    });
+
+    it('keeps due rows first by their close dates with source mission and citation facts', async () => {
+      const db = new Database(dbPath);
+      try {
+        const daysAgo = (days: number): string =>
+          new Date(Date.now() - days * 86_400_000).toISOString();
+        db.exec(`
+          CREATE TABLE missions (id TEXT PRIMARY KEY, status TEXT);
+          INSERT INTO missions VALUES ('m-open', 'In Progress');
+          UPDATE strategic_decisions SET mission_id = 'm-open' WHERE id = 1;
+          CREATE TABLE learnings (
+            id INTEGER PRIMARY KEY, content TEXT, status TEXT, created_at TEXT,
+            sprint_id TEXT, mission_id TEXT, last_reviewed_at TEXT, evergreen INTEGER DEFAULT 0
+          );
+        `);
+        const addDecision = db.prepare(`
+          INSERT INTO strategic_decisions (decision_text, created_at, sprint_id)
+          VALUES (?, ?, ?)
+        `);
+        addDecision.run('Same oldest anchor, newer ID', daysAgo(600), 'sprint-5');
+        addDecision.run('Created before the first close, cites d:1', daysAgo(720), null);
+        db.prepare('UPDATE strategic_decisions SET created_at = ? WHERE id = 1').run(daysAgo(750));
+        db.prepare('INSERT INTO learnings VALUES (1, ?, ?, ?, ?, ?, NULL, 0)').run(
+          'Use d:1 before changing the API',
+          'active',
+          daysAgo(600),
+          'sprint-4',
+          'm-open'
+        );
+
+        const result = await rbookDecisions({ action: 'review', projectRoot: tempDir });
+        expect(result.success).toBe(true);
+        const data = result.data as RbookDecisionsReviewResult;
+        expect(data).toMatchObject({ dueDecisionCount: 3, dueLearningCount: 1 });
+        expect(data.decisions.slice(0, 3)).toMatchObject([
+          { id: 10, due: true, cites: true },
+          { id: 1, due: true, cited: true, missionId: 'm-open', missionStatus: 'In Progress' },
+          { id: 9, due: true },
+        ]);
+        expect(data.learnings).toMatchObject([
+          { id: 1, due: true, cites: true, missionId: 'm-open', missionStatus: 'In Progress' },
+        ]);
+        expect(result.warnings).toContainEqual(
+          expect.stringContaining('sprints that closed after')
+        );
+      } finally {
+        db.close();
+      }
+    });
+
+    it('prints reaffirm calls that stamp both rows, removing them from the due list', async () => {
+      const db = new Database(dbPath);
+      db.exec(`
+        CREATE TABLE learnings (
+          id INTEGER PRIMARY KEY, content TEXT, status TEXT, created_at TEXT, sprint_id TEXT,
+          last_reviewed_at TEXT, evergreen INTEGER DEFAULT 0
+        );
+      `);
+      db.prepare('INSERT INTO learnings VALUES (1, ?, ?, ?, ?, NULL, 0)').run(
+        'Stand by this working rule',
+        'active',
+        new Date(Date.now() - 600 * 86_400_000).toISOString(),
+        'sprint-4'
+      );
+      db.close();
+
+      const projectRoot = tempDir;
+      const review = () => rbookDecisions({ action: 'review', projectRoot });
+      const result = await review();
+      const text = formatDecisionsForLLM('review', result);
+      expect(text).toContain(
+        `rbook_decisions(action="reaffirm", decisionId=1, projectRoot=${JSON.stringify(projectRoot)})`
+      );
+      expect(text).toContain(
+        `rbook_learnings(action="reaffirm", learningId=1, projectRoot=${JSON.stringify(projectRoot)})`
+      );
+      expect(
+        await rbookDecisions({ action: 'reaffirm', decisionId: 1, projectRoot })
+      ).toMatchObject({ success: true, data: { newStatus: 'active' } });
+      expect(
+        await rbookLearnings({ action: 'reaffirm', learningId: 1, projectRoot })
+      ).toMatchObject({
+        success: true,
+        data: { status: 'active' },
+      });
+      const after = await review();
+      expect(after.data).toMatchObject({ dueDecisionCount: 0, dueLearningCount: 0, learnings: [] });
+      const afterData = after.data as RbookDecisionsReviewResult;
+      expect(afterData.decisions).not.toContainEqual(expect.objectContaining({ id: 1 }));
+    });
+
+    it('does not reactivate or remove the successor of a decision changed since a due review', async () => {
+      const projectRoot = tempDir;
+      const before = await rbookDecisions({
+        action: 'review',
+        includeApproaching: false,
+        projectRoot,
+      });
+      expect(formatDecisionsForLLM('review', before)).toContain('reaffirm');
+      expect(
+        await rbookDecisions({ action: 'update', decisionId: 1, supersededBy: 7, projectRoot })
+      ).toMatchObject({ success: true });
+      expect(
+        await rbookDecisions({ action: 'reaffirm', decisionId: 1, projectRoot })
+      ).toMatchObject({ success: true, data: { newStatus: 'superseded', supersededBy: 7 } });
+    });
+
     it('returns decisions with staleness scores and suggested actions', async () => {
       const result = await rbookDecisions({
         action: 'review',
@@ -202,12 +386,12 @@ describe('rbook_decisions review & batch_update', () => {
         expect(d.stalenessScore).toBeGreaterThanOrEqual(0);
         expect(d.stalenessScore).toBeLessThanOrEqual(1);
         expect(d.sprintAge).toBeGreaterThan(0);
-        expect(['archive', 'review', 'confirm']).toContain(d.suggestedAction);
+        expect(['reaffirm', 'review', 'confirm']).toContain(d.suggestedAction);
         expect(d.suggestedReason).toBeTruthy();
       }
     });
 
-    it('suggests archive for very old decisions', async () => {
+    it('asks for a review of very old decisions and leaves the lifecycle choice explicit', async () => {
       const result = await rbookDecisions({
         action: 'review',
         projectRoot: tempDir,
@@ -218,7 +402,7 @@ describe('rbook_decisions review & batch_update', () => {
         d.text.includes('REST API')
       );
       expect(oldDecision).toBeDefined();
-      expect(oldDecision.suggestedAction).toBe('archive');
+      expect(oldDecision.suggestedAction).toBe('reaffirm');
       expect(oldDecision.stalenessScore).toBe(1); // Capped at 1.0
       expect(oldDecision.sprintAge).toBe(30);
     });
@@ -279,17 +463,19 @@ describe('rbook_decisions review & batch_update', () => {
       expect(archived).toBeUndefined();
     });
 
-    it('sorts by staleness score descending', async () => {
+    it('places the due set before optional rows', async () => {
       const result = await rbookDecisions({
         action: 'review',
         projectRoot: tempDir,
       });
 
       const data = result.data as any;
-      const scores = data.decisions.map((d: StaleDecisionDetail) => d.stalenessScore);
-      for (let i = 1; i < scores.length; i++) {
-        expect(scores[i]).toBeLessThanOrEqual(scores[i - 1]);
-      }
+      expect(data.decisions.map((d: StaleDecisionDetail) => d.due)).toEqual([
+        true,
+        false,
+        false,
+        false,
+      ]);
     });
 
     it('formats review output for LLM', async () => {
@@ -300,13 +486,14 @@ describe('rbook_decisions review & batch_update', () => {
 
       const formatted = formatDecisionsForLLM('review', result);
       expect(formatted).toContain('Decision Lifecycle Review');
-      expect(formatted).toContain('Archive');
-      expect(formatted).toContain('batch_update');
+      expect(formatted).toContain('Due for review: 1 decision(s), 0 learning(s).');
+      expect(formatted).toContain('If it still holds: rbook_decisions(action="reaffirm"');
+      expect(formatted).not.toMatch(/suggested: archive|batch_update/i);
     });
   });
 
   describe('review pages (s106-m03)', () => {
-    const long = 'Archive candidate '.repeat(30).trim();
+    const long = 'Old due decision '.repeat(30).trim();
 
     beforeEach(() => {
       const db = new Database(dbPath);
@@ -337,23 +524,20 @@ describe('rbook_decisions review & batch_update', () => {
       expect(data.decisions).toHaveLength(8);
       expect(data.decisionCount).toBe(all.length);
       expect(data.countsByAction).toEqual({
-        archive: count('archive'),
+        archive: 0,
+        reaffirm: count('reaffirm'),
         review: count('review'),
         confirm: count('confirm'),
       });
       expect(data).toMatchObject({ page: 1, pageSize: 8, hasMore: true, nextPage: 2 });
       const text = formatDecisionsForLLM('review', first);
-      expect(text).toContain(`${all.length} decision(s) need attention`);
       expect(text).toContain(`Showing 1–8 of ${all.length} decisions`);
       expect(text).toContain(
         `Next page: rbook_decisions(action="review", projectRoot=${JSON.stringify(tempDir)}, page=2).`
       );
-      // The archive call names only the ids on this page, and says so.
-      const archiveIds = data.decisions
-        .filter((d: StaleDecisionDetail) => d.suggestedAction === 'archive')
-        .map((d: StaleDecisionDetail) => d.id);
-      expect(text).toContain(`decisionIds=[${archiveIds.join(',')}]`);
-      expect(text).toContain(`this page's ${archiveIds.length}`);
+      expect(data.dueDecisionCount).toBe(all.filter((d) => d.due).length);
+      expect(text).toContain(`action="reaffirm", decisionId=${all[7].id},`);
+      expect(text).not.toContain(`action="reaffirm", decisionId=${all[8].id},`);
 
       const seen: number[] = data.decisions.map((d: StaleDecisionDetail) => d.id);
       let page: number | null = data.nextPage;
@@ -371,7 +555,7 @@ describe('rbook_decisions review & batch_update', () => {
       // rows no page showed. If paging ever stops shifting rows, this fails and the note can go.
       const first = (await review()).data as any;
       const archive = first.decisions
-        .filter((d: StaleDecisionDetail) => d.suggestedAction === 'archive')
+        .filter((d: StaleDecisionDetail) => d.due)
         .map((d: StaleDecisionDetail) => d.id);
       expect(archive.length).toBeGreaterThan(0);
       const before = await withClient(
@@ -404,7 +588,7 @@ describe('rbook_decisions review & batch_update', () => {
         (client) => ({ success: true as const, data: reviewDecisionStaleness(client) }),
         { projectRoot: tempDir }
       );
-      // Archive the even-numbered archive candidates and leave the rest: acting on a property of
+      // Archive the even-numbered due candidates and leave the rest: acting on a property of
       // the row, not its place, leaves page 1 full of rows left alone, so Next page must be used.
       const seen = new Set<number>();
       const handled = new Set<number>();
@@ -415,7 +599,7 @@ describe('rbook_decisions review & batch_update', () => {
         const fresh = data.decisions.filter((d: StaleDecisionDetail) => !handled.has(d.id));
         fresh.forEach((d: StaleDecisionDetail) => handled.add(d.id));
         const archive = fresh
-          .filter((d: StaleDecisionDetail) => d.suggestedAction === 'archive' && d.id % 2 === 0)
+          .filter((d: StaleDecisionDetail) => d.due && d.id % 2 === 0)
           .map((d: StaleDecisionDetail) => d.id);
         if (archive.length > 0) {
           await rbookDecisions({
@@ -441,7 +625,7 @@ describe('rbook_decisions review & batch_update', () => {
       expect(cut).toMatchObject({ fullLength: long.length });
       expect(cut.text.length).toBeLessThanOrEqual(PREVIEW_MAX_CHARS);
       expect(formatDecisionsForLLM('review', { success: true, data } as never)).toContain(
-        `rbook_decisions(action="show", decisionId=${cut.id})`
+        `rbook_decisions(action="show", decisionId=${cut.id}, projectRoot=${JSON.stringify(tempDir)})`
       );
     });
   });
@@ -572,7 +756,7 @@ describe('rbook_decisions review & batch_update', () => {
       fs.rmSync(emptyDir, { recursive: true, force: true });
     });
 
-    it('includeApproaching=false only returns stale decisions', async () => {
+    it('includeApproaching=false lists exactly the due decisions', async () => {
       const result = await rbookDecisions({
         action: 'review',
         includeApproaching: false,
@@ -581,10 +765,7 @@ describe('rbook_decisions review & batch_update', () => {
 
       expect(result.success).toBe(true);
       const data = result.data as any;
-      // Only decisions with status='stale' should be included
-      for (const d of data.decisions) {
-        expect(d.status).toBe('stale');
-      }
+      expect(data.decisions).toMatchObject([{ id: 1, status: 'active', due: true }]);
     });
   });
 });

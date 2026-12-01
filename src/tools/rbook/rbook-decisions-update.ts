@@ -1,5 +1,5 @@
-// ABOUTME: Updates decision status and supersession while repairing required textual links atomically.
-// ABOUTME: Schema readiness precedes the transaction, including idempotent no-change updates.
+// ABOUTME: Updates decision lifecycle with its link graph, or reaffirms by stamping the review clock.
+// ABOUTME: A reaffirm receipt reads status and successor under the same write lock as the stamp.
 /**
  * rbook_decisions update action
  *
@@ -48,10 +48,25 @@ export interface RbookDecisionsUpdateParams {
   projectRoot?: string;
 }
 
+interface DecisionLifecycleRow {
+  id: number;
+  status: string;
+  superseded_by: number | null;
+}
+
 const VALID_STATUSES = ['active', 'superseded', 'archived', 'stale'];
 
-export async function rbookDecisionsUpdate(
+export function rbookDecisionsUpdate(
   params: RbookDecisionsUpdateParams
+): Promise<RbookToolResult<RbookDecisionsUpdateResult>>;
+/** Reaffirm accepts the row and its store. Status and successor updates use the other overload. */
+export function rbookDecisionsUpdate(
+  params: Pick<RbookDecisionsUpdateParams, 'decisionId' | 'projectRoot'>,
+  reaffirm: true
+): Promise<RbookToolResult<RbookDecisionsUpdateResult>>;
+export async function rbookDecisionsUpdate(
+  params: RbookDecisionsUpdateParams,
+  reaffirm = false
 ): Promise<RbookToolResult<RbookDecisionsUpdateResult>> {
   if (!params.decisionId || typeof params.decisionId !== 'number') {
     return createError(RbookErrors.missingParameter('decisionId'));
@@ -65,20 +80,61 @@ export async function rbookDecisionsUpdate(
   const warnings: string[] = [];
   const result = await withClientValidated(
     (client) => {
-      // Fetch the existing decision
-      const existing = client.getOne<{
-        id: number;
-        status: string;
-        superseded_by: number | null;
-      }>('SELECT id, status, superseded_by FROM strategic_decisions WHERE id = ?', [
-        params.decisionId,
-      ]);
+      const findDecision = 'SELECT id, status, superseded_by FROM strategic_decisions WHERE id = ?';
+      const key = [params.decisionId];
+      const existing = client.getOne<DecisionLifecycleRow>(findDecision, key);
 
+      if (!existing.success && reaffirm) {
+        return createError<RbookDecisionsUpdateResult>({
+          code: RBOOK_ERROR_CODES.DB_QUERY_FAILED,
+          message: `Decision #${params.decisionId} could not be read: ${existing.error?.message ?? 'unknown error'}`,
+          suggestion: 'Restore access to strategic_decisions and retry reaffirm.',
+        });
+      }
       if (!existing.success || !existing.data) {
         return createError<RbookDecisionsUpdateResult>({
           code: RBOOK_ERROR_CODES.MISSION_NOT_FOUND,
           message: `Decision #${params.decisionId} not found`,
           suggestion: 'Use rbook_decisions list to find valid decision IDs',
+        });
+      }
+
+      if (reaffirm) {
+        warnings.push(...(ensureReviewTimestamps(client).warnings ?? []));
+        if (!hasReviewColumn(client)) {
+          return createError<RbookDecisionsUpdateResult>({
+            code: RBOOK_ERROR_CODES.DB_SCHEMA_MISMATCH,
+            message: `Decision #${params.decisionId} was not reaffirmed: its store has no last_reviewed_at column.`,
+            suggestion: 'Resolve the review timestamp migration warning and retry reaffirm.',
+          });
+        }
+        const stamped = recordedTransaction(client, () => {
+          const update = client.execute(
+            'UPDATE strategic_decisions SET last_reviewed_at = ? WHERE id = ?',
+            [new Date().toISOString(), ...key]
+          );
+          if (!update.success || update.data?.changes !== 1)
+            throw new Error(update.error?.message ?? 'No decision row was stamped.');
+          const actual = client.getOne<DecisionLifecycleRow>(findDecision, key);
+          if (!actual.success || !actual.data)
+            throw new Error(actual.error?.message ?? 'The stamped decision could not be read.');
+          return actual.data;
+        });
+        if (!stamped.success || !stamped.data) {
+          return createError<RbookDecisionsUpdateResult>({
+            code: RBOOK_ERROR_CODES.DB_QUERY_FAILED,
+            message: `Decision #${params.decisionId} was not reaffirmed: ${stamped.error?.message ?? 'The review write failed.'}`,
+            suggestion:
+              'Check that the decision still exists and that the store is writable, then retry reaffirm.',
+          });
+        }
+        const { status, superseded_by } = stamped.data;
+        return createSuccess<RbookDecisionsUpdateResult>({
+          decisionId: params.decisionId,
+          previousStatus: status,
+          newStatus: status,
+          supersededBy: superseded_by,
+          message: `Decision #${params.decisionId} kept as ${status}; its review time is recorded`,
         });
       }
 

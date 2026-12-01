@@ -67,8 +67,11 @@ seconds, minutes, hours, days, weeks, months and years, in singular or plural.
 is at most 60 normalized characters and consists entirely of phrases below, joined by whitespace,
 commas, periods, semicolons, exclamation marks, ellipses or dashes, with optional courtesies.
 Matching ignores case, normalizes curly apostrophes, removes double quotes and collapses
-whitespace. A question mark makes it a question. A message that opens with an approval phrase, with
-no quote marker (`>`) or backtick before it and no decline phrase or "dont" in its first clause, is
+whitespace. A whole `why not?` beside a plain approval in unquoted prose counts as approval when
+the rest uses only plain approval and courtesy phrases. `Why not?` alone and questions about the
+draft stay questions.
+A message that opens with an approval phrase, with no quote marker (`>`) or backtick before it and
+no decline phrase or "dont" in its first clause, is
 other instead in two cases: its only question marks are in code (fenced, indented or inline,
 backticks typed as apostrophes included), a link target or a URL, where a "?" with an ASCII letter,
 a digit or one of `=&%+/#-` after it in the URL is the URL's and any other ends a question; or every

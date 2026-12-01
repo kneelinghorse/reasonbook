@@ -99,11 +99,11 @@ afterAll(() => {
   for (const dir of tmpDirs) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-async function run(argv: string[]) {
+async function run(argv: string[], commandEnv = env) {
   let stdout = '';
   const stderr: string[] = [];
   const io: CliIo = {
-    env,
+    env: commandEnv,
     cwd: os.tmpdir(),
     readStdin: async () => '',
     stdout: (text) => {
@@ -120,6 +120,64 @@ const sha = (file: string): string =>
   createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
 describe('reasonbook signals (s97-m01)', () => {
+  it('uses the server startup review threshold for one store and the fleet', async () => {
+    const serverRoot = tmp('rbook-signals-server-root-');
+    fs.writeFileSync(path.join(serverRoot, '.env'), 'RBOOK_STALENESS_THRESHOLD_SPRINTS=1\n');
+    const db = new Database(busy.dbPath);
+    try {
+      const wall = Date.now();
+      db.prepare(
+        "INSERT INTO sprints (id, title, status, end_date) VALUES ('threshold-close', 'Closed', 'Completed', ?)"
+      ).run(new Date(wall - DAY).toISOString());
+      db.prepare(
+        "INSERT INTO strategic_decisions (decision_text, created_at, status) VALUES ('One close old', ?, 'active')"
+      ).run(new Date(wall - 10 * DAY).toISOString());
+    } finally {
+      db.close();
+    }
+    const commandEnv = {
+      ...env,
+      RBOOK_PROJECT_ROOT: serverRoot,
+      RBOOK_STALENESS_THRESHOLD_SPRINTS: undefined,
+      CMOS_STALENESS_THRESHOLD_SPRINTS: undefined,
+    };
+    async function due(extra: string[], values: NodeJS.ProcessEnv) {
+      const result = await run(['--format', 'json', ...extra], values);
+      expect(result).toMatchObject({ code: 0, stderr: [] });
+      const report = (JSON.parse(result.stdout).reports as SignalsReport[]).find(
+        (entry) => entry.project.id === busy.projectId
+      )!;
+      return {
+        rule: report.rules.reviews_due,
+        entry: report.signals.find((entry) => entry.kind === 'reviews_due'),
+      };
+    }
+    const single = ['--project-root', busy.root];
+    expect(await due(single, commandEnv)).toMatchObject({
+      entry: { count: 1 },
+      rule: expect.stringContaining('1 or more closes'),
+    });
+    expect(await due([], commandEnv)).toMatchObject({ entry: { count: 1 } });
+    expect(
+      await due(single, { ...commandEnv, RBOOK_STALENESS_THRESHOLD_SPRINTS: '2' })
+    ).toMatchObject({ entry: { count: 0 }, rule: expect.stringContaining('2 or more closes') });
+
+    const settings = path.join(serverRoot, '.env');
+    fs.unlinkSync(settings);
+    fs.mkdirSync(settings);
+    const unreadable = await run(['--format', 'json', ...single], {
+      ...commandEnv,
+      RBOOK_STALENESS_THRESHOLD_SPRINTS: '1',
+    });
+    expect(unreadable).toMatchObject({
+      code: 0,
+      stderr: [expect.stringContaining('could not read startup settings')],
+    });
+    expect(JSON.parse(unreadable.stdout).reports[0].signals).toContainEqual(
+      expect.objectContaining({ kind: 'reviews_due', count: 1 })
+    );
+  });
+
   it('reports every registered project with this machine’s draft runtime, and names a store it cannot read', async () => {
     const before = sha(busy.dbPath);
     const result = await run(['--format', 'json']);

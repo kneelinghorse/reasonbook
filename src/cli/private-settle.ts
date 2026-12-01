@@ -6,7 +6,12 @@ import { assertNoRecordMigration } from '../intelligence/legacy-compat';
 import { RbookDetector, type RbookDetectionResult } from '../intelligence/rbook-detector';
 import { RbookDatabaseClient } from '../tools/rbook/client';
 import { harnessSessionOf } from '../tools/rbook/draft-evaluation';
-import { openDraftRuntime, draftStoreKey, type DraftRuntime } from '../tools/rbook/draft-runtime';
+import {
+  openDraftRuntime,
+  draftStoreKey,
+  pendingDeclines,
+  type DraftRuntime,
+} from '../tools/rbook/draft-runtime';
 import { EXCERPT_TTL_MS } from '../tools/rbook/draft-runtime-excerpts';
 import { ensureSettledBy } from '../tools/rbook/draft-settle';
 import { isExpired, rawRunner } from '../tools/rbook/proposals';
@@ -86,6 +91,7 @@ function argumentsForPair(argv: readonly string[]): Pair & { root: string } {
 }
 
 function checkRuntime(runtime: DraftRuntime, id: number, created: number, now: number): void {
+  const hasDecline = pendingDeclines(runtime).some((entry) => entry.id === id);
   const db = runtime.db;
   // Strict reads are intentional: list/Stop can read old schemas, whereas a private
   // settlement cannot infer that a missing table means no earlier answer or expiry.
@@ -108,7 +114,7 @@ function checkRuntime(runtime: DraftRuntime, id: number, created: number, now: n
     )
   )
     throw new Error('The draft expired; there is nothing to settle, and it is not asked again.');
-  if (db.prepare('SELECT 1 FROM pending_declines WHERE draft_id = ?').get(id))
+  if (hasDecline)
     throw new Error('A retained decline is waiting to be saved. Finish the pending prompt first.');
   const cutoff = now - EXCERPT_TTL_MS;
   const evidence = db.prepare('SELECT at,reply FROM excerpts WHERE draft_id = ?').all(id) as Array<{

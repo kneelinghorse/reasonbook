@@ -13,6 +13,7 @@ import {
 } from '../../../src/tools/rbook/rbook-review';
 import { RbookDetector } from '../../../src/intelligence/rbook-detector';
 import { ProjectGraphRegistry } from '../../../src/intelligence/project-graph-registry';
+import { rbookContextView } from '../../../src/tools/rbook/rbook-context-view';
 
 describe('rbook_review', () => {
   let tempDir: string;
@@ -206,6 +207,51 @@ describe('rbook_review', () => {
   // ─── Digest shape ───────────────────────────────────────────────────────
 
   describe('digest payload', () => {
+    it('makes the due count actionable in the opener and context view', async () => {
+      const db = new Database(dbPath);
+      const now = Date.now();
+      const day = 24 * 60 * 60 * 1_000;
+      const since = (days: number) => new Date(now - days * day).toISOString();
+      try {
+        db.exec(`
+          ALTER TABLE strategic_decisions ADD COLUMN status TEXT DEFAULT 'active';
+          ALTER TABLE strategic_decisions ADD COLUMN last_reviewed_at TEXT;
+          CREATE TABLE learnings (
+            id INTEGER PRIMARY KEY, content TEXT, status TEXT, created_at TEXT,
+            evergreen INTEGER DEFAULT 0, last_reviewed_at TEXT
+          );
+        `);
+        db.prepare('UPDATE strategic_decisions SET created_at=? WHERE id=1').run(since(400));
+        db.prepare('UPDATE strategic_decisions SET created_at=? WHERE id<>1').run(since(1));
+        db.prepare(
+          "INSERT INTO learnings (content, status, created_at) VALUES ('Check the rule still holds', 'active', ?)"
+        ).run(since(400));
+        const close = db.prepare(
+          "INSERT INTO sprints (id, title, status, end_date) VALUES (?, 'Previous sprint', 'Completed', ?)"
+        );
+        for (let i = 0; i < 20; i += 1) close.run(`sprint-${i + 1}`, since(300 - i));
+      } finally {
+        db.close();
+      }
+
+      const opener = await rbookReview({ projectRoot: tempDir });
+      expect(opener.success).toBe(true);
+      expect(opener.data).toMatchObject({
+        reviewsDue: { decisions: 1, learnings: 1, threshold: 20 },
+      });
+      expect(formatReviewForLLM(opener)).toContain('Reviews due: 1 decision(s), 1 learning(s)');
+      expect(formatReviewForLLM(opener)).toContain(
+        'rbook_decisions(action="review", includeApproaching=false)'
+      );
+      expect(opener.data!.digestSizeBytes).toBeLessThanOrEqual(4096);
+
+      const context = await rbookContextView({ projectRoot: tempDir });
+      expect(context.success).toBe(true);
+      expect(context.data).toMatchObject({
+        staleness: { dueForReviewDecisions: 1, dueForReviewLearnings: 1, threshold: 20 },
+      });
+    });
+
     it('returns a digest with the required flat top-level fields', async () => {
       const result = await rbookReview({ projectRoot: tempDir });
 

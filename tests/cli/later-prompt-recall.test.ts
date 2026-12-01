@@ -10,6 +10,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { recallLaterPrompt, skipLaterPrompt } from '../../src/cli/later-prompt-recall';
 import { recallFirstPrompt } from '../../src/tools/rbook/first-prompt-recall';
+import { renderFirstPrompt } from '../../src/cli/prompt';
 import { requiresPrivateEvidence } from '../helpers/public-mirror';
 const evidence = requiresPrivateEvidence({
   reason: 'Later recall positive-fire uses the private store schema and real decision population.',
@@ -50,6 +51,101 @@ function row(
 function index() {
   db.exec("INSERT INTO decisions_fts(decisions_fts) VALUES('rebuild')");
 }
+
+const lifecycleQuery = 'Transactional database safety';
+const bothHooks = [
+  ['first', (deadlineAtMs?: number) => recallFirstPrompt(file, lifecycleQuery, { deadlineAtMs })],
+  [
+    'later',
+    (deadlineAtMs?: number) => recallLaterPrompt(file, lifecycleQuery, [], { deadlineAtMs }),
+  ],
+] as const;
+
+function lifecycleRows(): void {
+  row(1, `${lifecycleQuery} oldest choice.`);
+  db.prepare('UPDATE strategic_decisions SET created_at = ? WHERE id = 1').run(
+    new Date(Date.now() - 60 * 86_400_000).toISOString()
+  );
+  row(2, `${lifecycleQuery} archived choice.`, 'archived');
+  row(3, `${lifecycleQuery} current choice.`);
+  db.exec('ALTER TABLE strategic_decisions ADD COLUMN evidence TEXT');
+  // As a builds-on child, the archived row would ordinarily move before the due parent.
+  db.prepare('UPDATE strategic_decisions SET evidence = ? WHERE id = 2').run(
+    '[{"type":"decision","id":"1"}]'
+  );
+  index();
+}
+
+it.each(bothHooks)(
+  'marks due and archived rows in %s recall and preserves builds-on ordering',
+  (_surface, recall) => {
+    lifecycleRows();
+    db.exec('CREATE TABLE sprints(id TEXT PRIMARY KEY,status TEXT,end_date TEXT)');
+    const close = db.prepare("INSERT INTO sprints VALUES (?, 'Completed', ?)");
+    for (let i = 1; i <= 20; i++)
+      close.run(`sprint-${i}`, new Date(Date.now() - i * 86_400_000).toISOString());
+
+    const result = recall();
+    expect(
+      result.items
+        .map((item) => item.id)
+        .slice()
+        .sort()
+    ).toEqual([1, 2, 3]);
+    const ids = result.items.map((item) => item.id);
+    expect(ids.indexOf(2)).toBeLessThan(ids.indexOf(1));
+    const shown = renderFirstPrompt(result).text;
+    expect(shown).toContain('d:1 [due for review] ');
+    expect(shown).toContain('d:2 [archived] ');
+    expect(shown).toContain('d:3 Transactional');
+  }
+);
+
+it.each(bothHooks)('keeps ranked %s recall on an unavailable due read', (_surface, recall) => {
+  lifecycleRows();
+  const result = recall();
+  expect(result.available).toBe(true);
+  expect(result.warnings).toContain('recall_due_unavailable');
+  expect(
+    result.items
+      .map((item) => item.id)
+      .slice()
+      .sort()
+  ).toEqual([1, 2, 3]);
+  const shown = renderFirstPrompt(result).text;
+  expect(shown).not.toContain('[due for review]');
+  expect(shown).toContain('d:2 Transactional database safety archived choice.');
+  expect(shown).not.toContain('[archived]');
+});
+
+it.each(bothHooks)(
+  'leaves room for %s recall delivery when its due-read budget elapsed',
+  (_surface, recall) => {
+    lifecycleRows();
+    const wall = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(wall);
+    try {
+      const result = recall(wall + 1);
+      expect(result).toMatchObject({ available: true, warnings: ['recall_due_deadline'] });
+      expect(result.items).toHaveLength(3);
+      expect(renderFirstPrompt(result).text).not.toContain('[due for review]');
+    } finally {
+      clock.mockRestore();
+    }
+  }
+);
+
+it('keeps the first three accepted matches when all three are archived', () => {
+  for (let id = 1; id <= 14; id++) row(id, lifecycleQuery, 'archived');
+  for (let id = 15; id <= 18; id++) row(id, lifecycleQuery);
+  index();
+  expect(recallLaterPrompt(file, lifecycleQuery, []).items.map((item) => item.id)).toEqual([
+    1, 2, 3,
+  ]);
+  expect(
+    recallLaterPrompt(file, lifecycleQuery, ['d:1', 'd:2']).items.map((item) => item.id)
+  ).toEqual([3, 4, 5]);
+});
 it('filters seen and foreign/superseded decisions before selecting three keyword-only results', () => {
   for (let id = 1; id <= 30; id++)
     row(

@@ -37,6 +37,7 @@ import {
 import type { RenderedContext } from './tools/rbook/rendered-context';
 import { hookFormat, hookHarness, type HookHarness } from './cli/hook-adapters';
 import { captureToolCall, unwrapCapturedToolCallError } from './tools/rbook/tool-call-context';
+import type { AdmittedDraftTurn, DraftTurn } from './cli/drafts-hook-runtime';
 
 /**
  * THE CONTRACT (design doc s93-m01, forks 5 and 6):
@@ -63,6 +64,8 @@ export interface HookVerbContext {
   readonly harness?: HookHarness;
   readonly hookSource?: string;
   readonly deadlineAtMs?: number;
+  /** Null means the enclosing deadline already abandoned this admitted draft turn. */
+  readonly claimDraftTurn?: () => DraftTurn | null;
 }
 
 /** A prepared delivery keeps its runtime transaction across stdout and awaits any final commit. */
@@ -138,8 +141,10 @@ export async function runHook(argv: readonly string[], io: CliIo): Promise<numbe
   const event = positional[0] as HookEvent | undefined;
   let telemetry: CliTelemetry | undefined;
   const delivery: { receipt: HookReceipt | null } = { receipt: null };
+  const draftTurn: { pending: AdmittedDraftTurn | null } = { pending: null };
   let suppressed = false;
   let finished = false;
+  let failed = false;
   if (!event || !(HOOK_EVENTS as readonly string[]).includes(event)) {
     // A mistyped event is a configuration error, not a hook run: exit 1 says so (never 2, which
     // would block a prompt), where 0 would hide it.
@@ -168,7 +173,9 @@ export async function runHook(argv: readonly string[], io: CliIo): Promise<numbe
           ? io.env.DEVIN_PROJECT_DIR
           : undefined;
     const input = { ...parsed, cwd: parsed.cwd ?? projectDir };
-    if (finished || Date.now() >= started + deadline) throw new Error('hook deadline exceeded');
+    const now = Date.now();
+    if (finished || now >= started + deadline) throw new Error('hook deadline exceeded');
+    const turnClock = event === 'prompt' || event === 'stop' ? process.hrtime.bigint() : undefined;
     const key = hookRuntimeIdentity(input, io.env);
     const epoch = flags['hook-source'] ? harnessProcessEpoch(io.env, started + deadline) : null;
     if (Date.now() >= started + deadline) throw new Error('hook deadline exceeded');
@@ -197,6 +204,8 @@ export async function runHook(argv: readonly string[], io: CliIo): Promise<numbe
       ambient = readAmbient(resolution.dbPath, io.env);
       telemetry.patch({ ambient });
       if (ambient === 'off') return null;
+      if (turnClock !== undefined && (event === 'prompt' || event === 'stop'))
+        draftTurn.pending = { event, dbPath: resolution.dbPath, input, now, turnClock };
     } else if ((getSetting('RBOOK_AMBIENT', io.env) ?? '').trim().toLowerCase() === 'off') {
       telemetry.patch({ ambient: 'off' });
       return null;
@@ -212,6 +221,12 @@ export async function runHook(argv: readonly string[], io: CliIo): Promise<numbe
       harness,
       hookSource: flags['hook-source'],
       deadlineAtMs: started + deadline,
+      claimDraftTurn: () => {
+        if (finished) return null;
+        const pending = draftTurn.pending;
+        draftTurn.pending = null;
+        return pending ? { now: pending.now, turnClock: pending.turnClock } : null;
+      },
     };
     return event === 'session-start' || event === 'prompt'
       ? (await captureToolCall('read', () => verb.run(ctx))).value
@@ -228,6 +243,7 @@ export async function runHook(argv: readonly string[], io: CliIo): Promise<numbe
     // Synchronous work can finish past the deadline before the timer gets to run: the clock, not
     // the race, decides.
     if (result === EXPIRED || Date.now() - started > deadline) {
+      failed = true;
       recordFailOpen(io.env, `hook ${event}`, 'deadline');
       telemetry ??= new CliTelemetry(io, event, argv, true);
       telemetry.patch({ failOpen: 'deadline' });
@@ -259,6 +275,7 @@ export async function runHook(argv: readonly string[], io: CliIo): Promise<numbe
     }
     delivery.receipt?.commit();
   } catch (caught) {
+    failed = true;
     const error = unwrapCapturedToolCallError(caught);
     const reason = error instanceof Error ? error.message : String(error);
     const failOpen =
@@ -276,12 +293,31 @@ export async function runHook(argv: readonly string[], io: CliIo): Promise<numbe
   } finally {
     finished = true;
     clearTimeout(timer);
+    const pending = draftTurn.pending;
+    if (failed && pending) {
+      try {
+        const { recoverAdmittedDraftTurn } = await import('./cli/drafts-hook-runtime');
+        recoverAdmittedDraftTurn(pending, io.env);
+      } catch (error) {
+        ownLine = oneLine(
+          `reasonbook hook ${event}: could not recover the missed draft turn. ${String(error)}`
+        );
+      }
+    }
     delivery.receipt?.rollback();
     telemetry?.finish(0);
     const stray = stderr.release();
     const line =
       ownLine ?? (stray.length > 0 ? oneLine(`reasonbook hook ${event}: ${stray[0]}`) : null);
-    if (line && !suppressed) io.stderr(line);
+    if (line && !suppressed) {
+      const dueWarning =
+        event === 'prompt'
+          ? stray.find((value) => /^recall_due_(?:deadline|unavailable)$/.test(value))
+          : undefined;
+      // Keep a due-read failure visible when the hook has already chosen another diagnostic.
+      const suffix = dueWarning && !line.includes(dueWarning) ? ` (${dueWarning})` : '';
+      io.stderr(suffix ? `${oneLine(line, 300 - suffix.length)}${suffix}` : line);
+    }
   }
   return 0;
 }

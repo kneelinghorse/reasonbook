@@ -8,6 +8,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { runCli } from '../../src/cli';
+import { MIN_RECALL_ROOM, renderFirstPrompt } from '../../src/cli/prompt';
 import type { CliIo } from '../../src/cli/core';
 import { readTelemetry } from '../../src/tools/rbook/local-telemetry';
 import { currentToolCallActionMode } from '../../src/tools/rbook/tool-call-context';
@@ -117,6 +118,63 @@ it('a failed query retries, while an available empty search consumes the attempt
   expect(recall).toHaveBeenCalledTimes(3);
 });
 
+it('logs a due lookup failure and delivers the same rows without lifecycle marks', async () => {
+  recall.mockImplementationOnce(() => {
+    const available = recall.getMockImplementation()!();
+    return {
+      ...available,
+      items: [
+        { ...available.items[0], status: 'archived', conflicts: ['status'] },
+        ...available.items.slice(1),
+      ],
+      warnings: ['recall_due_unavailable'],
+    };
+  });
+  const result = await hook();
+  expect(result.stdout).toContain('d:1 [in conflict: status] Record 1');
+  expect(result.stdout).not.toContain('[archived]');
+  expect(result.stderr.join(' ')).toContain('recall_due_unavailable');
+  expect((await hook()).stdout).toBe('');
+  expect(recall).toHaveBeenCalledTimes(1);
+});
+
+it('keeps a due deadline warning beside an earlier diagnostic on one line', async () => {
+  recall.mockImplementationOnce(() => {
+    process.stderr.write('drafts unavailable: fixture read failure\n');
+    return { ...recall.getMockImplementation()!(), warnings: ['recall_due_deadline'] };
+  });
+  const result = await hook();
+  expect(result.stdout).toContain('d:1');
+  expect(result.stderr).toHaveLength(1);
+  expect(result.stderr[0]).toContain('drafts unavailable: fixture read failure');
+  expect(result.stderr[0]).toContain('recall_due_deadline');
+});
+
+it('keeps each status and conflict mark at the minimum recall room', () => {
+  const items = Array.from({ length: 5 }, (_, index) => ({
+    kind: 'decision' as const,
+    id: 99000001 + index,
+    status: index < 2 ? 'active' : 'archived',
+    ...(index < 2 ? { dueForReview: true as const } : {}),
+    conflicts: ['decision_text', 'status'],
+    projectId: null,
+    text: 'Keep the recorded choice '.repeat(25),
+    truncated: false,
+    retrievalSource: 'keyword' as const,
+    via: [],
+  }));
+  const rendered = renderFirstPrompt(
+    { items, localProjectId: 'prompt-test', warnings: [], available: true },
+    MIN_RECALL_ROOM
+  );
+  expect(rendered.text.length).toBeLessThanOrEqual(MIN_RECALL_ROOM);
+  expect(rendered.returnedIds).toEqual(items.map((item) => `d:${item.id}`));
+  for (const item of items)
+    expect(rendered.text).toContain(
+      `d:${item.id} [${item.status === 'archived' ? 'archived' : 'due'}, conflict]`
+    );
+});
+
 it('does not consume a blank prompt, missing session or ambient-off request', async () => {
   await hook({ prompt: '' });
   await hook({ session_id: '' });
@@ -213,4 +271,106 @@ it('later prompts emit three unseen keyword decisions and skip short approvals a
   expect(readTelemetry({ projectId: 'prompt-test', dbPath }, env)).toHaveLength(4);
   expect(recall).toHaveBeenCalledTimes(1);
   expect(fs.readFileSync(dbPath)).toEqual(before);
+});
+
+function startupThresholdFixture(): { prompt: string; envFile: string } {
+  const db = new Database(dbPath);
+  const decision = db.prepare(
+    'INSERT INTO strategic_decisions (id, decision_text, created_at, status) VALUES (?,?,?,?)'
+  );
+  const now = Date.now();
+  const day = 86_400_000;
+  decision.run(
+    6,
+    'Transactional database safety receipts',
+    new Date(now - 21 * day).toISOString(),
+    'active'
+  );
+  decision.run(
+    7,
+    'Transactional database safety receipts',
+    new Date(now).toISOString(),
+    'archived'
+  );
+  db.prepare("INSERT INTO sprints (id, title, status, end_date) VALUES (?, ?, 'Completed', ?)").run(
+    'sprint-1',
+    'Fixture completed sprint',
+    new Date(now - day).toISOString()
+  );
+  db.close();
+  env = {
+    ...env,
+    RBOOK_EDITION: undefined,
+    RBOOK_PROJECT_ROOT: root,
+    RBOOK_STALENESS_THRESHOLD_SPRINTS: undefined,
+    CMOS_STALENESS_THRESHOLD_SPRINTS: undefined,
+  };
+  return {
+    prompt: 'Explain transactional database safety receipts for this change',
+    envFile: path.join(root, '.env'),
+  };
+}
+
+it('uses a startup-file threshold for due marks and keeps ranked rows if the file is unsafe', async () => {
+  const { prompt, envFile } = startupThresholdFixture();
+  // Test the real file and parsing without assuming the OS schedules async I/O within 15 ms.
+  // The pending-read case below exercises the actual timeout independently.
+  jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] });
+  try {
+    fs.mkdirSync(envFile);
+    await hook();
+    const unsafe = await hook({ prompt });
+    expect(unsafe.stdout).toContain('d:6 Transactional');
+    expect(unsafe.stdout).toContain('d:7 Transactional');
+    expect(unsafe.stderr.join(' ')).toContain('recall_due_unavailable');
+
+    const override = { env: { ...env, RBOOK_STALENESS_THRESHOLD_SPRINTS: '1' } };
+    await hook({ session_id: 'override' }, override);
+    const overridden = await hook({ session_id: 'override', prompt }, override);
+    expect(overridden.stdout).toContain('d:6 [due for review]');
+    expect(overridden.stderr.join(' ')).not.toContain('recall_due_');
+
+    fs.rmdirSync(envFile);
+    fs.writeFileSync(envFile, 'RBOOK_STALENESS_THRESHOLD_SPRINTS=1\n');
+    const session_id = 'startup-settings-session';
+    const legacy = { env: { ...env, CMOS_STALENESS_THRESHOLD_SPRINTS: '20' } };
+    await hook({ session_id }, legacy);
+    const configured = await hook({ session_id, prompt }, legacy);
+    expect(configured.stdout).toContain('d:6 [due for review]');
+    expect(configured.stdout).toContain('d:7 [archived]');
+    expect(configured.stderr.join(' ')).not.toContain('recall_due_');
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it('delivers ranked rows while a startup-settings file read is still pending', async () => {
+  const { prompt, envFile } = startupThresholdFixture();
+  fs.writeFileSync(envFile, 'RBOOK_STALENESS_THRESHOLD_SPRINTS=1\n');
+  const slowSession = 'slow-startup-settings-session';
+  await hook({ session_id: slowSession });
+  const nativeFs = jest.requireActual<typeof fs>('node:fs');
+  const openSync = nativeFs.openSync;
+  const nowMs = Date.now;
+  let blocked = false;
+  const clock = jest.spyOn(Date, 'now').mockImplementation(() => nowMs() + (blocked ? 21_000 : 0));
+  const sync = jest.spyOn(nativeFs, 'openSync').mockImplementation((file, flags, mode) => {
+    const handle = openSync(file, flags, mode);
+    if (file === envFile) blocked = true;
+    return handle;
+  });
+  const asynchronous = jest
+    .spyOn(nativeFs.promises, 'open')
+    .mockImplementationOnce(() => new Promise(() => {}));
+  try {
+    const slow = await hook({ session_id: slowSession, prompt });
+    expect(asynchronous).toHaveBeenCalledWith(envFile, expect.any(Number));
+    expect(slow.stdout).toContain('d:6 Transactional');
+    expect(slow.stdout).toContain('d:7 Transactional');
+    expect(slow.stderr.join(' ')).toContain('recall_due_deadline');
+  } finally {
+    asynchronous.mockRestore();
+    sync.mockRestore();
+    clock.mockRestore();
+  }
 });

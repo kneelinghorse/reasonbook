@@ -3,9 +3,51 @@
 // ABOUTME: Keeps draft expiry and hook busy-timeout semantics identical at both call sites.
 import Database from 'better-sqlite3';
 import { openDraftRuntime, startsSince, type DraftRuntime } from '../tools/rbook/draft-runtime';
+import { classifyReply } from '../tools/rbook/draft-reply';
+import {
+  draftTurnOrder,
+  noteMissedDraftTurn,
+  observeDraftShowing,
+} from '../tools/rbook/draft-runtime-loss';
+import { harnessSessionHash } from '../tools/rbook/harness-session';
+import { isReadOnlyAgentSession } from '../tools/rbook/read-only-agent-guard';
 import { isExpired, type DraftRow } from '../tools/rbook/proposals';
 import { processBusyTimeout } from '../tools/rbook/sqlite-busy';
 import { storedTimeMs } from '../tools/rbook/stored-time';
+import type { HookInput } from './core';
+import { harnessPrompt } from './prompt-origin';
+
+export interface DraftTurn {
+  readonly now: number;
+  readonly turnClock: bigint;
+}
+
+export interface AdmittedDraftTurn extends DraftTurn {
+  readonly event: 'prompt' | 'stop';
+  readonly dbPath: string;
+  readonly input: HookInput;
+}
+
+/** Retire an admitted turn if the outer hook abandoned it before draft handling took ownership. */
+export function recoverAdmittedDraftTurn(turn: AdmittedDraftTurn, env: NodeJS.ProcessEnv): void {
+  const { event, dbPath, input, now, turnClock } = turn;
+  const rawSessionId = input.session_id?.trim();
+  if (!rawSessionId || isReadOnlyAgentSession(env)) return;
+  const message = input.prompt?.trim() ?? '';
+  if (event === 'prompt' && (!message || harnessPrompt(message, input.transcript_path))) return;
+  const session = harnessSessionHash(rawSessionId);
+  const kind =
+    event === 'stop' ? 'stop' : classifyReply(message) === 'decline' ? 'decline' : 'prompt';
+  noteMissedDraftTurn(
+    dbPath,
+    env,
+    session,
+    now,
+    kind,
+    draftTurnOrder(turnClock),
+    observeDraftShowing(dbPath, env, session, now)
+  );
+}
 
 export function storeTimeout(deadlineAtMs?: number): number {
   const timeout = processBusyTimeout() ?? 250;

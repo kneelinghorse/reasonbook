@@ -191,6 +191,20 @@ it('keeps the prompt unbound when an active project writer prevents a fresh appr
   }
 });
 
+it('private settlement honors a refusal retained outside the locked draft runtime', () => {
+  runtime.db.exec('BEGIN IMMEDIATE');
+  try {
+    expect(() => answer('no')).toThrow(/locked/);
+  } finally {
+    runtime.db.exec('ROLLBACK');
+  }
+  expect(settle()).toMatchObject({
+    status: 1,
+    stderr: expect.stringMatching(/retained decline/i),
+  });
+  expect(project.prepare('SELECT outcome FROM proposals WHERE id=1').pluck().get()).toBe('pending');
+});
+
 it('consumes the current-only question on a busy project while processing "continue"', () => {
   showing.setShown(runtime, hash, [1], now, true);
   project.exec('BEGIN IMMEDIATE');

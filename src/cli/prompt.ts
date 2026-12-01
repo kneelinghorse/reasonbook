@@ -20,25 +20,36 @@ import type { PreparedOffer } from './drafts-hook';
 import { harnessPrompt } from './prompt-origin';
 import { observeDrafts } from './telemetry';
 import { cliCommand } from '../utils/cli-remedy';
+import { preparePromptReviewThreshold } from './review-threshold';
 
-/** The recalled decisions within the cap, their conflict marks naming a field where that fits. */
+/** Keep every recalled decision and its marks as room contracts. */
 export function renderFirstPrompt(
   result: RecallResult,
   cap: number = HOOK_CAPS.prompt!
 ): RenderedContext {
   const marked = renderRecall(result, cap, false);
-  // s96-m12: at the smallest room the hook gives recall, five marks naming their fields do not fit.
-  return marked.text.length <= cap ? marked : renderRecall(result, cap, true);
+  if (marked.text.length <= cap) return marked;
+  // At the smallest room a line can need both a lifecycle mark and a conflict mark.
+  const bare = renderRecall(result, cap, true);
+  return bare.text.length <= cap ? bare : renderRecall(result, cap, true, true);
 }
 
 /** Keep all selected IDs: divide the available preview space instead of chopping off item five. */
-function renderRecall(result: RecallResult, cap: number, bareMarks: boolean): RenderedContext {
+function renderRecall(
+  result: RecallResult,
+  cap: number,
+  bareMarks: boolean,
+  compact = false
+): RenderedContext {
   const items = result.items.slice(0, 5);
   if (!items.length) return { text: '', returnedIds: [], items: [] };
+  const lifecycleAvailable = !result.warnings.some((warning) => warning.startsWith('recall_due_'));
   const header = 'Relevant decisions:\n';
   // s96-m12: a decision in conflict on a shared record is marked, and the pointer says how to settle it.
   const conflicted = items.some((item) => item.conflicts?.length);
-  const pointer = `\nRead with rbook_decisions(action="show", decisionId=N).${conflicted ? ` ${CONFLICT_POINTER}` : ''}`;
+  const pointer = compact
+    ? '\nrbook_decisions(action="show",decisionId=N).'
+    : `\nRead with rbook_decisions(action="show", decisionId=N).${conflicted ? ` ${CONFLICT_POINTER}` : ''}`;
   const perItem = Math.floor(
     (cap - header.length - pointer.length - (items.length - 1)) / items.length
   );
@@ -48,7 +59,14 @@ function renderRecall(result: RecallResult, cap: number, bareMarks: boolean): Re
   for (const item of items) {
     if (spans.length) text += '\n';
     const typedId = `d:${item.id}`;
-    const prefix = `  • ${typedId} ${conflictMark(item.conflicts, bareMarks)}`;
+    const lifecycle =
+      item.status === 'archived' ? 'archived' : item.dueForReview ? 'due for review' : '';
+    const state = lifecycleAvailable ? lifecycle : '';
+    const mark =
+      compact && state && item.conflicts?.length
+        ? `[${state === 'archived' ? state : 'due'}, conflict] `
+        : `${conflictMark(item.conflicts, bareMarks)}${state ? `[${state}] ` : ''}`;
+    const prefix = `  • ${typedId} ${mark}`;
     const foreign = isForeignProject(item.projectId, result.localProjectId);
     const source = provenanceTag(item.projectId);
     const framing = foreign ? frameForeignInline('', source).length : 0;
@@ -91,6 +109,7 @@ export async function run(ctx: HookVerbContext): Promise<string | HookDelivery |
   const store = hookStore(ctx.resolution);
   if (!store) return null;
   const deadlineAtMs = ctx.deadlineAtMs ?? Date.now() + 800;
+  const threshold = preparePromptReviewThreshold(ctx.io, deadlineAtMs);
   const drafts = await import('./drafts-hook');
   let offer: PreparedOffer = drafts.NO_OFFER;
   // s97-m12: a prompt the harness sent itself binds no draft and takes no shown set; the operator's
@@ -100,14 +119,17 @@ export async function run(ctx: HookVerbContext): Promise<string | HookDelivery |
       // The prompt hook runs as a read; its draft step writes (a decline, a first-offer time) to the
       // carve-out proposals table, so it is classified as the write it is (the plan critic, N8).
       offer = (
-        await captureToolCall('write', async () =>
-          drafts.prepareOffer(
+        await captureToolCall('write', async () => {
+          const turn = ctx.claimDraftTurn?.();
+          if (turn === null) return drafts.NO_OFFER;
+          return drafts.prepareOffer(
             {
               dbPath: store.dbPath,
               rawSessionId,
               message: ctx.input.prompt ?? '',
               env: ctx.io.env,
               deadlineAtMs,
+              ...turn,
             },
             {
               projectRoot: store.projectRoot,
@@ -116,8 +138,8 @@ export async function run(ctx: HookVerbContext): Promise<string | HookDelivery |
                   ? cliCommand()
                   : undefined,
             }
-          )
-        )
+          );
+        })
       ).value;
     } catch (error) {
       // Drafts that cannot be read must not take recall down with them; the hook's one stderr line
@@ -128,6 +150,7 @@ export async function run(ctx: HookVerbContext): Promise<string | HookDelivery |
     }
   const offers = offer.text;
   const room = HOOK_CAPS.prompt! - (offers ? offers.length + 2 : 0);
+  const reviewThreshold = room >= MIN_RECALL_ROOM ? await threshold : undefined;
   return {
     deliver: async (emit) => {
       let attempted = false;
@@ -147,13 +170,16 @@ export async function run(ctx: HookVerbContext): Promise<string | HookDelivery |
             (first, seen) => {
               if (!first && skipLaterPrompt(query)) return null;
               if (room < MIN_RECALL_ROOM) return null;
+              const options = { deadlineAtMs, reviewThreshold };
               const result = first
-                ? recallFirstPrompt(store.dbPath, query, { deadlineAtMs })
-                : recallLaterPrompt(store.dbPath, query, seen, { deadlineAtMs });
+                ? recallFirstPrompt(store.dbPath, query, options)
+                : recallLaterPrompt(store.dbPath, query, seen, options);
               if (!result.available)
                 throw new CliStoreError(
                   result.warnings.join('; ') || 'first-prompt recall unavailable'
                 );
+              for (const warning of result.warnings)
+                if (warning.startsWith('recall_due_')) process.stderr.write(`${warning}\n`);
               return renderFirstPrompt(result, room);
             },
             emitRecall

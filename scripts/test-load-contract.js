@@ -36,6 +36,7 @@ const HISTORICAL_FAILURES = [
   'tests/tools/rbook/draft-grammar.test.ts',
   'tests/tools/rbook/draft-real-store.test.ts',
   'tests/tools/rbook/draft-reply-questions.test.ts',
+  'tests/tools/rbook/draft-settle-teaching.test.ts',
   'tests/tools/rbook/feedback-fleet.test.ts',
   'tests/tools/rbook/identity-registration-split.test.ts',
   'tests/tools/rbook/lifecycle-decoupling.test.ts',

@@ -570,7 +570,7 @@ describe('release-version class', () => {
       expect(runbookUsesCanonicalReleaseGate(restoredInlineCopy)).toBe(false);
     });
 
-    test('builds the dist-driven E2E artifact before the test and rebuilds the final manifest', () => {
+    test('runs sealed retrieval before building the E2E artifact and rebuilds the final manifest', () => {
       const runbook = fs.readFileSync(PRIVATE.paths.releaseRunbook, 'utf8');
       const packageJson = JSON.parse(readTextFile('package.json')) as PackageJson;
 
@@ -579,7 +579,7 @@ describe('release-version class', () => {
       );
       expect(runbook).not.toContain('`test:e2e-firstrun` builds internally');
       expect(runbook).toMatch(
-        /npm test -- --runInBand\nnpm run clean\nnpm run build\nnpm run test:e2e-firstrun\n\n# `test:e2e-firstrun` drives dist\/index\.js and does not build it\.[\s\S]*?npm run clean\nnpm run build\nnpm run verify:dist/
+        /npm test -- --runInBand\nnpm run test:retrieval-quality\nnpm run clean\nnpm run build\nnpm run test:e2e-firstrun\n\n# `test:e2e-firstrun` drives dist\/index\.js and does not build it\.[\s\S]*?npm run clean\nnpm run build\nnpm run verify:dist/
       );
     });
 

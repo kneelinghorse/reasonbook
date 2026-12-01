@@ -1268,7 +1268,8 @@ describe('s88-m09 MigrationResult warning reachability census', () => {
     // s102-m03: +5 — start prepares implicit sessions, junction and firehose; complete adds
     // junction and firehose preparations. Its existing implicit preparation only moves.
     // s102-m04: reopen adds one migration read at its outer answer boundary.
-    expect(census.sites.length).toBe(93);
+    // s113-m05: decision reaffirm prepares review timestamps before its recorded write.
+    expect(census.sites.length).toBe(94);
   });
 
   it('carries every reachable producer through its exact answer boundary', () => {
@@ -1301,7 +1302,8 @@ describe('s88-m09 MigrationResult warning reachability census', () => {
     // The exact-boundary and forwarding assertions above still cover every remaining call.
     // s100-m03: +2 — the next-step capture's two preparations, at its attachWarnings boundary.
     // s102-m03: +5 direct transition preparations; every warning reaches attachWarnings.
-    expect(directlyBounded).toHaveLength(58);
+    // s113-m05: reaffirm uses the decisions update answer's attachWarnings boundary.
+    expect(directlyBounded).toHaveLength(59);
     expect(forwarded.map(siteKey).sort()).toEqual([...expectedForwarders.keys()].sort());
   });
 
@@ -1421,7 +1423,8 @@ describe('s88-m09 MigrationResult warning reachability census', () => {
     // s96-m08: 50 direct + 27 verified forwarded reads after five retired direct calls leave.
     // s96-m09: all three late-table recovery calls remain separately named, making eight residuals.
     // s102-m04: 58 direct + 27 verified forwarded reads; the residuals are unchanged.
-    expect(consumed).toHaveLength(85);
+    // s113-m05: 59 direct + 27 forwarded; the decision reaffirm migration is directly bounded.
+    expect(consumed).toHaveLength(86);
     expect(unconsumed).toHaveLength(STRUCTURAL_RESIDUALS.length);
   });
 });

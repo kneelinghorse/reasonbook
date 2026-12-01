@@ -82,16 +82,10 @@ export async function spawnRefereeServer(
   const file = path.join(dir, 'referee-server.json');
   fs.writeFileSync(file, JSON.stringify(config));
   const startedAt = new Date().toISOString();
-  // Test-child containment after a Node 24 V8 concurrent baseline compiler crash under load;
-  // this neither changes the product runtime nor claims to fix the underlying native crash.
-  const child = spawn(
-    process.execPath,
-    ['--no-concurrent-sparkplug', path.join(__dirname, 'referee-server-main.js'), file],
-    {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, RBOOK_CONFIG_DIR: path.join(dir, 'server-home-config') },
-    }
-  );
+  const child = spawn(process.execPath, [path.join(__dirname, 'referee-server-main.js'), file], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, RBOOK_CONFIG_DIR: path.join(dir, 'server-home-config') },
+  });
   let url: string | null = null;
   let readyAt: string | null = null;
   let exitedAt: string | null = null;
@@ -122,6 +116,40 @@ export async function spawnRefereeServer(
   child.once('exit', () => {
     exitedAt = new Date().toISOString();
   });
+  const evidence = process.env.RBOOK_REFEREE_EVIDENCE;
+  if (evidence && child.spawnargs) {
+    const receipt = path.join(evidence, `${process.pid}-${child.pid}`);
+    const stdout: Buffer[] = [];
+    const test = typeof expect === 'undefined' ? undefined : expect.getState();
+    try {
+      fs.writeFileSync(
+        `${receipt}.spawn.json`,
+        JSON.stringify({
+          pid: child.pid ?? null,
+          parentPid: process.pid,
+          grandparentPid: process.ppid,
+          startedAt,
+          testFile: test?.testPath,
+          testName: test?.currentTestName,
+          command: child.spawnargs,
+          nodeOptions: process.env.NODE_OPTIONS ?? null,
+        }),
+        { flag: 'wx', mode: 0o600 }
+      );
+    } catch (error) {
+      child.kill('SIGTERM');
+      throw error;
+    }
+    child.stdout!.on('data', (chunk: Buffer) => stdout.push(chunk));
+    // `close` follows exit and pipe drainage, so late stderr is part of the receipt.
+    child.once('close', () => {
+      fs.writeFileSync(
+        `${receipt}.close.json`,
+        JSON.stringify({ ...diagnostics(), stdout: Buffer.concat(stdout).toString('utf8') }),
+        { flag: 'wx', mode: 0o600 }
+      );
+    });
+  }
   const first = await new Promise<string>((resolve, reject) => {
     const lines = createInterface({ input: child.stdout! });
     lines.once('line', resolve);

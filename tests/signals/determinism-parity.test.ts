@@ -12,6 +12,10 @@ import { readSignals, type SignalEntry, type SignalsReport } from '../../src/sig
 import { withClient } from '../../src/tools/rbook/client';
 import { leaseState, LEASE_WARN_AT, readLeaseAges } from '../../src/tools/rbook/next-step-lease';
 import { rbookProjectInit } from '../../src/tools/rbook/rbook-project-init';
+import { rbookContextView } from '../../src/tools/rbook/rbook-context-view';
+import { rbookDecisions } from '../../src/tools/rbook/rbook-decisions';
+import { rbookDecisionsReview } from '../../src/tools/rbook/rbook-decisions-review';
+import { rbookLearnings } from '../../src/tools/rbook/rbook-learnings';
 import {
   ensureLearningsTable,
   ensureReviewTimestamps,
@@ -21,7 +25,7 @@ import {
   readStaleness,
 } from '../../src/tools/rbook/staleness-detection';
 import { QUIET_SILENT_DAYS, SIGNALS_REVIEW_THRESHOLD } from '../../src/signals';
-import { STALE_THRESHOLD_DAYS } from '../../src/tools/rbook/rbook-review';
+import { rbookReview, STALE_THRESHOLD_DAYS } from '../../src/tools/rbook/rbook-review';
 
 const DAY = 86_400_000;
 const iso = (ms: number): string => new Date(ms).toISOString();
@@ -105,7 +109,7 @@ describe('a signals report is a function of the file and now (s97-m01)', () => {
 });
 
 describe('each re-applied rule counts what the server counts, at the wall clock (s97-m01)', () => {
-  it('pins the review threshold at the server’s default', () => {
+  it('exports the server’s default review threshold', () => {
     expect(SIGNALS_REVIEW_THRESHOLD).toBe(DEFAULT_STALENESS_THRESHOLD);
   });
 
@@ -148,6 +152,113 @@ describe('each re-applied rule counts what the server counts, at the wall clock 
     expect(server.data!.warnings).toEqual([]);
     expect(library.count).toBe(server.data!.dueDecisions + server.data!.dueLearnings);
     expect(library.count).toBe(3);
+  });
+
+  it('reaffirming each kind clears its due row from all four public surfaces', async () => {
+    const wall = Date.now();
+    const { dbPath, db } = await initStore();
+    const projectRoot = path.resolve(dbPath, '../../..');
+    closes(db, wall);
+    const created = iso(wall - 400 * DAY);
+    const decisionId = Number(
+      db
+        .prepare(
+          "INSERT INTO strategic_decisions (decision_text, created_at) VALUES ('Check the decision', ?)"
+        )
+        .run(created).lastInsertRowid
+    );
+    const learningId = Number(
+      db
+        .prepare("INSERT INTO learnings (content, created_at) VALUES ('Check the learning', ?)")
+        .run(created).lastInsertRowid
+    );
+    db.close();
+
+    async function agrees(decisions: number[], learnings: number[]): Promise<void> {
+      const opener = await rbookReview({ projectRoot });
+      const context = await rbookContextView({ projectRoot });
+      const review = await rbookDecisionsReview({ projectRoot, includeApproaching: false });
+      expect(opener.success).toBe(true);
+      expect(context.success).toBe(true);
+      expect(review.success).toBe(true);
+      expect([
+        opener.data?.reviewsDue?.decisions ?? 0,
+        opener.data?.reviewsDue?.learnings ?? 0,
+      ]).toEqual([decisions.length, learnings.length]);
+      expect(context.data?.staleness).toMatchObject({
+        dueForReviewDecisions: decisions.length,
+        dueForReviewLearnings: learnings.length,
+      });
+      expect(review.data?.decisions.map((row) => row.id)).toEqual(decisions);
+      expect(review.data?.learnings.map((row) => row.id)).toEqual(learnings);
+      const report = signal(readSignals(dbPath, { now: Date.now() }), 'reviews_due');
+      expect(report).toMatchObject({ available: true, count: decisions.length + learnings.length });
+      expect(new Set(report.ids)).toEqual(
+        new Set([...decisions.map((id) => `d:${id}`), ...learnings.map((id) => `l:${id}`)])
+      );
+    }
+
+    await agrees([decisionId], [learningId]);
+    expect((await rbookDecisions({ action: 'reaffirm', decisionId, projectRoot })).success).toBe(
+      true
+    );
+    await agrees([], [learningId]);
+    expect((await rbookLearnings({ action: 'reaffirm', learningId, projectRoot })).success).toBe(
+      true
+    );
+    await agrees([], []);
+  });
+
+  it('stamps a decision when an unrelated legacy citation graph cannot be used', async () => {
+    const { dbPath, db } = await initStore();
+    const projectRoot = path.resolve(dbPath, '../../..');
+    const decisionId = Number(
+      db
+        .prepare(
+          "INSERT INTO strategic_decisions (decision_text, created_at) VALUES ('Keep this decision', ?)"
+        )
+        .run(iso(Date.now() - 400 * DAY)).lastInsertRowid
+    );
+    try {
+      db.exec('DROP TABLE IF EXISTS record_links; CREATE TABLE record_links (legacy_payload TEXT)');
+      db.prepare("INSERT INTO record_links VALUES ('original graph row')").run();
+      const reply = await rbookDecisions({ action: 'reaffirm', decisionId, projectRoot });
+      expect(reply).toMatchObject({ success: true, data: { newStatus: 'active' } });
+      expect(
+        db
+          .prepare('SELECT last_reviewed_at FROM strategic_decisions WHERE id = ?')
+          .pluck()
+          .get(decisionId)
+      ).toEqual(expect.any(String));
+      expect(db.prepare('SELECT * FROM record_links').all()).toEqual([
+        { legacy_payload: 'original graph row' },
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('does not report a learning reaffirm when SQLite ignored the write', async () => {
+    const { dbPath, db } = await initStore();
+    const projectRoot = path.resolve(dbPath, '../../..');
+    try {
+      const learningId = Number(
+        db
+          .prepare("INSERT INTO learnings (content, created_at) VALUES ('Still relevant', ?)")
+          .run(iso(Date.now() - 400 * DAY)).lastInsertRowid
+      );
+      db.exec(`
+        CREATE TRIGGER skip_review BEFORE UPDATE OF last_reviewed_at ON learnings
+        BEGIN SELECT RAISE(IGNORE); END;
+      `);
+      const reply = await rbookLearnings({ action: 'reaffirm', learningId, projectRoot });
+      expect(reply).toMatchObject({ success: false, error: { code: 'DB_QUERY_FAILED' } });
+      expect(
+        db.prepare('SELECT last_reviewed_at FROM learnings WHERE id = ?').pluck().get(learningId)
+      ).toBeNull();
+    } finally {
+      db.close();
+    }
   });
 
   it('next_steps_lapsing equals the rows readLeaseAges puts at the warning age or past it', async () => {

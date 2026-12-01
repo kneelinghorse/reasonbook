@@ -8,6 +8,7 @@ import { listRegisteredStoresReadOnly } from '../intelligence/registered-stores-
 import { readSignals, type SignalEntry, type SignalsReport } from '../signals';
 import { draftRuntimeDir } from '../tools/rbook/draft-runtime';
 import { signalsAcrossProjects } from '../tools/rbook/portfolio-signals';
+import { reviewThresholdForCli } from './review-threshold';
 
 /** Row ids shown per signal in the text; the JSON carries up to the library's 20. */
 const TEXT_IDS = 5;
@@ -93,12 +94,17 @@ export async function runSignals(argv: readonly string[], io: CliIo): Promise<nu
   const runtime = draftRuntimeDir(io.env);
   const root = flags['project-root'];
   try {
+    const reviewThreshold = reviewThresholdForCli(io);
     if (root !== undefined) {
       // An empty --project-root= would otherwise fall through to the working folder.
       if (!root.trim() || root === 'true') throw new Error('--project-root needs a folder');
       const resolution = resolveCliProject({ projectRootArg: root, env: io.env, cwd: io.cwd });
       if (resolution.kind !== 'store') throw new Error(`no Reasonbook store at ${root}`);
-      const report = readSignals(resolution.dbPath, { now, draftRuntimeDir: runtime });
+      const report = readSignals(resolution.dbPath, {
+        now,
+        draftRuntimeDir: runtime,
+        reviewThreshold,
+      });
       // The one store asked for could not be read at all: say so and fail, not nine lines and 0.
       if (report.unreadable || report.signals.every((entry) => entry.failed))
         throw new Error(
@@ -107,7 +113,12 @@ export async function runSignals(argv: readonly string[], io: CliIo): Promise<nu
       return render(io, flags.format, now, [report], []);
     }
     const stores = listRegisteredStoresReadOnly(io.env);
-    const { projects, errors } = await signalsAcrossProjects({ now, env: io.env, stores });
+    const { projects, errors } = await signalsAcrossProjects({
+      now,
+      env: io.env,
+      stores,
+      reviewThreshold,
+    });
     const unreadable = errors.map(({ projectId, storePath, error }) => ({
       projectId,
       storePath,

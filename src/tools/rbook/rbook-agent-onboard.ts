@@ -2064,12 +2064,11 @@ function generateSuggestedActions(state: {
     });
   }
 
-  // If stale decisions exist, suggest automated review
-  if (state.staleCounts.decisions > 0) {
+  const recordsToReview = state.staleCounts.decisions + state.staleCounts.learnings;
+  if (recordsToReview > 0) {
     actions.push({
-      action: `${state.staleCounts.decisions} stale decision(s) — run automated review for triage`,
-      command:
-        'rbook_decisions(action="review") for per-decision scores and batch archive suggestions',
+      action: `${recordsToReview} record(s) due or marked stale — review their current relevance`,
+      command: 'rbook_decisions(action="review")',
       priority: 2,
     });
   }

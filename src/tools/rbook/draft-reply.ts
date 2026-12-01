@@ -86,6 +86,7 @@ function normalizeReply(message: string): string {
 }
 
 const CLAUSE = /[,.;!…]|\s[-–—]+\s|[–—]/;
+const RHETORICAL_WHY_NOT = /(^|[ ,.;!…–—])why not\?(?=$|[ ,.;!…–—])/;
 
 const PHRASES: ReadonlyArray<{ words: string[]; type: 'approval' | 'decline' | 'courtesy' }> = [
   ...APPROVAL_PHRASES.map((p) => ({ words: p.split(' '), type: 'approval' as const })),
@@ -221,11 +222,7 @@ function asksAboutDrafts(message: string, drafts: readonly RepliedDraft[]): bool
   return questions.some(about);
 }
 
-/** How the operator's message answers the drafts it was shown (build plan B7; R-c above). */
-export function classifyReply(message: string, drafts: readonly RepliedDraft[] = []): ReplyClass {
-  const text = normalizeReply(message ?? '');
-  const asks = text.includes('?');
-  if (asks) return asksAboutDrafts(message ?? '', drafts) ? 'question' : 'other';
+function classifyPlainReply(text: string): ReplyClass {
   if (text === '' || text.length > PLAIN_REPLY_MAX) return 'other';
   const parts = text
     .split(CLAUSE)
@@ -242,4 +239,25 @@ export function classifyReply(message: string, drafts: readonly RepliedDraft[] =
   if (approvals && !declines) return 'approval';
   if (declines && !approvals) return 'decline';
   return 'other';
+}
+
+/** How the operator's message answers the drafts it was shown (build plan B7; R-c above). */
+export function classifyReply(message: string, drafts: readonly RepliedDraft[] = []): ReplyClass {
+  const reply = message ?? '';
+  const text = normalizeReply(reply);
+  if (!text.includes('?')) return classifyPlainReply(text);
+  if (text.length <= PLAIN_REPLY_MAX && reply.length <= READ_MAX) {
+    // Keep a clause boundary so the rhetorical aside cannot join fragments into an approval.
+    const plain = text.replace(RHETORICAL_WHY_NOT, '$1.');
+    if (
+      plain !== text &&
+      classifyPlainReply(plain) === 'approval' &&
+      !/[“”"]/.test(reply) &&
+      !fencedLines(reply.replace(/\r\n?/g, '\n')).some(
+        (line) => line.text.trim() && (line.fenced || /^ {1,3}\t/.test(line.text))
+      )
+    )
+      return 'approval';
+  }
+  return asksAboutDrafts(reply, drafts) ? 'question' : 'other';
 }

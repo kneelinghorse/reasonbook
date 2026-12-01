@@ -84,6 +84,14 @@ export interface RankedResult {
   graphNeighbors?: Array<{ id: number | string; text: string }> | null;
 }
 
+/** Experimental settings for the keyword pool and citation contribution. */
+export interface KeywordTuning {
+  readonly keywordCap?: 16 | 32 | 64;
+  readonly keywordSelection?: 'first' | 'rarest';
+  readonly poolMultiplier?: 5 | 10 | 20;
+  readonly citationRankCap?: 10 | 32;
+}
+
 /** Options for retrieval. */
 export interface RetrievalOptions {
   /** Max results to return (default: 5) */
@@ -131,6 +139,9 @@ export interface RetrievalOptions {
   /** Learning score prior applied only when decision and learning types are both requested.
    *  Default 1: the Sprint94 mixed-query comparison rejected a .5 penalty. */
   learningPrior?: number;
+
+  /** Overrides for the keyword selection, pool width and citation contribution. */
+  keywordTuning?: KeywordTuning;
 }
 
 /** What a retriever backend supports. */
@@ -173,7 +184,10 @@ export const DEFAULT_RECENCY_WEIGHT = 0.5;
 const DEFAULT_LIMIT = 5;
 
 /** FTS5 candidate pool multiplier before score filtering. */
-const CANDIDATE_POOL_MULTIPLIER = 5;
+const CANDIDATE_POOL_MULTIPLIER = 10;
+
+/** Vector pool width is independent of keyword tuning. */
+const VECTOR_CANDIDATE_POOL_MULTIPLIER = 5;
 
 /** Reciprocal Rank Fusion `k` parameter — Cormack et al. 2009 used k=60 as a canonical
  *  default; the Sprint 67 m02 sweep against the production fixtures preferred k=30 (a
@@ -182,12 +196,13 @@ const CANDIDATE_POOL_MULTIPLIER = 5;
 export const DEFAULT_RRF_K = 30;
 
 /**
- * s92-m07 (retrieval R2): the keyword arm reads every distinct query keyword, up to this many. It
+ * s92-m07 (retrieval R2): the keyword arm reads up to this many distinct query keywords. It
  * read only the first 10, so for a long query (a citing decision, a mission objective) BM25 saw the
  * first 15-25 words. Measured on 2,132 natural citation labels: BM25 alone 0.423 -> 0.632 R@10,
  * fused +0.079 (rbook/research/2026-10-strategy/retrieval-natural-labels.md §4.2).
  */
 export const FTS_MAX_KEYWORDS = 64;
+const DEFAULT_KEYWORD_SELECTION = 'rarest';
 
 /**
  * s92-m07: the vector term's weight in the fusion. On the same labels, once the keyword arm reads
@@ -238,7 +253,8 @@ function statusPredicate(
  * neighbor fan-out (chiefly the same-sprint edge).
  */
 export const DEFAULT_GRAPH_WEIGHT = 0.5;
-export const DEFAULT_CITATION_WEIGHT = 0.5;
+const DEFAULT_CITATION_RANK_CAP = 10;
+const RANK_32_CITATION_WEIGHT = 0.5;
 export const DEFAULT_LEARNING_PRIOR = 1;
 const GRAPH_SEED_COUNT = 5;
 const GRAPH_PER_SEED_CAP = 5;
@@ -293,7 +309,7 @@ interface SourceRow {
  *
  * Backends:
  * - `vector` — pure k-NN cosine similarity over the `<type>_vec` virtual tables.
- *   Pulls `limit × CANDIDATE_POOL_MULTIPLIER` neighbours, scores `cosine × recency`,
+ *   Pulls `limit × VECTOR_CANDIDATE_POOL_MULTIPLIER` neighbours, scores `cosine × recency`,
  *   returns top-`limit`.
  * - `hybrid` — Reciprocal Rank Fusion of BM25 (FTS5 `<type>_fts`) and vector cosine.
  *   RRF score: `1 / (k + bm25Rank) + VECTOR_RRF_WEIGHT / (k + vectorRank)` (k = DEFAULT_RRF_K, 30;
@@ -344,6 +360,7 @@ export class HybridRetriever implements IAsyncRetriever {
       graphWeight = DEFAULT_GRAPH_WEIGHT,
       citationRecall = false,
       learningPrior = DEFAULT_LEARNING_PRIOR,
+      keywordTuning,
     } = options;
 
     // Ensure the FTS5 + vec0 substrate exists. Idempotent at the migration layer. s93-m11: a read
@@ -356,7 +373,10 @@ export class HybridRetriever implements IAsyncRetriever {
     for (const note of deferred) recordStoreUpkeepNote(note);
 
     const queryVec = await this.embedQuery(query);
-    const candidateLimit = Math.max(1, limit * CANDIDATE_POOL_MULTIPLIER);
+    const candidateLimits = {
+      keyword: Math.max(1, limit * (keywordTuning?.poolMultiplier ?? CANDIDATE_POOL_MULTIPLIER)),
+      vector: Math.max(1, limit * VECTOR_CANDIDATE_POOL_MULTIPLIER),
+    };
     const aggregated: RankedResult[] = [];
 
     for (const t of types) {
@@ -365,18 +385,25 @@ export class HybridRetriever implements IAsyncRetriever {
 
       const perType =
         backend === 'vector'
-          ? this.searchVectorForType(type, queryVec, candidateLimit, recencyWeight, statusFilter)
+          ? this.searchVectorForType(
+              type,
+              queryVec,
+              candidateLimits.vector,
+              recencyWeight,
+              statusFilter
+            )
           : this.searchHybridForType(
               type,
               query,
               queryVec,
-              candidateLimit,
+              candidateLimits,
               recencyWeight,
               statusFilter,
               rrfK,
               expandGraph,
               graphWeight,
-              citationRecall
+              citationRecall,
+              keywordTuning
             );
       if (type === 'learning' && types.includes('decision') && types.includes('learning')) {
         for (const row of perType) row.score *= learningPrior;
@@ -490,19 +517,26 @@ export class HybridRetriever implements IAsyncRetriever {
     type: RetrievableType,
     query: string,
     queryVec: Float32Array | null,
-    candidateLimit: number,
+    candidateLimits: { keyword: number; vector: number },
     recencyWeight: number,
     statusFilter: string[] | undefined,
     rrfK: number,
     expandGraph: boolean,
     graphWeight: number,
-    citationRecall: boolean
+    citationRecall: boolean,
+    keywordTuning: KeywordTuning | undefined
   ): RankedResult[] {
     // s92-m07 (R1): both arms apply the status filter while filling their pools, not after.
-    const bm25Candidates = this.fts5CandidatesForType(type, query, candidateLimit, statusFilter);
+    const bm25Candidates = this.fts5CandidatesForType(
+      type,
+      query,
+      candidateLimits.keyword,
+      statusFilter,
+      keywordTuning
+    );
     const vecCandidates =
       queryVec !== null
-        ? this.vectorCandidatesForType(type, queryVec, candidateLimit, statusFilter)
+        ? this.vectorCandidatesForType(type, queryVec, candidateLimits.vector, statusFilter)
         : [];
 
     // Build per-arm rank maps keyed by stringified id (the canonical cross-type identifier).
@@ -622,6 +656,11 @@ export class HybridRetriever implements IAsyncRetriever {
     const textById = new Map<string, string>();
     for (const row of rows) textById.set(String(row.id), row.text);
 
+    // A first-seed citation-only hit ties BM25 rank 10. The original rank-32 profile
+    // keeps its 0.5 weight, including when the caller supplies a custom k.
+    const citationRankCap = keywordTuning?.citationRankCap ?? DEFAULT_CITATION_RANK_CAP;
+    const citationWeight =
+      citationRankCap === 10 ? (rrfK + 1) / (rrfK + 10) : RANK_32_CITATION_WEIGHT;
     const results: RankedResult[] = [];
     for (const row of rows) {
       const key = String(row.id);
@@ -640,7 +679,7 @@ export class HybridRetriever implements IAsyncRetriever {
         // measured net-positive by the m02 mission floor. It never touches decisions/learnings
         // (guarded above), so their baselines are structurally protected.
         (gr !== undefined ? graphWeight * (1 / (rrfK + gr)) : 0) +
-        (citation !== undefined ? DEFAULT_CITATION_WEIGHT / (rrfK + citation) : 0);
+        (citation !== undefined ? citationWeight / (rrfK + citation) : 0);
       const ageDays = computeAgeDays(row.createdAt);
       const recencyFactor = computeRecencyFactor(ageDays);
       const finalScore = rrf * (1 - recencyWeight + recencyWeight * recencyFactor);
@@ -744,7 +783,8 @@ export class HybridRetriever implements IAsyncRetriever {
     type: RetrievableType,
     query: string,
     candidateLimit: number,
-    statusFilter: string[] | undefined
+    statusFilter: string[] | undefined,
+    keywordTuning: KeywordTuning | undefined
   ): Array<{ id: number | string; rank: number }> {
     const keywords = extractKeywords(query);
     if (keywords.length === 0) return [];
@@ -756,10 +796,29 @@ export class HybridRetriever implements IAsyncRetriever {
     );
     if (!tableCheck.success || !tableCheck.data) return [];
 
-    const ftsQuery = keywords
-      .slice(0, FTS_MAX_KEYWORDS)
-      .map((k) => `"${k.replace(/"/g, '""')}"`)
-      .join(' OR ');
+    const cap = keywordTuning?.keywordCap ?? FTS_MAX_KEYWORDS;
+    const quote = (keyword: string): string => `"${keyword.replace(/"/g, '""')}"`;
+    let phrases: string[];
+    const selection = keywordTuning?.keywordSelection ?? DEFAULT_KEYWORD_SELECTION;
+    if (selection === 'rarest' && keywords.length > cap) {
+      // Match the quoted phrases SQLite will rank, including multi-token forms like rain-proof.
+      // Count documents in this FTS table, including zero counts. Ties keep query order.
+      const rarest = this.client.getMany<{ phrase: string }>(
+        `SELECT terms.value AS phrase FROM json_each(?) AS terms
+         ORDER BY (SELECT COUNT(*) FROM ${ftsTable} WHERE ${ftsTable} MATCH terms.value),
+                  CAST(terms.key AS INTEGER)
+         LIMIT ?`,
+        [JSON.stringify(keywords.map(quote)), cap]
+      );
+      if (!rarest.success || rarest.data?.length !== cap)
+        throw new Error(
+          `FTS5 document frequency read failed for ${ftsTable}: ${rarest.error?.code ?? 'incomplete ranks'}`
+        );
+      phrases = rarest.data.map(({ phrase }) => phrase);
+    } else {
+      phrases = keywords.slice(0, cap).map(quote);
+    }
+    const ftsQuery = phrases.join(' OR ');
 
     // Join every type before LIMIT: transferred source rows must not consume the pool.
     const base = type === 'mission' ? 'missions' : baseTableForType(type);

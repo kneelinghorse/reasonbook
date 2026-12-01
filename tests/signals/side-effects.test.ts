@@ -195,7 +195,8 @@ describe('the signals library has no side effects of its own (s97-m01)', () => {
         )
     );
     // The library's own files and the leaf modules whose rules it reuses: nothing of the server,
-    // the client, discovery, embeddings or the network.
+    // the client, discovery, embeddings or the network. The shared due rule loads neither the
+    // replica writer nor its project registry.
     expect(ours).toEqual(
       [
         'src/intelligence/content-sanitizer.ts',
@@ -230,9 +231,13 @@ describe('the signals library has no side effects of its own (s97-m01)', () => {
         'src/tools/rbook/record-link-reader.ts',
         'src/tools/rbook/record-link-schema.ts',
         'src/tools/rbook/record-link-store.ts',
+        'src/tools/rbook/sprint-ordering.ts',
+        'src/tools/rbook/staleness-detection.ts',
         'src/tools/rbook/store-key.ts',
         'src/tools/rbook/stored-time.ts',
         'src/tools/rbook/terminal-status.ts',
+        'src/tools/rbook/text-preview.ts',
+        'src/tools/rbook/write-guard.ts',
         'src/utils/one-line.ts',
         'src/utils/project-display-name.ts',
       ].sort()

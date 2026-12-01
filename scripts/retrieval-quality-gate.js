@@ -7,6 +7,7 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { compareReports, summarize } = require('./retrieval-quality-metrics');
+const { assertOutsideConfig } = require('./recall-quality-paths');
 
 const {
   same,
@@ -137,6 +138,7 @@ function diagnosticsSummary(report, contract, fixture) {
 }
 function runGate(options = {}) {
   const root = fs.realpathSync(options.root ?? path.resolve(__dirname, '..'));
+  const sourceRoot = fs.realpathSync(options.sourceRoot ?? root);
   const contract = readContract(root);
   if (isPublicMirror(root))
     return {
@@ -145,8 +147,8 @@ function runGate(options = {}) {
         'Private retrieval evidence is excluded by mirror-to-public.sh; no exclusion roots are tracked in this checkout HEAD/index.',
     };
   const { fixture, baseline } = verifyEvidence(root, contract);
-  const before = snapshotSources(root);
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'rbook-retrieval-gate-'));
+  const before = snapshotSources(sourceRoot);
+  const work = fs.mkdtempSync(path.join(assertOutsideConfig(os.tmpdir()), 'rbook-retrieval-gate-'));
   try {
     const output = path.join(work, 'candidate.json');
     execFileSync(
@@ -158,13 +160,20 @@ function runGate(options = {}) {
         '--fixture',
         fixture,
         '--source-root',
-        root,
+        sourceRoot,
         '--output',
         output,
       ],
       {
         cwd: root,
-        env: { ...process.env, RBOOK_CHECKPOINT_SYNC: 'off' },
+        env: {
+          ...process.env,
+          RBOOK_CONFIG_DIR: path.join(work, 'config'),
+          TMPDIR: work,
+          TMP: work,
+          TEMP: work,
+          RBOOK_CHECKPOINT_SYNC: 'off',
+        },
         stdio: ['ignore', 'pipe', 'pipe'],
         maxBuffer: 16 * 1024 * 1024,
       }
@@ -172,8 +181,13 @@ function runGate(options = {}) {
     const report = JSON.parse(fs.readFileSync(output, 'utf8'));
     verifyEvidence(root, contract);
     validateReport(report, contract, 'candidate');
-    verifyCandidateSource(root, report, contract, before);
+    verifyCandidateSource(sourceRoot, report, contract, before);
     const acceptance = compareReports(baseline, report);
+    const diagnostics = diagnosticsSummary(report, contract, fixture);
+    // The frozen contract has verified control order. This observer receives counts only.
+    options.onControls?.(
+      report.diagnostics.noRelevance.units.map((unit) => unit.emittedIds.length)
+    );
     return {
       skipped: false,
       acceptance,
@@ -191,7 +205,7 @@ function runGate(options = {}) {
         baseline: summarize(baseline.units.filter((unit) => unit.population === 'first-prompt')),
         candidate: summarize(report.units.filter((unit) => unit.population === 'first-prompt')),
       },
-      diagnostics: diagnosticsSummary(report, contract, fixture),
+      diagnostics,
       baselineFloorSweeps: 'not measured by frozen baseline',
     };
   } finally {
@@ -204,8 +218,9 @@ function main(argv) {
   const result = runGate();
   const text = JSON.stringify(result, null, 2) + '\n';
   if (argv.length) {
-    fs.mkdirSync(path.dirname(argv[1]), { recursive: true });
-    fs.writeFileSync(argv[1], text);
+    const output = assertOutsideConfig(argv[1]);
+    fs.mkdirSync(path.dirname(output), { recursive: true });
+    fs.writeFileSync(output, text);
   }
   process.stdout.write(text);
 }

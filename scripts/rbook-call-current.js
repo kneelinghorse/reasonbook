@@ -11,6 +11,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { pathToFileURL } = require('url');
 const { spawn } = require('child_process');
 const { createInterface } = require('readline');
 const { Client } = require('@modelcontextprotocol/client');
@@ -250,6 +251,18 @@ async function main() {
     throw new Error('Input must name a tool and provide arguments.projectRoot explicitly.');
   }
 
+  const sessionId = process.env.CODEX_THREAD_ID?.trim();
+  const caller = sessionId
+    ? {
+        _meta: {
+          'x-codex-turn-metadata': {},
+          sessionId,
+          'codex/sandbox-state-meta': {
+            sandboxCwd: pathToFileURL(process.cwd()).href,
+          },
+        },
+      }
+    : {};
   const transport = new DrainingStdioTransport({
     command: process.execPath,
     args: [path.join(checkout, 'dist', 'index.js')],
@@ -273,6 +286,7 @@ async function main() {
       {
         name: 'rbook_agent_onboard',
         arguments: { projectRoot: request.arguments.projectRoot },
+        ...caller,
       },
       options
     );
@@ -292,7 +306,7 @@ async function main() {
 
     const before = { ...readUpload(request.arguments.projectRoot), at: Date.now() };
     const result = await client.callTool(
-      { name: request.name, arguments: request.arguments },
+      { name: request.name, arguments: request.arguments, ...caller },
       options
     );
     process.stdout.write(JSON.stringify(result.structuredContent ?? result) + '\n');

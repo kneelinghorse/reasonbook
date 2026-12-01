@@ -28,9 +28,8 @@ export function statusIs(value: unknown, status: string): boolean {
 
 /**
  * The close times, oldest first, of Completed sprints whose recorded end_date is at or before
- * `nowMs`: the closes the lease and the review age count. `exactStatus` keeps the lease's own
- * predicate (status = 'Completed' as written, next-step-lease.ts CLOSES_SURVIVED_SQL); the review
- * age matches the status without regard to case (staleness-detection.ts closedSql).
+ * `nowMs`. `exactStatus` keeps the lease's own predicate (status = 'Completed' as written,
+ * next-step-lease.ts CLOSES_SURVIVED_SQL); the activity window matches it without regard to case.
  */
 export function closesAtOrBefore(
   db: Database.Database,

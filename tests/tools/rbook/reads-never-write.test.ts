@@ -90,6 +90,7 @@ import {
   ensureVectorStorage,
   VECTOR_STORAGE_SCHEMA_VERSION,
 } from '../../../src/tools/rbook/schema-migrations';
+import { DEFAULT_STALENESS_THRESHOLD } from '../../../src/tools/rbook/staleness-detection';
 import { seedRbookDb } from '../../helpers/seedRbookDb';
 
 type FixtureKind =
@@ -933,6 +934,9 @@ async function runRead(
           CLAUDE_PROJECT_DIR: '',
           RBOOK_PROJECT_ROOT: '',
           RBOOK_AMBIENT: 'on',
+          // This oracle checks store writes. The prompt suite separately exercises the settings
+          // file deadline and its warning, which is valid even when recall succeeds.
+          RBOOK_STALENESS_THRESHOLD_SPRINTS: String(DEFAULT_STALENESS_THRESHOLD),
         },
         cwd: prepared.projectRoot,
         // s98-m08 (#749): room load cannot spend (#1558). The prompt hook's 800 ms counts from this

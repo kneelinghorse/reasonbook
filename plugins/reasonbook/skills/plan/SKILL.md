@@ -41,6 +41,14 @@ foreign stores, locks, absent or NULL data and the real dispatch boundary. A cap
 belongs beside the scope claim it limits. Do not ratify an unresolved assumption that determines
 whether the design can work.
 
+Before ratification, search the plan's subjects with `rbook_decisions(action="search", query="<subject>")`
+and read relevant active decisions from the current project in full with
+`rbook_decisions(action="show", decisionId=<id>)`.
+When recording a ratified choice that contradicts an active decision, restate every clause that still
+holds and the reason for the change in the replacement, and record it with `supersedes=[<old id>]`.
+When a choice only adds to an active decision, cite it with `evidence=[{type:"decision", id:"<old id>"}]`
+and leave the cited decision active.
+
 Capture the choices and their reasons with `rbook_decisions(action="record", content="<decision>")`;
 link relevant evidence and mission provenance when available. For next-step planning, reuse the
 task's planning session or open one with `rbook_session(action="start", type="planning", title="<topic>")`. Use

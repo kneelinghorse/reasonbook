@@ -64,7 +64,7 @@ This creates:
 From your project folder, initialize the Builder level this guide uses:
 
 ```bash
-npx --prefer-offline -y @aquex/reasonbook@4.14.1 init --level builder
+npx --prefer-offline -y @aquex/reasonbook@4.15.0 init --level builder
 ```
 
 Commit the rest of `rbook/`, including `rbook/.gitignore`, and the root `AGENTS.md` and
@@ -111,7 +111,7 @@ rbook_mission_transition(action="complete", missionId="s01-m01", notes="What was
 | `rbook_sprint`             | list, show, add, update, complete, retro, carry_forward, analytics                                                 |
 | `rbook_session`            | list, start, capture, complete, search                                                                             |
 | `rbook_context`            | view, update, condense, snapshot, history, next_steps, constraints, search                                         |
-| `rbook_decisions`          | list, search, show, update, review, batch_update, record                                                           |
+| `rbook_decisions`          | list, search, show, update, reaffirm, review, batch_update, record                                                 |
 | `rbook_learnings`          | list, search, show, update, reaffirm                                                                               |
 | `rbook_feedback`           | list, triage, resolve, archive                                                                                     |
 | `rbook_auth`               | login_init, login_complete, login, logout, rotate, revoke, list, reissue                                           |
@@ -165,4 +165,4 @@ See `docs/` for complete documentation:
 ---
 
 **Schema Version**: 2.1
-**Last Updated**: 2026-11-29
+**Last Updated**: 2026-11-30

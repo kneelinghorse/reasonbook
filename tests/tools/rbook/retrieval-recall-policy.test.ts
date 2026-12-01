@@ -89,7 +89,7 @@ const noEmbedder: Embedder = async () => {
   throw new Error('no embedder in this test');
 };
 
-describe('R2: the keyword arm reads every query keyword, up to the cap', () => {
+describe('R2: the keyword arm keeps the rarest query keywords up to the cap', () => {
   const filler = (n: number, prefix: string): string =>
     Array.from({ length: n }, (_, i) => `${prefix}${String.fromCharCode(97 + (i % 26))}${i}`).join(
       ' '
@@ -107,20 +107,23 @@ describe('R2: the keyword arm reads every query keyword, up to the cap', () => {
     expect(results.map((r) => r.id)).toContain(target);
   });
 
-  it(`stops at ${FTS_MAX_KEYWORDS} keywords`, async () => {
+  it(`uses the ${FTS_MAX_KEYWORDS} rarest keywords even when a rare word comes after the cap`, async () => {
     expect(FTS_MAX_KEYWORDS).toBe(64);
-    const inside = decision('Rotate the signing keys every ninety days, inside the cap.');
-    const outside = decision('Archive the telemetry buckets nightly, beyond the cap.');
-    // 63 unmatched keywords, then "rotate" (64th), then 10 more, then "telemetry" (75th).
-    const query = `${filler(63, 'qqz')} rotate ${filler(10, 'xxv')} telemetry`;
+    const rare = decision('Keep the compass in the release toolbox.');
+    const common = [
+      decision('Archive the telemetry buckets nightly.'),
+      decision('Keep telemetry for the active dashboard.'),
+    ];
+    // 63 zero-frequency terms leave one slot. Compass occurs in one document and telemetry in two.
+    const query = `${filler(63, 'qqz')} telemetry compass`;
 
     const ids = (
       await new HybridRetriever(client, { embedder: noEmbedder }).search(query, {
         types: ['decision'],
       })
     ).map((r) => r.id);
-    expect(ids).toContain(inside);
-    expect(ids).not.toContain(outside);
+    expect(ids).toContain(rare);
+    for (const id of common) expect(ids).not.toContain(id);
   });
 });
 

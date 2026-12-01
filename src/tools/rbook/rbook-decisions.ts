@@ -5,7 +5,7 @@
  * rbook_decisions Tool
  *
  * Consolidated decisions tool with action parameter support.
- * Actions: list, search, update, review, batch_update, record.
+ * Actions: list, search, show, update, reaffirm, review, batch_update, record.
  * Routes to existing decisions handlers without rewriting business logic.
  *
  * @module tools/rbook/rbook-decisions
@@ -16,6 +16,7 @@ import { formatToolFailure } from './format-failure';
 import { z } from 'zod';
 import { createError, RbookErrors } from './errors';
 import { findWrongTypedStringParam } from './param-type-guard';
+import { inapplicableParam } from './inapplicable-param';
 import { appendWarnings } from './format-warnings';
 import type { ActionParamMap, RbookToolResult } from './types';
 import {
@@ -67,6 +68,7 @@ export const RBOOK_DECISIONS_ACTIONS = [
   'search',
   'show',
   'update',
+  'reaffirm',
   'review',
   'batch_update',
   'record',
@@ -95,6 +97,7 @@ export const RBOOK_DECISIONS_ACTION_PARAMS: ActionParamMap<
   // s92-m08: expand one decision by id; retrieval answers carry previews.
   show: ['action', 'decisionId', 'projectRoot'],
   update: ['action', 'decisionId', 'supersededBy', 'status', 'projectRoot'],
+  reaffirm: ['action', 'decisionId', 'projectRoot'],
   review: ['action', 'includeApproaching', 'page', 'pageSize', 'projectRoot'],
   batch_update: ['action', 'status', 'decisionIds', 'projectRoot'],
   record: [
@@ -166,7 +169,7 @@ export const rbookDecisionsSchema = z
       .int()
       .positive()
       .optional()
-      .describe('Decision ID for show/update actions'),
+      .describe('Decision ID for show/update/reaffirm actions'),
     supersededBy: z
       .number()
       .int()
@@ -185,7 +188,7 @@ export const rbookDecisionsSchema = z
     includeApproaching: z
       .boolean()
       .optional()
-      .describe('Include decisions approaching staleness in review (default true)'),
+      .describe('Add approaching and stored-stale records to the due set (default true)'),
     // batch_update params
     decisionIds: z
       .array(z.number().int().positive())
@@ -240,11 +243,11 @@ export const rbookDecisionsToolDefinition = {
   name: 'rbook_decisions',
   description:
     'Consolidated decisions tool with action parameter support. ' +
-    'Actions: list, search, show, update, review, batch_update, record. ' +
+    `Actions: ${RBOOK_DECISIONS_ACTIONS.join(', ')}. ` +
     'Use show to read one decision in full by id: search results and mission start carry ' +
     '300-character previews. ' +
-    'Use review to triage stale decisions with scores and suggested actions. ' +
-    'Use batch_update to archive/supersede multiple decisions at once. ' +
+    'Use review to triage due decisions and learnings. Reaffirm stamps a decision’s review time without changing its status. ' +
+    'Use batch_update to archive multiple decisions, and update with supersededBy to mark an existing replacement. ' +
     'Use record to write a decision without a session: one or two sentences state the choice, ' +
     'context holds the reasons, and consequences holds the effects. alternatives and deciders ' +
     'are optional string arrays. mode=autonomous declares work with no operator. Direct headlines ' +
@@ -352,7 +355,7 @@ export const rbookDecisionsToolDefinition = {
       decisionId: {
         type: 'integer',
         minimum: 1,
-        description: 'Decision ID for show/update actions',
+        description: 'Decision ID for show/update/reaffirm actions',
       },
       supersededBy: {
         type: 'integer',
@@ -366,7 +369,7 @@ export const rbookDecisionsToolDefinition = {
       },
       includeApproaching: {
         type: 'boolean',
-        description: 'Include decisions approaching staleness in review (default true)',
+        description: 'Add approaching and stored-stale records to the due set (default true)',
       },
       decisionIds: {
         type: 'array',
@@ -413,6 +416,16 @@ export async function rbookDecisions(
   );
   if (wrongTypedParam) return createError<RbookDecisionsResult>(wrongTypedParam);
 
+  if (actionValue === 'reaffirm') {
+    const inapplicable = inapplicableParam(
+      'rbook_decisions(action="reaffirm")',
+      RBOOK_DECISIONS_ACTION_PARAMS.reaffirm,
+      params,
+      Object.keys(rbookDecisionsToolDefinition.inputSchema.properties)
+    );
+    if (inapplicable) return createError<RbookDecisionsResult>(inapplicable);
+  }
+
   switch (actionValue) {
     case 'list':
       return rbookDecisionsList({
@@ -446,6 +459,11 @@ export async function rbookDecisions(
         status: params.status,
         projectRoot: params.projectRoot,
       } satisfies RbookDecisionsUpdateParams);
+    case 'reaffirm':
+      return rbookDecisionsUpdate(
+        { decisionId: params.decisionId ?? 0, projectRoot: params.projectRoot },
+        true
+      );
     case 'review':
       return rbookDecisionsReview({
         includeApproaching: params.includeApproaching,
@@ -513,6 +531,7 @@ export function formatDecisionsForLLM(
     case 'show':
       return formatDecisionsShowForLLM(result as RbookToolResult<RbookDecisionsShowResult>);
     case 'update':
+    case 'reaffirm':
       return formatDecisionsUpdateForLLM(result as RbookToolResult<RbookDecisionsUpdateResult>);
     case 'review':
       return formatDecisionsReviewForLLM(result as RbookToolResult<RbookDecisionsReviewResult>);

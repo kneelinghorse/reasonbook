@@ -37,7 +37,14 @@ import {
   readExcerpt,
   recordSessionStart,
   setShown,
+  type DraftRuntime,
 } from '../tools/rbook/draft-runtime';
+import {
+  draftTurnOrder,
+  noteMissedDraftTurn,
+  observeDraftShowing,
+} from '../tools/rbook/draft-runtime-loss';
+import { assertNoNewerDraftTurn, rememberLegacyShowing } from '../tools/rbook/draft-runtime-turns';
 import {
   uniqueStandingSetting,
   visibleQuestion,
@@ -66,22 +73,6 @@ import { scanSession, sessionOutside } from './drafts-scan';
 export { sessionOutside } from './drafts-scan';
 import { retryRetainedDeclines } from './drafts-decline';
 import { revisions } from './drafts-revisions';
-
-/**
- * THE FLOW (design doc s93 m06; decisions #1186–#1188; build plan B5–B8, B13, B16, with the plan
- * critic's folds).
- *   Stop: the reply's trailing "Would record" lines become pending drafts (a repeated line shows
- *     its draft again; a revised one replaces the draft the operator's last message answered).
- *     Stop then records what the reply SHOWED the operator: those drafts and any pending draft it
- *     named by id or put to the operator in a single exact question. Stop writes nothing to stdout.
- *   Prompt: the operator's message binds ONLY to what the reply before it showed. A plain decline
- *     declines those; anything else keeps the message as their words for two hours, outside the
- *     store. Other eligible drafts are reminders to the agent, never bound: on up to two more
- *     messages in the session that drafted them, and on the first message of a later session.
- *   Session start: counted toward the 3-start expiry; every store's stale words are pruned.
- *   Session end: the session's words, offers, windows, shown set and scans are deleted.
- * Under the review role (RBOOK_AGENT_ROLE=review) the hooks store, bind and decline nothing.
- */
 
 /** Stop keeps this much of its budget for closing up after the scan. */
 const SCAN_MARGIN_MS = 60;
@@ -156,7 +147,6 @@ export interface StopOutcome {
   readonly created: number;
   readonly replaced: number;
   readonly elsewhere: number;
-  /** s109-m02: lines that took no effect, kept for the next prompt to name. */
   readonly dropped: number;
 }
 
@@ -196,11 +186,6 @@ function setOutside(dbPath: string, ids: readonly number[], outside: number | nu
   }
 }
 
-/**
- * Store the reply's trailing "Would record" lines as drafts and note what the reply showed. Never
- * prints. The drafts are written before the transcript scan, so a slow scan cannot lose them at
- * the deadline (the plan critic, N3); the scan's flag is then set on the drafts it created.
- */
 export function onStop(options: {
   readonly dbPath: string;
   readonly rawSessionId: string;
@@ -209,19 +194,38 @@ export function onStop(options: {
   readonly env: NodeJS.ProcessEnv;
   readonly deadlineAtMs: number;
   readonly now?: number;
+  readonly turnClock?: bigint;
 }): StopOutcome {
   const none = { lines: 0, created: 0, replaced: 0, elsewhere: 0, dropped: 0 };
   if (isReadOnlyAgentSession(options.env)) return none;
   const now = options.now ?? Date.now();
+  const sequence = draftTurnOrder(options.turnClock);
   const session = harnessSessionHash(options.rawSessionId);
-  const runtime = openDraftRuntime(options.dbPath, options.env, { timeoutMs: storeTimeout() });
+  let runtime: DraftRuntime | null = null;
+  let showing: ReturnType<typeof observeDraftShowing> | undefined;
+  let showingWritten = false;
   try {
-    if (runtime) {
-      clearCurrentQuestion(runtime, session);
-      retryRetainedDeclines(options.dbPath, runtime);
+    runtime = openDraftRuntime(options.dbPath, options.env, { timeoutMs: storeTimeout() });
+    showing = observeDraftShowing(options.dbPath, options.env, session, now, runtime);
+    const windowIds = runtime
+      ? runtime.db
+          .transaction((active: DraftRuntime) => {
+            assertNoNewerDraftTurn(active, session, now, sequence);
+            rememberLegacyShowing(active, session, now);
+            // Retire the previous question before any fallible project read.
+            clearCurrentQuestion(active, session);
+            const ids = openWindow(active, session, now);
+            closeWindow(active, session, now, sequence);
+            return ids;
+          })
+          .immediate(runtime)
+      : [];
+    if (runtime) retryRetainedDeclines(options.dbPath, runtime);
+    else {
+      showingWritten = true;
+      noteMissedDraftTurn(options.dbPath, options.env, session, now, 'stop', sequence, showing);
     }
     const declined = new Set(runtime ? pendingDeclines(runtime).map((entry) => entry.id) : []);
-    // s109-m02: a settle is applied only from the turn's own reply; the transcript can hold an earlier one.
     const fromReply = options.reply !== undefined;
     const reply =
       options.reply ??
@@ -230,8 +234,6 @@ export function onStop(options: {
     const read = readDraftReply(reply);
     const settles = readSettles(reply, read);
     const sameReply = new Set<number>();
-    const windowIds = runtime ? openWindow(runtime, session, now) : [];
-    if (runtime) closeWindow(runtime, session, now);
     const mentionsId = /\bP[1-9]\d{0,15}\b/.test(reply);
     const question = visibleQuestion(options.reply);
     const priorOutside = runtime ? sessionOutside(readScans(runtime, session)) : null;
@@ -319,42 +321,41 @@ export function onStop(options: {
           ))
             if (!shown.includes(id)) shown.push(id);
         };
-        // s96-m11: draft lines are written after the pending drafts are read, so that transaction
-        // takes the write lock at BEGIN; a commit by another process in between made the insert
-        // fail at once. A reply that only names drafts writes nothing, and stays deferred.
+        // s96-m11: take the write lock before reading pending drafts for insertion.
         if (read.lines.length) db.transaction(update).immediate();
         else db.transaction(update)();
       } finally {
         db.close();
       }
     }
-    // s109-m02: a draft a Settled line names leaves the shown and kept sets, settled or not, so a
-    // settle that did not take effect never lets the operator's next "yes" record it a second time.
+    // A Settled line takes its draft out of the showing even if settlement fails (s109-m02).
     const named = new Set(settles.named);
     if (runtime) {
-      // Earlier legacy showings stay separate from this turn's question.
-      runtime.db
+      const activeRuntime = runtime;
+      activeRuntime.db
         .transaction(() => {
-          carryShown(runtime, session, now);
+          assertNoNewerDraftTurn(activeRuntime, session, now, sequence);
+          carryShown(activeRuntime, session, now);
           const visible = shown.filter((id) => !named.has(id));
           const currentQuestion = Boolean(question && visible.length === 1);
-          // A fresh ordinary question takes ownership of this ID. It must expire with this showing
-          // even when the same draft previously appeared among unanswered legacy lines.
+          // A fresh ordinary question also retires an earlier carried copy.
           dropKept(
-            runtime,
+            activeRuntime,
             session,
             currentQuestion ? [...settles.named, ...visible] : settles.named
           );
           setShown(
-            runtime,
+            activeRuntime,
             session,
             visible,
             now,
             currentQuestion,
-            visible.length === 1 && visible[0] === standingId
+            visible.length === 1 && visible[0] === standingId,
+            sequence
           );
         })
         .immediate();
+      showingWritten = true;
     }
     const outcomes = fromReply
       ? applySettles({
@@ -388,6 +389,10 @@ export function onStop(options: {
       elsewhere: read.elsewhere,
       dropped: unkept.filter((entry) => !NOTE_REASONS.has(entry.reason)).length,
     };
+  } catch (error) {
+    if (!showingWritten)
+      noteMissedDraftTurn(options.dbPath, options.env, session, now, 'stop', sequence, showing);
+    throw error;
   } finally {
     runtime?.close();
   }

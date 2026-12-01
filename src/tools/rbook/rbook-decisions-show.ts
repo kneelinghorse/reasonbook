@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// ABOUTME: s92-m08 — rbook_decisions(action="show"): one decision in full, by id. Retrieval answers
-// ABOUTME: carry 300-character previews, and this is how an agent expands one of them.
+// ABOUTME: Reads a decision by id and follows a superseded decision to its current head.
+// ABOUTME: Keeps the requested record and the full local head in the same read-only answer.
 
 import {
   prepareSpinOutRead,
@@ -9,8 +9,14 @@ import {
   type SpinOutDetails,
   type SpinOutRead,
 } from './spin-out-read';
-import { frameForeignText } from '../../intelligence/provenance-frame';
-import { withClientAsync, type RbookDatabaseClient } from './client';
+import {
+  frameForeignInline,
+  frameForeignText,
+  isForeignProject,
+  provenanceTag,
+} from '../../intelligence/provenance-frame';
+import { oneLine } from '../../utils/one-line';
+import { withClient, type RbookDatabaseClient } from './client';
 import { createError, createSuccess, RbookErrors, RBOOK_ERROR_CODES } from './errors';
 import { appendWarnings } from './format-warnings';
 import { authorNamesSince, authorReading } from './author-name';
@@ -19,6 +25,11 @@ import {
   isLocalDecisionEvidence,
   isBuildsOnTarget,
 } from './decision-builds-on';
+import {
+  formatDecisionSupersession,
+  readDecisionSupersession,
+  type DecisionSupersession,
+} from './decision-supersession-read';
 import { getProjectId, tableHasColumn } from './genesis-columns';
 import { previewText } from './text-preview';
 import type { RbookToolResult } from './types';
@@ -56,7 +67,10 @@ export interface RbookDecisionsShowResult extends SpinOutDetails {
   buildsOn?: Array<{ id: number; status: string; preview: string }>;
   builtOnBy?: number[];
   unresolvedBuildsOn?: number;
+  readonly supersession?: DecisionSupersession<DecisionShowHead>;
 }
+
+type DecisionShowHead = Omit<RbookDecisionsShowResult, 'supersession'>;
 
 interface DecisionRow {
   id: number;
@@ -150,117 +164,119 @@ function readBuildsOn(
   };
 }
 
+function readDecisionShow(
+  client: RbookDatabaseClient,
+  decisionId: number
+): RbookToolResult<RbookDecisionsShowResult> {
+  const columns = [
+    'mission_id',
+    'category',
+    'project_domain',
+    'superseded_by',
+    'evidence',
+    'author_session_id',
+    'project_id',
+    'context_text',
+    'alternatives',
+    'consequences',
+    'deciders',
+    'approval_mode',
+    'approval_draft',
+    'approval_words',
+    'author_name',
+    'occurred_at',
+  ].map((column) => columnOrNull(client, column));
+  const optional = columns.join(', ');
+  const read = (id: number) =>
+    client.getOne<DecisionRow>(
+      `SELECT id, decision_text, status, sprint_id, created_at, ${optional}
+       FROM strategic_decisions WHERE id = ?`,
+      [id]
+    );
+  const row = read(decisionId);
+  if (!row.success) return createError(row.error ?? decisionReadError());
+  if (!row.data) return createError(RbookErrors.recordNotFound('decision', decisionId));
+
+  const warnings: string[] = [];
+  const arrayField = (value: string | null, field: string): string[] | string | null => {
+    if (value === null) return null;
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (Array.isArray(parsed) && parsed.every((item) => typeof item === 'string')) return parsed;
+    } catch {
+      /* Historical invalid JSON is disclosed and preserved below. */
+    }
+    warnings.push(`${field} has malformed historical array data; displaying its original text.`);
+    return value;
+  };
+  const local = getProjectId(client);
+  const spinOut = prepareSpinOutRead(client);
+  const namesSince = authorNamesSince(client);
+  const describe = (d: DecisionRow): DecisionShowHead => ({
+    ...spinOutDetails(spinOut, 'decision', d.id),
+    ...(columns.includes('evidence')
+      ? readBuildsOn(client, d, optional, local, spinOut, warnings)
+      : {}),
+    id: d.id,
+    decisionText: d.decision_text,
+    status: d.status ?? 'active',
+    sprintId: d.sprint_id,
+    missionId: d.mission_id,
+    category: d.category,
+    domain: d.project_domain,
+    supersededBy: d.superseded_by,
+    createdAt: d.created_at,
+    evidence: d.evidence,
+    authorSessionId: d.author_session_id,
+    author: authorReading(d.author_name, d.occurred_at, namesSince),
+    projectId: d.project_id,
+    localProjectId: local,
+    context: d.context_text,
+    alternatives: arrayField(d.alternatives, 'alternatives'),
+    consequences: d.consequences,
+    deciders: arrayField(d.deciders, 'deciders'),
+    approvalMode: d.approval_mode,
+    approvalDraft: d.approval_draft,
+    approvalWords: d.approval_words,
+  });
+  const details = describe(row.data);
+  const supersession =
+    row.data.status === 'superseded'
+      ? readDecisionSupersession(row.data, read, describe, spinOut, local)
+      : undefined;
+  return createSuccess(
+    { ...details, ...(supersession ? { supersession } : {}) },
+    warnings.length ? warnings : undefined
+  );
+}
+
+function decisionReadError() {
+  return {
+    code: RBOOK_ERROR_CODES.DB_QUERY_FAILED,
+    message: 'Failed to read the decision',
+    suggestion: 'Check that the decision store is readable and retry.',
+  };
+}
+
 export async function rbookDecisionsShow(
   params: RbookDecisionsShowParams
 ): Promise<RbookToolResult<RbookDecisionsShowResult>> {
   if (!Number.isInteger(params.decisionId) || params.decisionId < 1) {
     return createError(RbookErrors.missingParameter('decisionId'));
   }
-  return withClientAsync(
-    async (client) => {
-      const columns = ['mission_id', 'category', 'project_domain', 'superseded_by', 'evidence']
-        .concat([
-          'author_session_id',
-          'project_id',
-          'context_text',
-          'alternatives',
-          'consequences',
-          'deciders',
-          'approval_mode',
-          'approval_draft',
-          'approval_words',
-          'author_name',
-          'occurred_at',
-        ])
-        .map((column) => columnOrNull(client, column));
-      const optional = columns.join(', ');
-      const row = client.getOne<DecisionRow>(
-        `SELECT id, decision_text, status, sprint_id, created_at, ${optional}
-           FROM strategic_decisions WHERE id = ?`,
-        [params.decisionId]
-      );
-      if (!row.success) {
-        return createError<RbookDecisionsShowResult>(
-          row.error ?? {
-            code: RBOOK_ERROR_CODES.DB_QUERY_FAILED,
-            message: 'Failed to read the decision',
-          }
-        );
+  return withClient(
+    (client) => {
+      const snapshot = client.transaction(() => readDecisionShow(client, params.decisionId));
+      if (!snapshot.success || !snapshot.data) {
+        return createError(snapshot.error ?? decisionReadError());
       }
-      if (!row.data) {
-        return createError<RbookDecisionsShowResult>(
-          RbookErrors.recordNotFound('decision', params.decisionId)
-        );
-      }
-      const d = row.data;
-      const warnings: string[] = [];
-      const arrayField = (value: string | null, field: string): string[] | string | null => {
-        if (value === null) return null;
-        try {
-          const parsed: unknown = JSON.parse(value);
-          if (Array.isArray(parsed) && parsed.every((item) => typeof item === 'string'))
-            return parsed;
-        } catch {
-          /* Historical invalid JSON is disclosed and preserved below. */
-        }
-        warnings.push(
-          `${field} has malformed historical array data; displaying its original text.`
-        );
-        return value;
-      };
-      const alternatives = arrayField(d.alternatives, 'alternatives');
-      const deciders = arrayField(d.deciders, 'deciders');
-      const local = getProjectId(client);
-      const spinOut = prepareSpinOutRead(client);
-      return createSuccess<RbookDecisionsShowResult>(
-        {
-          ...spinOutDetails(spinOut, 'decision', d.id),
-          ...(columns.includes('evidence')
-            ? readBuildsOn(client, d, optional, local, spinOut, warnings)
-            : {}),
-          id: d.id,
-          decisionText: d.decision_text,
-          status: d.status ?? 'active',
-          sprintId: d.sprint_id,
-          missionId: d.mission_id,
-          category: d.category,
-          domain: d.project_domain,
-          supersededBy: d.superseded_by,
-          createdAt: d.created_at,
-          evidence: d.evidence,
-          authorSessionId: d.author_session_id,
-          author: authorReading(d.author_name, d.occurred_at, authorNamesSince(client)),
-          projectId: d.project_id,
-          localProjectId: local,
-          context: d.context_text,
-          alternatives,
-          consequences: d.consequences,
-          deciders,
-          approvalMode: d.approval_mode,
-          approvalDraft: d.approval_draft,
-          approvalWords: d.approval_words,
-        },
-        warnings.length ? warnings : undefined
-      );
+      return snapshot.data;
     },
-    { projectRoot: params.projectRoot }
+    { projectRoot: params.projectRoot, readonly: true }
   );
 }
 
-export function formatDecisionsShowForLLM(
-  result: RbookToolResult<RbookDecisionsShowResult>
-): string {
-  if (!result.success || !result.data) {
-    const lines = [
-      '❌ Failed to show decision',
-      '',
-      `Error: ${result.error?.message ?? 'Unknown error'}`,
-    ];
-    if (result.error?.suggestion) lines.push('', `Suggestion: ${result.error.suggestion}`);
-    appendWarnings(lines, result);
-    return lines.join('\n');
-  }
-  const d = result.data;
+function formatDecision(d: DecisionShowHead, title: 'Decision' | 'Supersession head'): string[] {
   const meta = [
     d.sprintId ? `sprint ${d.sprintId}` : null,
     d.missionId ? `mission ${d.missionId}` : null,
@@ -268,16 +284,17 @@ export function formatDecisionsShowForLLM(
     `recorded ${d.createdAt}`,
     `by ${d.author}`,
   ].filter((part): part is string => part !== null);
-  const lines = [`⚖️ **Decision #${d.id}** (${d.status})`, meta.join(' | ')];
-  if (d.supersededBy !== null) lines.push(`Superseded by #${d.supersededBy}`);
+  const isForeign = isForeignProject(d.projectId, d.localProjectId);
+  const source = provenanceTag(d.projectId);
+  const inline = (text: string) => (isForeign ? frameForeignInline(oneLine(text), source) : text);
+  const lines = [`⚖️ **${title} #${d.id}** (${inline(d.status)})`, inline(meta.join(' | '))];
+  if (title === 'Decision' && d.supersededBy !== null && Number.isSafeInteger(d.supersededBy)) {
+    lines.push(`Superseded by #${d.supersededBy}`);
+  }
   lines.push('');
-  // A row pull-merged from another project is foreign, untrusted text: fenced, never bare.
-  const isForeign =
-    d.projectId != null && (d.localProjectId == null || d.projectId !== d.localProjectId);
   if (isForeign) {
-    lines.push(`[proj:${d.projectId}]`);
-    lines.push(frameForeignText(d.decisionText, `proj:${d.projectId}`));
-    if (d.evidence) lines.push('Evidence:', frameForeignText(d.evidence, `proj:${d.projectId}`));
+    lines.push(frameForeignText(d.decisionText, source));
+    if (d.evidence) lines.push('Evidence:', frameForeignText(d.evidence, source));
   } else {
     lines.push(d.decisionText);
     if (d.evidence) lines.push('', `Evidence: ${d.evidence}`);
@@ -294,7 +311,7 @@ export function formatDecisionsShowForLLM(
     '',
     'Approval mode:',
     isForeign && d.approvalMode
-      ? frameForeignText(d.approvalMode, `proj:${d.projectId}`)
+      ? frameForeignText(d.approvalMode, source)
       : (d.approvalMode ?? 'not recorded')
   );
   for (const [label, value] of [
@@ -307,9 +324,32 @@ export function formatDecisionsShowForLLM(
   ] as const) {
     if (value == null) continue;
     const text = Array.isArray(value) ? value.join('\n') : value;
-    lines.push('', `${label}:`, isForeign ? frameForeignText(text, `proj:${d.projectId}`) : text);
+    lines.push('', `${label}:`, isForeign ? frameForeignText(text, source) : text);
   }
-  lines.push(...spinOutPointerLines(d));
+  lines.push(...spinOutPointerLines(d).map((line) => inline(oneLine(line, line.length))));
+  return lines;
+}
+
+export function formatDecisionsShowForLLM(
+  result: RbookToolResult<RbookDecisionsShowResult>
+): string {
+  if (!result.success || !result.data) {
+    const lines = [
+      '❌ Failed to show decision',
+      '',
+      `Error: ${result.error?.message ?? 'Unknown error'}`,
+    ];
+    if (result.error?.suggestion) lines.push('', `Suggestion: ${result.error.suggestion}`);
+    appendWarnings(lines, result);
+    return lines.join('\n');
+  }
+  const d = result.data;
+  const lines = d.supersession
+    ? formatDecisionSupersession(d.supersession, (head) =>
+        formatDecision(head, 'Supersession head')
+      )
+    : [];
+  lines.push(...formatDecision(d, 'Decision'));
   appendWarnings(lines, result);
   return lines.join('\n');
 }

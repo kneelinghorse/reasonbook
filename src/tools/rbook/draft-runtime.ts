@@ -6,14 +6,26 @@ import Database from 'better-sqlite3';
 import * as fs from 'fs';
 import * as path from 'path';
 
+import {
+  draftProjectIdentity,
+  knownDraftAuthority,
+  rememberDraftAuthority,
+} from './draft-runtime-authority';
 import { ensureLateColumn } from './draft-runtime-excerpts';
+import { draftLossDirectory, missedDeclines, replayMissedDraftTurns } from './draft-runtime-loss';
 import { UNKEPT_TABLE_SQL } from './draft-runtime-unkept';
 import { runtimeDir } from './harness-session';
 import { safeDestination, targetForStore, type TelemetryTarget } from './local-telemetry';
-import { draftRuntimeFile, draftStoreKey, plainSqliteFile, sqliteFileSet } from './store-key';
+import {
+  draftRuntimeFile,
+  draftStoreKey,
+  plainSqliteFile,
+  sqliteFileSet,
+  UNKNOWN_STORE_PROJECT,
+} from './store-key';
 
-// s97-m01: the key lives in a dependency-free leaf, so the signals library finds this same file.
 export { draftStoreKey };
+export { clearPendingDeclines, retainDeclines } from './draft-runtime-loss';
 
 /**
  * WHY OUTSIDE THE STORE (#1188; build plan B1). The operator's reply is the approval's evidence,
@@ -40,6 +52,14 @@ export { draftStoreKey };
 
 export const STARTS_KEPT = 200;
 
+export const DRAFT_TURN_SCHEMA = `
+CREATE TABLE IF NOT EXISTS turn_order (session TEXT NOT NULL, item INTEGER NOT NULL,
+  at INTEGER NOT NULL, sequence TEXT NOT NULL, PRIMARY KEY (session, item));
+CREATE TABLE IF NOT EXISTS turn_history (session TEXT NOT NULL, at INTEGER NOT NULL,
+  sequence TEXT NOT NULL, showing TEXT, PRIMARY KEY (session, at, sequence));
+CREATE TABLE IF NOT EXISTS deferred_decline_turns (at INTEGER NOT NULL, sequence TEXT NOT NULL,
+  payload TEXT NOT NULL, PRIMARY KEY (at, sequence));`;
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS starts (at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS pending_declines (draft_id INTEGER PRIMARY KEY, at INTEGER NOT NULL);
@@ -56,6 +76,7 @@ CREATE TABLE IF NOT EXISTS kept (session TEXT NOT NULL, draft_id INTEGER NOT NUL
   PRIMARY KEY (session, draft_id));
 CREATE TABLE IF NOT EXISTS scans (session TEXT NOT NULL, file TEXT NOT NULL, scanned INTEGER NOT NULL,
   outside INTEGER, PRIMARY KEY (session, file));
+${DRAFT_TURN_SCHEMA}
 ${UNKEPT_TABLE_SQL}`;
 
 const SESSION_TABLES = [
@@ -67,12 +88,16 @@ const SESSION_TABLES = [
   'kept',
   'scans',
   'unkept',
+  'turn_order',
+  'turn_history',
 ] as const;
 
 export interface DraftRuntime {
   readonly db: Database.Database;
   readonly storeKey: string;
+  readonly storePath: string;
   readonly path: string;
+  readonly lossDirectory: string;
   close(): void;
 }
 
@@ -101,6 +126,7 @@ export function openDraftRuntime(
   options: {
     readonly readonly?: boolean;
     readonly existingOnly?: boolean;
+    readonly knownAuthorityOnly?: boolean;
     readonly timeoutMs?: number;
   } = {}
 ): DraftRuntime | null {
@@ -116,9 +142,21 @@ export function openDraftRuntime(
       // Preserve the original identity-first handling of config and other filesystem errors.
     }
   }
-  const target = targetForStore(dbPath);
-  if (!target) return null;
-  const storeKey = draftStoreKey(target);
+  const existing = options.readonly || options.existingOnly;
+  if (options.knownAuthorityOnly && !existing) return null;
+  const verifiedIdentity = existing ? undefined : draftProjectIdentity(dbPath);
+  const resolved = options.knownAuthorityOnly
+    ? null
+    : options.timeoutMs === undefined
+      ? targetForStore(dbPath)
+      : targetForStore(dbPath, options.timeoutMs);
+  const storeKey = resolved
+    ? draftStoreKey(resolved)
+    : options.knownAuthorityOnly
+      ? knownDraftAuthority(dbPath, env)
+      : undefined;
+  if (!storeKey) return null;
+  const target = resolved ?? { dbPath, projectId: '' };
   const file =
     directory === undefined
       ? draftRuntimePath(storeKey, env)
@@ -143,7 +181,28 @@ export function openDraftRuntime(
       throw error;
     }
   }
-  return { db, storeKey, path: file, close: () => db.close() };
+  let lossDirectory: string | undefined;
+  const runtime = {
+    db,
+    storeKey,
+    path: file,
+    storePath: dbPath,
+    get lossDirectory() {
+      return (lossDirectory ??= draftLossDirectory(dbPath, env));
+    },
+    close: () => db.close(),
+  };
+  try {
+    if (!existing) {
+      if (resolved && resolved.projectId !== UNKNOWN_STORE_PROJECT)
+        rememberDraftAuthority(dbPath, env, verifiedIdentity, storeKey);
+      replayMissedDraftTurns(runtime);
+    }
+  } catch (error) {
+    runtime.close();
+    throw error;
+  }
+  return runtime;
 }
 
 function tables(runtime: DraftRuntime): Set<string> {
@@ -169,7 +228,16 @@ export function recordSessionStart(runtime: DraftRuntime, session: string, now: 
         'DELETE FROM starts WHERE rowid NOT IN (SELECT rowid FROM starts ORDER BY at DESC LIMIT ?)'
       )
       .run(STARTS_KEPT);
-    for (const table of ['offers', 'excerpts', 'windows', 'shown', 'kept', 'unkept'])
+    for (const table of [
+      'offers',
+      'excerpts',
+      'windows',
+      'shown',
+      'kept',
+      'unkept',
+      'turn_order',
+      'turn_history',
+    ])
       runtime.db.prepare(`DELETE FROM ${table} WHERE session = ?`).run(session);
     runtime.db
       .prepare(
@@ -179,30 +247,24 @@ export function recordSessionStart(runtime: DraftRuntime, session: string, now: 
   })();
 }
 
-/** Retain a decline until the store settles it; never keep its words or renew its first time. */
-export function retainDeclines(runtime: DraftRuntime, ids: readonly number[], at: number): void {
-  const retain = runtime.db.prepare(`INSERT INTO pending_declines (draft_id, at) VALUES (?, ?)
-    ON CONFLICT(draft_id) DO NOTHING`);
-  runtime.db.transaction(() => {
-    for (const id of ids) retain.run(id, at);
-  })();
-}
-
 /** Store-local decline protection survives session cleanup; old read-only runtimes have none. */
 export function pendingDeclines(
   runtime: DraftRuntime
 ): Array<{ readonly id: number; readonly at: number }> {
-  if (!has(runtime, 'pending_declines')) return [];
-  return runtime.db
-    .prepare('SELECT draft_id AS id, at FROM pending_declines ORDER BY draft_id')
-    .all() as Array<{ readonly id: number; readonly at: number }>;
-}
-
-/** Call only once the store durably declined the draft or authoritatively ended its pending state. */
-export function clearPendingDeclines(runtime: DraftRuntime, ids: readonly number[]): void {
-  const clear = runtime.db.prepare('DELETE FROM pending_declines WHERE draft_id = ?');
-  runtime.db.transaction(() => {
-    for (const id of ids) clear.run(id);
+  // Read the independent markers first. Replay commits the SQLite intent before removing them,
+  // so a reader crossing that handoff sees at least one copy.
+  const readMissed = missedDeclines(runtime);
+  return runtime.db.transaction(() => {
+    const missed = readMissed();
+    const retained = has(runtime, 'pending_declines')
+      ? (runtime.db.prepare('SELECT draft_id AS id, at FROM pending_declines').all() as Array<{
+          readonly id: number;
+          readonly at: number;
+        }>)
+      : [];
+    const times = new Map(retained.map(({ id, at }) => [id, at]));
+    for (const { id, at } of missed) times.set(id, Math.min(times.get(id) ?? at, at));
+    return [...times].map(([id, at]) => ({ id, at })).sort((a, b) => a.id - b.id);
   })();
 }
 
@@ -215,10 +277,12 @@ export function endDraftSession(runtime: DraftRuntime, session: string): void {
 }
 
 /** Session starts recorded strictly after `sinceMs`. */
-export function startsSince(runtime: DraftRuntime, sinceMs: number): number {
+export function startsSince(runtime: DraftRuntime, sinceMs: number, throughMs?: number): number {
   if (!has(runtime, 'starts')) return 0;
   return (
-    runtime.db.prepare('SELECT COUNT(*) AS n FROM starts WHERE at > ?').get(sinceMs) as {
+    runtime.db
+      .prepare('SELECT COUNT(*) AS n FROM starts WHERE at > ? AND at <= ?')
+      .get(sinceMs, throughMs ?? Number.MAX_SAFE_INTEGER) as {
       n: number;
     }
   ).n;

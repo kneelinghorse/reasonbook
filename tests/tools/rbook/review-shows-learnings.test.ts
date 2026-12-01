@@ -87,15 +87,16 @@ describe('s93-m11 — the review shows the learnings the advisory counts', () =>
     const text = textOf(review);
     expect(review.isError).not.toBe(true);
     // s106-m03: the review pages; this one page holds both, and says they are all of them.
-    expect(text).toContain('**📚 Learnings: showing 1–2 of 2 learnings**');
-    expect(text).toContain(
-      '#1 [sprint-3] active, 27 sprints old — Old learning nobody has reviewed.'
+    expect(text).toContain('Due for review: 0 decision(s), 1 learning(s).');
+    expect(text).toContain('Showing 1–2 of 2 learnings');
+    expect(text).toMatch(
+      /#1 \[sprint-3\] due, 27 closed sprints.*Old learning nobody has reviewed/
     );
-    expect(text).toContain(
-      '#2 [sprint-29] stale, 1 sprints old — A learning someone marked stale.'
+    expect(text).toMatch(
+      /#2 \[sprint-29\] stored stale, 1 closed sprints.*A learning someone marked stale/
     );
     expect(text).not.toContain('A recent learning.');
-    expect(text).toContain('rbook_learnings(action="reaffirm", learningId=…)');
+    expect(text).toContain('rbook_learnings(action="reaffirm", learningId=1');
     const structured = review.structuredContent as {
       data: { learnings: Array<{ id: number; sprintAge: number; suggestedAction: string }> };
     };
@@ -113,6 +114,41 @@ describe('s93-m11 — the review shows the learnings the advisory counts', () =>
       context
     );
     expect(review.isError).not.toBe(true);
-    expect(textOf(review)).toContain('**📚 Learnings: showing 1–2 of 2 learnings**');
+    expect(textOf(review)).toContain('Showing 1–2 of 2 learnings');
+  });
+
+  it('refuses inapplicable reaffirm parameters before recording the review date', async () => {
+    const db = new Database(path.join(projectRoot, 'rbook', 'db', 'rbook.sqlite'));
+    try {
+      db.exec('ALTER TABLE strategic_decisions ADD COLUMN last_reviewed_at TEXT');
+      db.prepare(
+        "INSERT INTO strategic_decisions (id, decision_text, created_at, status) VALUES (1, 'Keep the rule', ?, 'active')"
+      ).run(new Date(Date.now() - 500 * 86_400_000).toISOString());
+      const row = db.prepare(
+        'SELECT status, superseded_by, last_reviewed_at FROM strategic_decisions WHERE id = 1'
+      );
+      for (const [field, value] of [
+        ['status', 'archived'],
+        ['supersededBy', 2],
+        ['content', 'Replace the original text'],
+      ] as const) {
+        const refusal = await executeMissionProtocolTool(
+          'rbook_decisions',
+          { action: 'reaffirm', decisionId: 1, projectRoot, [field]: value },
+          context
+        );
+        expect(refusal.structuredContent).toMatchObject({
+          success: false,
+          error: { field, code: 'INVALID_PARAMETER' },
+        });
+        expect(row.get()).toEqual({
+          status: 'active',
+          superseded_by: null,
+          last_reviewed_at: null,
+        });
+      }
+    } finally {
+      db.close();
+    }
   });
 });

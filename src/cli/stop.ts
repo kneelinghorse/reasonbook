@@ -12,6 +12,8 @@ export async function run(ctx: HookVerbContext): Promise<null> {
   const store = hookStore(ctx.resolution);
   if (!store) return null;
   const { onStop } = await import('./drafts-hook');
+  const turn = ctx.claimDraftTurn?.();
+  if (turn === null) return null;
   const outcome = onStop({
     dbPath: store.dbPath,
     rawSessionId,
@@ -19,6 +21,7 @@ export async function run(ctx: HookVerbContext): Promise<null> {
     transcriptPath: ctx.input.transcript_path,
     env: ctx.io.env,
     deadlineAtMs: ctx.deadlineAtMs ?? Date.now() + 500,
+    ...turn,
   });
   observeDrafts(ctx.io, {
     draftLines: outcome.lines,

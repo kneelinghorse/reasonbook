@@ -21,16 +21,16 @@ Pick one:
 
 ```bash
 # Recommended: a global install of this release. It starts from disk, with no registry lookup.
-npm install -g @aquex/reasonbook@4.14.1
+npm install -g @aquex/reasonbook@4.15.0
 
 # Or run on demand via npx: pinned, and preferring the local cache. The first launch downloads
 # the package; later launches reuse the npm cache.
-npx --prefer-offline -y @aquex/reasonbook@4.14.1
+npx --prefer-offline -y @aquex/reasonbook@4.15.0
 ```
 
 If you installed only a plugin, its private runtime does not add `reasonbook` to your terminal
 PATH. For any CLI example here, replace `reasonbook` with
-`npx --prefer-offline -y @aquex/reasonbook@4.14.1`, or install the pinned global CLI above.
+`npx --prefer-offline -y @aquex/reasonbook@4.15.0`, or install the pinned global CLI above.
 
 If the former package is installed globally, run `npm uninstall -g @aquex/cmos-mcp` first. Version 4 provides only the `reasonbook` command; update scripts and MCP configurations that use the old command.
 
@@ -39,7 +39,7 @@ Verify it starts:
 ```bash
 reasonbook --version  # if globally installed
 # or
-npx --prefer-offline -y @aquex/reasonbook@4.14.1 --version
+npx --prefer-offline -y @aquex/reasonbook@4.15.0 --version
 ```
 
 Semantic (vector) search is optional: without it, retrieval is keyword-only and the install is about
@@ -53,7 +53,7 @@ Pick the block that matches your tool. The [harness guide](harnesses.md#coverage
 ### Claude Code
 
 ```bash
-claude mcp add-json rbook '{"command":"npx","args":["--prefer-offline","-y","@aquex/reasonbook@4.14.1"]}'
+claude mcp add-json rbook '{"command":"npx","args":["--prefer-offline","-y","@aquex/reasonbook@4.15.0"]}'
 claude mcp list   # confirm it's registered
 ```
 
@@ -71,7 +71,7 @@ Edit `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS), 
       "args": [
         "--prefer-offline",
         "-y",
-        "@aquex/reasonbook@4.14.1",
+        "@aquex/reasonbook@4.15.0",
         "--project-root",
         "/absolute/path/to/your/project"
       ]
@@ -94,7 +94,7 @@ Edit `~/.cursor/mcp.json`:
   "mcpServers": {
     "rbook": {
       "command": "npx",
-      "args": ["--prefer-offline", "-y", "@aquex/reasonbook@4.14.1"]
+      "args": ["--prefer-offline", "-y", "@aquex/reasonbook@4.15.0"]
     }
   }
 }
@@ -109,7 +109,7 @@ Edit your Zed `settings.json`:
   "context_servers": {
     "rbook": {
       "command": "npx",
-      "args": ["--prefer-offline", "-y", "@aquex/reasonbook@4.14.1"]
+      "args": ["--prefer-offline", "-y", "@aquex/reasonbook@4.15.0"]
     }
   }
 }
@@ -130,7 +130,7 @@ your terminal PATH, so the terminal route needs the standalone Claude CLI.
   "mcpServers": {
     "rbook": {
       "command": "npx",
-      "args": ["--prefer-offline", "-y", "@aquex/reasonbook@4.14.1"]
+      "args": ["--prefer-offline", "-y", "@aquex/reasonbook@4.15.0"]
     }
   }
 }
@@ -339,7 +339,9 @@ projects, in its portfolio.
 
 The signals come from a library, `@aquex/reasonbook/signals`: `readSignals(storePath, { now })`
 reads one store file at the time given. It never writes the store or starts anything, and the same
-file, time and draft runtime give the same report. SQLite may create `-shm` and empty `-wal`
+file, time, draft runtime and review threshold give the same report. The CLI and server share the
+`RBOOK_STALENESS_THRESHOLD_SPRINTS` startup setting and default to 20 recorded closes. A library caller
+can supply `reviewThreshold` explicitly. SQLite may create `-shm` and empty `-wal`
 sidecars. The report uses one consistent read transaction: on a rollback-journal store its
 shared lock lasts until the report finishes, so a writer with a shorter busy timeout (including
 250 ms) can fail. `rbook_review` skips locked sibling stores without waiting and stops admitting

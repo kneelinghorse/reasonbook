@@ -16,6 +16,7 @@ import {
   validateProject,
   type SenderContext,
 } from '../../src/intelligence/sender-context';
+import { captureToolCall } from '../../src/tools/rbook/tool-call-context';
 
 const VALID_UUID = '09fb9553-6413-479a-8a5c-af6a9d949ae6';
 const OTHER_UUID = 'deadbeef-1234-4abc-89ef-0123456789ab';
@@ -168,6 +169,10 @@ describe('sender-context', () => {
       expect(result.healed).toBeDefined();
       expect(result.healed?.previous).toBe('rbook://unknown/my-slug');
       expect(result.healed?.next).toBe('rbook://derek/my-slug');
+      expect(await validateProject(root, { heal: false })).toMatchObject({
+        rbookAddress: 'rbook://derek/my-slug',
+        hasValidSenderIdentity: true,
+      });
     });
 
     it('stays invalid when rbook://unknown/* has no owner to heal with', async () => {
@@ -207,6 +212,44 @@ describe('sender-context', () => {
       const result = await validateProject(root, { heal: false });
       expect(result.hasValidSenderIdentity).toBe(false);
       expect(result.healed).toBeUndefined();
+    });
+
+    it('validates an ordinary read without changing the DELETE-mode database', async () => {
+      const root = await trackTmp('sctx-read-journal-');
+      const dbPath = seedRbookDb(root, {
+        dashboardProjectId: VALID_UUID,
+        rbookAddress: 'rbook://derek/read-journal',
+      });
+      const before = await fs.readFile(dbPath);
+      const { value } = await captureToolCall('read', () => validateProject(root));
+      expect(value).toMatchObject({
+        hasValidSenderIdentity: true,
+        rbookAddress: 'rbook://derek/read-journal',
+      });
+      expect((await fs.readFile(dbPath)).equals(before)).toBe(true);
+    });
+
+    it('predicts address healing without changing the DELETE-mode database', async () => {
+      const root = await trackTmp('sctx-preview-journal-');
+      await isolatedRegistry();
+      const previous = 'rbook://unknown/preview-journal';
+      const next = 'rbook://derek/preview-journal';
+      const dbPath = seedRbookDb(root, {
+        dashboardProjectId: VALID_UUID,
+        rbookAddress: previous,
+        owner: 'derek',
+        slug: 'preview-journal',
+      });
+      const before = await fs.readFile(dbPath);
+      const { value } = await captureToolCall('write', () =>
+        validateProject(root, { heal: 'preview' })
+      );
+      expect(value).toMatchObject({
+        hasValidSenderIdentity: true,
+        rbookAddress: next,
+        healed: { previous, next, preview: true },
+      });
+      expect((await fs.readFile(dbPath)).equals(before)).toBe(true);
     });
   });
 

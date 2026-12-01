@@ -1282,8 +1282,8 @@ describePrivate('agents.md environment-variable block is derived, not maintained
   });
 
   it('documents exactly the scripts-only read set', () => {
-    // s109-m04: 11 to 13, rbook-call-current.js's two upload waits (#799).
-    expect(scriptsOnly.length).toBe(13);
+    // s113-m02 adds the scratch output path for hook timing to s109-m04's 13 names.
+    expect(scriptsOnly.length).toBe(14);
     expect(agentsMdEnvSections().scripts.sort()).toEqual([...scriptsOnly].sort());
   });
 
