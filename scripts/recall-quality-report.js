@@ -165,9 +165,19 @@ function scorePoint(score) {
   return { units: score?.units ?? 0, mean: score?.mean ?? null };
 }
 
+const mapValues = (object, value) =>
+  Object.fromEntries(Object.entries(object).map(([name, entry]) => [name, value(entry)]));
+/** The release build's level in each of `cells`. */
+const candidatePoints = (cells) => mapValues(cells, ({ candidate }) => scorePoint(candidate));
+
+/**
+ * One line of the trend ledger. The v1 fields stay as schema 1 wrote them; `v2` and `guards` are
+ * the series schema 2 adds, and each project gains its own level in every cell and old band.
+ */
 function ledgerEntry(report, sprint, point) {
+  const { v2 } = report;
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     sprint,
     point,
     measuredAt: report.measuredAt,
@@ -186,36 +196,71 @@ function ledgerEntry(report, sprint, point) {
           scorePoint(report.answers.projects[index].metrics.populations[name].candidate),
         ])
       ),
+      cells: candidatePoints(v2.projects[index].cells),
+      oldBands: mapValues(v2.projects[index].oldBands, candidatePoints),
     })),
     searchR10: report.recall.pooled.all.searchR10,
     answers: report.answers.pooled,
     trend: report.trend,
+    v2: {
+      labelRule: v2.labelRule,
+      cells: candidatePoints(v2.cells),
+      oldBands: mapValues(v2.oldBands, (cells) =>
+        mapValues(cells, ({ candidate, paired, power }) => ({
+          ...scorePoint(candidate),
+          paired,
+          detectableChange: power.detectableChange ?? null,
+        }))
+      ),
+      // Replay recall is not comparable across closes, so a line keeps only the differences.
+      replay: {
+        clock: v2.replay.clock,
+        byAge: mapValues(v2.replay.byAge, (cells) =>
+          mapValues(cells, ({ paired }) => ({ paired }))
+        ),
+        withinUnit: mapValues(v2.replay.withinUnit, ({ change }) => change),
+      },
+    },
+    // With no failure, the count tells "none failed" from "none could be applied".
+    guards: { failed: report.guards.failed, guarded: report.guards.guarded },
   };
 }
 
 function measurementTrend(previous, current) {
-  const compare = (group, name) => {
+  const compare = (metricsOf, name) => {
     const projectPoints = (line) =>
-      line.projects.flatMap(({ projectId, [group]: metrics }) =>
-        metrics?.[name] ? [{ projectId, ...metrics[name] }] : []
-      );
+      line.projects.flatMap((project) => {
+        const metrics = metricsOf(project);
+        return metrics?.[name] ? [{ projectId: project.projectId, ...metrics[name] }] : [];
+      });
     return commonStoreTrend(projectPoints(previous), projectPoints(current));
   };
-  const { shared, removed, added } = compare('recall', 'searchR10');
-  const summarize = (group, names) =>
+  const { shared, removed, added } = compare(({ recall }) => recall, 'searchR10');
+  const summarize = (metricsOf, names) =>
     Object.fromEntries(
       names.map((name) => {
-        const { before, after } = compare(group, name);
+        const { before, after } = compare(metricsOf, name);
         return [name, { before, after }];
       })
     );
+  // A series is compared only when both lines carry it: a schema 1 line has no v2 series.
+  const v2 = previous.v2 && current.v2;
   return {
     previousAt: previous.measuredAt,
     shared,
     removed,
     added,
-    recall: summarize('recall', surfaces),
-    answers: summarize('answers', answerNames),
+    recall: summarize(({ recall }) => recall, surfaces),
+    answers: summarize(({ answers }) => answers, answerNames),
+    cells: v2 ? summarize(({ cells }) => cells, Object.keys(v2.cells)) : null,
+    oldBands: v2
+      ? Object.fromEntries(
+          Object.entries(v2.oldBands).map(([band, cells]) => [
+            band,
+            summarize(({ oldBands }) => oldBands?.[band], Object.keys(cells)),
+          ])
+        )
+      : null,
   };
 }
 

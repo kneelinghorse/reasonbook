@@ -292,13 +292,16 @@ const EXPECTED_TOTALS = {
   // s112-m03: builds-on evidence, validation and ranking add three modules.
   // s113-m04: two tool-root files support prompt lifecycle marks and decision supersession reads.
   // s113-m06: runtime authority, loss and turn-order files add only private runtime behavior.
-  files: 358,
+  // s114-m07: registration-checks.ts holds the close's registration refusals; it declares no answer type.
+  // s114-m08: revoke-dead-key.ts holds revoke's drop of a key the dashboard no longer has.
+  files: 360,
   // s110-m03: the internal RenameProjectResult adds one root/declaration and five string fields.
   roots: 153,
   // s113-m05: review row facts and runnable commands add two reachable declarations.
   // s113-m04: the supersession union, its unresolved state and the full head alias are reachable.
-  declarations: 360,
-  compositions: 360,
+  // s114-m08: revoke's removedLocally adds the DeadKeyDrop declaration.
+  declarations: 361,
+  compositions: 361,
   // s98-m11: bulk feedback receipts name the project and list already resolved skips.
   // s98-m12: ProjectTypeFields gains optional build_freshness_check, disclosed in CHANGELOG.
   // s98-m13: sprint-close adds implicitSessionsAtClose beside the direct-membership list.
@@ -334,7 +337,9 @@ const EXPECTED_TOTALS = {
   // s112-m03: show adds three optional link fields, and mission relevance and capture add buildsOn.
   // s113-m05: opener due count and review detail, due count, command and provenance fields.
   // s113-m04: RecallItem.dueForReview and RbookDecisionsShowResult.supersession are additive.
-  rows: 2099,
+  // s114-m08: RevokeActionResult.removedLocally and DeadKeyDrop's three fields (four rows), and
+  // revokedAt widened to string | null, disclosed in the CHANGELOG.
+  rows: 2103,
 } as const;
 const EXPLICIT_OPAQUE_LEDGER = [
   'RbookToolError.providedValue = ANY',

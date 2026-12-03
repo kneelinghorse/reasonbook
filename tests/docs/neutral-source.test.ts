@@ -104,7 +104,8 @@ describe('tracked public tests use neutral fixture names (s112-m05, #793)', () =
       bytes: fs.readFileSync(path.join(REPO_ROOT, file)),
     }));
     const retained = new Set(ledger.keptComments.map(({ file, sha256 }) => `${file}\0${sha256}`));
-    expect(ledger.keptComments).toHaveLength(32);
+    // s114-m07 reworded one retained comment without the name and dropped its key: 32 to 31.
+    expect(ledger.keptComments).toHaveLength(31);
     expect(retained.size).toBe(ledger.keptComments.length);
     expect(namedFixtures(read, pattern, retained)).toEqual([]);
     expect([...retained]).toEqual([]);

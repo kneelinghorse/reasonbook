@@ -85,8 +85,8 @@ function refusedCredential(error: RbookToolError | undefined): boolean {
  * Settled item 9 (s110 design): the record's dashboard path is repointed only when the record already
  * names this store's file, by folder identity: an absolute path ending in either fixed store tail,
  * since the record names the pre-move file, whose folder is this store's root by isSameFolder. The
- * marker's free-form folder is never used to build a path. Sprint 112's user-key heal trusts the path
- * this writes, so migrate must not be a way to point a record at another store.
+ * marker's free-form folder is never used to build a path, so migrate is never a way to point a record
+ * at another store. (A user-key heal that would trust this path was weighed and not built: decision 1921.)
  */
 export async function finishDashboardPath(
   input: PathStepInput,

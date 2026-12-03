@@ -4,7 +4,7 @@
 import fs from 'fs';
 import path from 'path';
 import Database from 'better-sqlite3';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { LEGACY } from '../intelligence/legacy-compat';
 import {
   cutoverSeams,
@@ -13,6 +13,7 @@ import {
   pendingAfterCommit,
   PENDING,
   release,
+  replaceWhole,
   writeMigrationState,
   type Journal,
 } from './migrate-state';
@@ -25,12 +26,18 @@ import {
   liveBackstop,
   planIgnores,
   recordIgnoreEdit,
-  restoreTwins,
-  shown,
   visibleToGit,
-  writeTwins,
-  type WrittenTwins,
 } from './migrate-ignore';
+import { restoreTwins, shown, writeTwins, type WrittenTwins } from './migrate-twins';
+import {
+  attribute,
+  checkAfter,
+  checkBefore,
+  checkNotes,
+  checkRefusal,
+  refusalHead,
+  renameBack,
+} from './migrate-check';
 
 export {
   cutoverSeams,
@@ -69,10 +76,18 @@ export interface MovedRecord {
   readonly left: string[];
 }
 
+export interface MoveOptions {
+  /** s114-m06: the caller's working folder, where the check's second pair asks git. */
+  readonly cwd?: string;
+  /** s114-m06: one line before each snapshot of git's answers. */
+  readonly progress?: (line: string) => void;
+}
+
 export function moveRecord(
   root: string,
   checkProcesses = true,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  options: MoveOptions = {}
 ): MovedRecord {
   const source = path.join(root, LEGACY.recordDirectory);
   const destination = path.join(root, 'rbook');
@@ -102,6 +117,16 @@ export function moveRecord(
   if (checkProcesses) assertNoRecordProcesses(scope());
   // s109-m01: git's answers come before any write; a git that cannot run in a work tree refuses.
   const ignores = planIgnores(root, env);
+  // s114-m06: git's own answers before any write, compared after both renames; a failure refuses.
+  const check = checkBefore({
+    root,
+    folder: ignores.folder,
+    env,
+    cwd: options.cwd ?? process.cwd(),
+    top: ignores.git?.top,
+    progress: options.progress,
+  });
+  cutoverSeams.atCheck('before');
   fs.mkdirSync(lock);
   writeMigrationState(path.join(lock, 'owner.json'), { pid: process.pid });
   let journal: Journal | undefined;
@@ -116,7 +141,7 @@ export function moveRecord(
   let switched = false;
   let twins: WrittenTwins[] = [];
   const backupRelative = path.join('db', 'snapshots', `pre-migrate-${randomUUID()}.sqlite`);
-  const left = [...ignores.left];
+  const left = [...ignores.left, ...checkNotes(check, root)];
   try {
     if (checkProcesses) assertNoRecordProcesses(scope());
     assertNoOpenFiles(source, undefined, { refuseSlowWarnings: true });
@@ -161,6 +186,9 @@ export function moveRecord(
     // s109-m01: never written through a link, which git does not read as a .gitignore.
     const edited = !ignoreStat?.isSymbolicLink();
     const original = ignoreStat && edited ? fs.readFileSync(ignore) : null;
+    const edit = edited
+      ? recordIgnoreEdit(original?.toString('latin1') ?? '', ignores.trackedSnapshots)
+      : null;
     journal = {
       pid: process.pid,
       source,
@@ -169,6 +197,14 @@ export function moveRecord(
       ...(original ? { originalIgnoreBytes: original.toString('base64') } : {}),
       ignoreEdited: edited,
       ignoreMode: ignoreStat && edited ? ignoreStat.mode & 0o7777 : 0o644,
+      // s114-m06: what migrate writes, so rollback puts the old bytes back only over its own edit.
+      ...(edit !== null
+        ? {
+            writtenIgnoreSha256: createHash('sha256')
+              .update(Buffer.from(edit, 'latin1'))
+              .digest('hex'),
+          }
+        : {}),
       backup: path.join(destination, backupRelative),
       journalMode,
       folder: ignores.folder,
@@ -176,12 +212,8 @@ export function moveRecord(
       phase: 'prepared',
     };
     writeMigrationState(file, journal);
-    if (edited) {
-      fs.writeFileSync(
-        ignore,
-        recordIgnoreEdit(original?.toString('latin1') ?? '', ignores.trackedSnapshots),
-        'latin1'
-      );
+    if (edit !== null) {
+      replaceWhole(ignore, Buffer.from(edit, 'latin1'), journal.ignoreMode);
       left.push(
         `${path.join(destination, '.gitignore')}: migrate added its store and backup lines.`
       );
@@ -208,10 +240,46 @@ export function moveRecord(
     fs.renameSync(source, destination);
     writeMigrationState(file, { ...journal, phase: 'database' });
     journal.phase = 'database';
+    cutoverSeams.atCheck('between renames');
     fs.renameSync(
       path.join(destination, 'db', LEGACY.databaseFile),
       path.join(destination, 'db', 'rbook.sqlite')
     );
+    cutoverSeams.atCheck('renamed');
+    // s114-m06: A, with the lock held; on a difference the record goes back, the journal says
+    // prepared, and the existing catch runs rollback's nothing-renamed path and the twin restore.
+    const after = checkAfter(check, options.progress);
+    if (after.found.length) {
+      const reason = refusalHead(check, after.found);
+      // Back to the spelling the move found on disk, so a record spelled CMOS stays CMOS.
+      renameBack(path.join(root, ignores.folder), destination, reason);
+      try {
+        writeMigrationState(file, { ...journal, phase: 'prepared' });
+      } catch (error) {
+        // Rollback then runs at phase database, with its open-file check; the reason is kept.
+        throw new Error(
+          `${reason} migrate renamed the record back but could not record that it had (${(error as Error).message}); nothing was moved.`
+        );
+      }
+      journal.phase = 'prepared';
+      cutoverSeams.atCheck('prepared');
+      // Only the attribution is lost if the third snapshot cannot be taken (critic A, round 1, finding 5).
+      let attribution: ReturnType<typeof attribute> = null;
+      try {
+        attribution = attribute(check, options.progress);
+      } catch {
+        attribution = null;
+      }
+      throw new Error(checkRefusal(check, after.found, attribution));
+    }
+    left.push(...after.notes);
+    // A file written under the old path during the move makes that folder again, which git's answers
+    // do not show (the plan admits it); it is named, since the next move would refuse over it (critic
+    // A, round 1, finding 3; critic B, finding 5).
+    if (fs.lstatSync(source, { throwIfNoEntry: false }))
+      left.push(
+        `${source} appeared during the move, likely written by an agent session still using the old path, and stays beside the record at ${destination}: put its files into the record folder, then remove it.`
+      );
     letGo();
     // s109-m01: after both renames a store that cannot go back to WAL commits the move and says so;
     // a completed move is never rolled back for it.
@@ -236,7 +304,7 @@ export function moveRecord(
       );
       return folder
         ? [
-            `The attempt left a backup, ${path.join(root, folder, backupRelative)}; it may be deleted once the record has moved.${
+            `The attempt left a backup, ${path.join(root, folder, backupRelative)}; it may be deleted once the record has moved, and each refused attempt leaves another.${
               visibleToGit(ignores, `${folder}/${backupRelative}`)
                 ? ' git can see it, so git add -A would commit a copy of the record: delete it, or ignore db/snapshots/, before you commit.'
                 : ''
@@ -249,8 +317,21 @@ export function moveRecord(
       try {
         notes = rollback(root, journal);
       } catch (recovery) {
+        // s114-m06: the twins stay with a record that may not move, and no later run removes them.
+        const lines = ignores.chain
+          .filter((link) => twins.some((written) => written.file === link.file))
+          .flatMap((link) => link.added.map(shown));
+        const residue = lines.length
+          ? [
+              `${twins.map((written) => written.file).join(', ')} keep${twins.length === 1 ? 's' : ''} the rbook/ lines migrate added (${lines.join(', ')}), which only a moved record needs: remove them if the record stays in ${ignores.folder}/, since no later run does.`,
+            ]
+          : [];
         throw new Error(
-          [`${message}; recovery failed: ${(recovery as Error).message}`, ...named()].join(' ')
+          [
+            `${message}; recovery failed: ${(recovery as Error).message}`,
+            ...residue,
+            ...named(),
+          ].join(' ')
         );
       }
       // The folder is back where it was, so its twins match nothing; they go too, unless edited since.

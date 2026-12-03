@@ -6,7 +6,9 @@
  * Grounding (rbook/research/2026-10-strategy/retrieval-natural-labels.md): 46% of the rows later
  * records cite were no longer active when cited, and the active-only filter ran AFTER both arms had
  * filled their candidate pools, so 26-33% of searches came back short. The keyword arm read only
- * the first 10 distinct query words. Each test below fails on the pre-m07 retriever.
+ * the first 10 distinct query words. Each s92-m07 test below fails on the pre-m07 retriever. The
+ * two s114-m01 tests in the R2 block guard the rule that a word no record contains takes no slot:
+ * the first fails on 4.15.0, and the second fails if an all-absent query ever throws.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
@@ -107,23 +109,34 @@ describe('R2: the keyword arm keeps the rarest query keywords up to the cap', ()
     expect(results.map((r) => r.id)).toContain(target);
   });
 
-  it(`uses the ${FTS_MAX_KEYWORDS} rarest keywords even when a rare word comes after the cap`, async () => {
+  it(`gives none of the ${FTS_MAX_KEYWORDS} keyword slots to a word no record contains`, async () => {
     expect(FTS_MAX_KEYWORDS).toBe(64);
     const rare = decision('Keep the compass in the release toolbox.');
     const common = [
       decision('Archive the telemetry buckets nightly.'),
       decision('Keep telemetry for the active dashboard.'),
     ];
-    // 63 zero-frequency terms leave one slot. Compass occurs in one document and telemetry in two.
-    const query = `${filler(63, 'qqz')} telemetry compass`;
+    // Seventy words that occur in no record, then the two that do. 4.15.0 counted an absent word
+    // as the rarest, so absent words took all 64 slots and this query found nothing (s114-m01):
+    // a long mission text in a small record lost the records it named.
+    const query = `${filler(70, 'qqz')} telemetry compass`;
 
     const ids = (
       await new HybridRetriever(client, { embedder: noEmbedder }).search(query, {
         types: ['decision'],
       })
     ).map((r) => r.id);
-    expect(ids).toContain(rare);
-    for (const id of common) expect(ids).not.toContain(id);
+    expect(ids.sort()).toEqual([rare, ...common].sort());
+  });
+
+  it('returns nothing from the keyword arm when no query word occurs in any record', async () => {
+    decision('Keep the compass in the release toolbox.');
+
+    const results = await new HybridRetriever(client, { embedder: noEmbedder }).search(
+      filler(70, 'qqz'),
+      { types: ['decision'] }
+    );
+    expect(results).toEqual([]);
   });
 });
 

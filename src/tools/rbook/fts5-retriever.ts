@@ -183,8 +183,12 @@ export const DEFAULT_RECENCY_WEIGHT = 0.5;
 /** Default number of results to return. */
 const DEFAULT_LIMIT = 5;
 
-/** FTS5 candidate pool multiplier before score filtering. */
-const CANDIDATE_POOL_MULTIPLIER = 10;
+/**
+ * FTS5 candidate pool multiplier before score filtering. s114-m01: five times the limit. At ten
+ * times, with keyword slots only for terms that occur, one store lost top-five recall against the
+ * build before sprint 113 (the per-store guard refused it); five times passed every guard.
+ */
+const CANDIDATE_POOL_MULTIPLIER = 5;
 
 /** Vector pool width is independent of keyword tuning. */
 const VECTOR_CANDIDATE_POOL_MULTIPLIER = 5;
@@ -801,20 +805,34 @@ export class HybridRetriever implements IAsyncRetriever {
     let phrases: string[];
     const selection = keywordTuning?.keywordSelection ?? DEFAULT_KEYWORD_SELECTION;
     if (selection === 'rarest' && keywords.length > cap) {
-      // Match the quoted phrases SQLite will rank, including multi-token forms like rain-proof.
-      // Count documents in this FTS table, including zero counts. Ties keep query order.
-      const rarest = this.client.getMany<{ phrase: string }>(
-        `SELECT terms.value AS phrase FROM json_each(?) AS terms
-         ORDER BY (SELECT COUNT(*) FROM ${ftsTable} WHERE ${ftsTable} MATCH terms.value),
-                  CAST(terms.key AS INTEGER)
-         LIMIT ?`,
-        [JSON.stringify(keywords.map(quote)), cap]
+      // Count the documents each quoted phrase matches in this FTS table, as SQLite will rank it
+      // (a multi-token form like rain-proof counts as its phrase). s114-m01: a term no document
+      // holds takes no slot. Counted as the rarest, absent words took most of the slots of a long
+      // query, most often in a small table, and the query lost the records it named. The slots go
+      // to the rarest terms that occur, ties in query order.
+      const quoted = keywords.map(quote);
+      const counted = this.client.getMany<{ phrase: string; position: number; documents: number }>(
+        `SELECT terms.value AS phrase, CAST(terms.key AS INTEGER) AS position,
+                (SELECT COUNT(*) FROM ${ftsTable} WHERE ${ftsTable} MATCH terms.value) AS documents
+         FROM json_each(?) AS terms`,
+        [JSON.stringify(quoted)]
       );
-      if (!rarest.success || rarest.data?.length !== cap)
+      // Fewer occurring terms than the cap is a legal answer, so the read is checked against the
+      // query: one counted row per term, or an uncounted term would pass for an absent one.
+      if (
+        !counted.success ||
+        counted.data?.length !== quoted.length ||
+        counted.data.some(({ documents }) => !Number.isSafeInteger(documents) || documents < 0)
+      )
         throw new Error(
-          `FTS5 document frequency read failed for ${ftsTable}: ${rarest.error?.code ?? 'incomplete ranks'}`
+          `FTS5 document frequency read failed for ${ftsTable}: ${counted.error?.code ?? 'incomplete counts'}`
         );
-      phrases = rarest.data.map(({ phrase }) => phrase);
+      phrases = counted.data
+        .filter(({ documents }) => documents > 0)
+        .sort((a, b) => a.documents - b.documents || a.position - b.position)
+        .slice(0, cap)
+        .map(({ phrase }) => phrase);
+      if (phrases.length === 0) return [];
     } else {
       phrases = keywords.slice(0, cap).map(quote);
     }

@@ -23,6 +23,7 @@
  */
 
 import { getSetting } from '../intelligence/legacy-compat';
+import { CredentialFileUnreadableError } from '../intelligence/credential-file';
 import { DashboardClient } from '../tools/rbook/dashboard-client';
 import type { RegisterProjectResult } from '../tools/rbook/dashboard-client';
 import { withClientAsync } from '../tools/rbook/client';
@@ -222,6 +223,8 @@ export type ProjectKeyRecoveryStatus =
    * and the dashboard-side response shape is unverified from this repo.
    */
   | { kind: 'recovered'; record: ProjectKeyRecord; revokedKeyIds: string[] | undefined }
+  /** s114-m08: reasonbook.ai issued a key the credentials file, broken after its check, could not take. */
+  | { kind: 'issued-not-saved'; error: CredentialFileUnreadableError }
   | { kind: 'no-op-already-present' }
   /**
    * s86-m06 — now UNREACHABLE from both callers: each classifies attribution via
@@ -252,6 +255,16 @@ export async function recoverProjectKey(
     return { kind: 'missing-parent-key-id' };
   }
 
+  // s114-m08: an unusable credentials file reads as holding no key, so the reissue below would issue
+  // one (and revoke the old) that the write after it refuses; it is refused before the request.
+  try {
+    await store.assertWritable();
+  } catch (error) {
+    if (error instanceof CredentialFileUnreadableError)
+      return { kind: 'reissue-failed', error: `${error.message} No key was reissued.` };
+    throw error;
+  }
+
   const result = await options.client.reissueProjectKey(options.projectId);
   if (!result.success || !result.data) {
     return {
@@ -269,7 +282,14 @@ export async function recoverProjectKey(
     issuedAt: now,
     lastUsedAt: now,
   };
-  await store.upsertProjectKey(options.projectRoot, record);
+  try {
+    await store.upsertProjectKey(options.projectRoot, record);
+  } catch (error) {
+    // s114-m08 (critic round 1): the file broke after the check; name the key that was issued.
+    if (error instanceof CredentialFileUnreadableError)
+      return { kind: 'issued-not-saved', error: error.withIssuedKey(record.keyId) };
+    throw error;
+  }
   return {
     kind: 'recovered',
     record,
@@ -525,6 +545,8 @@ export async function runStartupProjectKeyRecovery(
         status: 'error',
         message: `reissue failed: ${result.error}`,
       };
+    case 'issued-not-saved':
+      return { checked: true, status: 'error', message: result.error.message };
   }
 }
 
@@ -625,6 +647,18 @@ export async function runStartupCredentialCheck(
 
   const userKeys = await store.listUserScopedKeys();
   const count = Object.keys(userKeys).length;
+
+  // s114-m08: a file that cannot be used reads as holding no keys; the warning names it.
+  const unusable = count === 0 ? await store.unusableFile() : null;
+  if (unusable) {
+    writer(`[WARN] reasonbook: ${unusable.message}\n`);
+    return {
+      status: 'empty-credential-store',
+      warned: true,
+      userScopedKeyCount: 0,
+      dashboardConfigured,
+    };
+  }
 
   if (count === 0) {
     if (dashboardConfigured) {

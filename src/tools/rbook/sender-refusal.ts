@@ -15,6 +15,36 @@ function senderEvidenceMessage(error: SenderResolutionError, evidence: string): 
   return `${error.message} Resolution evidence: ${evidence}`;
 }
 
+// s114-m08 (next step 952): a refused address heal's reason, as sender-context.ts words it around
+// project-identity.ts's addressNotStored, and address-rule.ts's verdict for a held address.
+const HEAL_REFUSED =
+  /^project_identity\.rbook_address is empty or rbook:\/\/unknown\/\*\. The project address (\S+) was not stored: ([\s\S]+?)\. The project keeps an empty address until one that passes is set: rbook_context\(/;
+const HELD =
+  /^the registered project at ([\s\S]+) already holds it, and two projects with one address make every lookup of it fail$/;
+
+/**
+ * The refusal for a store whose address heal was refused, told once with its cause before any path,
+ * so the dispatch's 512-character bound keeps why; the remedy names the store as its suggestion.
+ */
+function refusedAddressHeal(
+  error: SenderResolutionError,
+  reason: string,
+  projectRoot: string
+): RbookToolError | null {
+  const parts = HEAL_REFUSED.exec(reason);
+  if (!parts) return null;
+  const [, address, why] = parts;
+  const held = HELD.exec(why);
+  const cause = held
+    ? `Another registered project already holds this project's address, ${address}: the project at ${held[1]}, and two projects with one address make every lookup of it fail.`
+    : `This project's address ${address} was not stored: ${why}.`;
+  return {
+    code: error.code,
+    message: `${cause} The call does not fall back to another project.`,
+    suggestion: `Set an address that passes with rbook_context(action="update", contextType="project_identity", projectRoot=${JSON.stringify(projectRoot)}, fieldUpdates=[{path: "rbook_address", value: "rbook://<owner>/<project>"}]).`,
+  };
+}
+
 function isDatabaseFailure(reason: string): boolean {
   return reason === 'failed to open Reasonbook database' || reason.startsWith('DB read error:');
 }
@@ -68,6 +98,9 @@ async function classifyConcreteSenderCandidate(
       );
     }
   }
+
+  const heal = projectRoot ? refusedAddressHeal(error, reason, projectRoot) : null;
+  if (heal) return heal;
 
   return RbookErrors.senderUnresolvable(senderEvidenceMessage(error, reason), error.code);
 }

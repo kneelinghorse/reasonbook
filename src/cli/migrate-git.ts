@@ -6,8 +6,11 @@ import path from 'path';
 import { spawnSync } from 'child_process';
 import { LEGACY } from '../intelligence/legacy-compat';
 
-/** The variables that point git at another repository; migrate's git reads the folder it runs in. */
-const LOCATION = [
+/**
+ * The variables that point git at another repository; migrate's git reads the folder it runs in.
+ * Any of them set adds the check's second pair, in the caller's environment (s114-m06).
+ */
+export const LOCATION = [
   'GIT_DIR',
   'GIT_WORK_TREE',
   'GIT_INDEX_FILE',
@@ -22,11 +25,13 @@ const LOCATION = [
 /**
  * The environment migrate's git runs in: the live one, so its config and default excludes file are
  * the repository's own (round 8, note 2), less any variable naming another repository. With no PATH,
- * as in a test's environment, git is found on this process's PATH.
+ * as in a test's environment, git is found on this process's PATH. s114-m06: less GIT_CONFIG too,
+ * which made every config read see one file (probe M, N5) and the dry run write its settings there.
  */
 export function gitEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...env, GIT_OPTIONAL_LOCKS: '0' };
   for (const name of LOCATION) delete out[name];
+  delete out.GIT_CONFIG;
   if (out.PATH === undefined && process.env.PATH !== undefined) out.PATH = process.env.PATH;
   return out;
 }

@@ -505,3 +505,92 @@ describe("a renamed project's old address is refused, naming the new one (R, tas
     ).toEqual({ projectRoot: current });
   });
 });
+
+describe('s114-m08 (next step 952): a dispatched send keeps why the address was not stored', () => {
+  // Probe O, at 03b3d7a5: the dispatched message was cut to 160 JSON characters before "already
+  // holds it", and unbounded it said the reason twice in 1,284 characters.
+  it.each([
+    ['a normal root', 'widget'],
+    ['a 200-character root', path.join('a'.repeat(64), 'b'.repeat(64), 'widget')],
+  ])('reads "already holds" from the dispatched answer at %s', async (_case, name) => {
+    await store('holder', { address: 'rbook://derek/widget' });
+    const root = await store(name, { slug: 'widget', projectName: 'Widget' });
+    if (name !== 'widget') expect(root.length).toBeGreaterThanOrEqual(200);
+    sql(root, "DELETE FROM contexts WHERE id = 'project_identity'");
+    sql(
+      root,
+      "INSERT OR REPLACE INTO metadata (key, value) VALUES ('dashboard_project_id', '0f5f04b2-7e66-4390-a492-c2f5f8f1757f')"
+    );
+    const answer = await call('rbook_message', {
+      action: 'send',
+      targetAddress: 'rbook://derek/holder',
+      type: 'question',
+      summary: 'A send the refused heal stops',
+      projectRoot: root,
+    });
+    expect(answer.success).toBe(false);
+    expect(answer.error?.code).toBe('SENDER_UNRESOLVABLE');
+    expect(answer.error?.message).toContain('already holds');
+    expect(answer.error?.message).toContain('rbook://derek/widget');
+    expect(answer.error?.message).not.toContain('[truncated');
+    expect(answer.error?.suggestion).toContain(
+      'rbook_context(action="update", contextType="project_identity"'
+    );
+    expect(answer.error?.suggestion).not.toContain('Pass projectRoot explicitly');
+    // Said once, and whole: the reason used to appear twice, then be cut.
+    expect(answer.error!.message.split('already holds').length).toBe(2);
+    expect(JSON.stringify(answer.error!.message).length).toBeLessThanOrEqual(512);
+    expect(answer.error?.suggestion).toContain(`projectRoot=${JSON.stringify(root)}`);
+  });
+
+  it("keeps the cause in the cut preview when the holder's own path is long", async () => {
+    // The fixed clause comes before any path: a holder path of 400 characters pushes the message
+    // past the bound, and the dispatch's preview keeps only its opening.
+    const deep = path.join('h'.repeat(130), 'h'.repeat(130), 'h'.repeat(130), 'holder');
+    const holderRoot = await store(deep, {
+      address: 'rbook://derek/widget',
+      projectName: 'Holder',
+    });
+    expect(holderRoot.length).toBeGreaterThan(400);
+    const root = await store('widget', { slug: 'widget', projectName: 'Widget' });
+    sql(root, "DELETE FROM contexts WHERE id = 'project_identity'");
+    sql(
+      root,
+      "INSERT OR REPLACE INTO metadata (key, value) VALUES ('dashboard_project_id', '0f5f04b2-7e66-4390-a492-c2f5f8f1757f')"
+    );
+    const answer = await call('rbook_message', {
+      action: 'send',
+      targetAddress: 'rbook://derek/holder',
+      type: 'question',
+      summary: 'A send the refused heal stops',
+      projectRoot: root,
+    });
+    expect(answer.error?.message).toContain('[truncated');
+    expect(answer.error?.message).toContain('already holds');
+  });
+
+  it('leads with the cause when the rule refuses the address for another reason', async () => {
+    const root = await store('dotted', {
+      address: '',
+      slug: 'placeholder',
+      projectName: 'aquex.ai',
+    });
+    sql(root, "DELETE FROM metadata WHERE key = 'dashboard_slug'");
+    sql(
+      root,
+      "INSERT OR REPLACE INTO metadata (key, value) VALUES ('dashboard_project_id', '0f5f04b2-7e66-4390-a492-c2f5f8f1757f')"
+    );
+    const answer = await call('rbook_message', {
+      action: 'send',
+      targetAddress: 'rbook://derek/holder',
+      type: 'question',
+      summary: 'A send the refused heal stops',
+      projectRoot: root,
+    });
+    expect(answer.error?.code).toBe('SENDER_UNRESOLVABLE');
+    expect(answer.error?.message).toMatch(
+      /^This project's address rbook:\/\/derek\/aquex\.ai was not stored: .*not a dashboard slug/
+    );
+    expect(answer.error?.suggestion).toContain('rbook_context(action="update"');
+  });
+});

@@ -12,6 +12,7 @@ import { backfillUnknownRbookAddress } from './project-identity';
 import { checkWrite } from './write-guard';
 import { captureRegisterResponse } from '../../auth/project-key-capture';
 import type { KeySource } from '../../intelligence/credential-store';
+import { registrationRefusal, storeReadFailure } from './registration-checks';
 import { withUploadSnapshot, uploadLog as log } from './dashboard-upload';
 
 interface CheckResult {
@@ -50,7 +51,8 @@ export async function markRegistered(projectRoot: string | undefined): Promise<s
   const warnings: string[] = [];
   let saved = false;
   try {
-    await withClientAsync(
+    // s114-m07 (next step 937, W2): a store that cannot be opened says so.
+    const opened = await withClientAsync(
       async (client) => {
         checkWrite(
           client.execute(
@@ -67,6 +69,7 @@ export async function markRegistered(projectRoot: string | undefined): Promise<s
       },
       { projectRoot }
     );
+    if (!opened.success) warnings.push(opened.error?.message ?? 'the store could not be opened');
   } catch (error) {
     warnings.push(error instanceof Error ? error.message : String(error));
   }
@@ -125,10 +128,14 @@ export async function checkAndRegister(
           const registration = client.getOne<{ value: string }>(
             "SELECT value FROM metadata WHERE key = 'dashboard_registered'"
           );
-          if (!registration.success)
-            throw new Error(
-              registration.error?.message ?? 'Could not read dashboard registration.'
+          if (!registration.success) {
+            captured.error = storeReadFailure(
+              client.path,
+              'its dashboard registration',
+              registration.error?.message
             );
+            return createSuccess(undefined);
+          }
           if (registration.data?.value !== 'true') return createSuccess(undefined);
         }
 
@@ -168,8 +175,14 @@ export async function checkAndRegister(
         const regResult = client.getOne<{ value: string }>(
           `SELECT value FROM metadata WHERE key = 'dashboard_registered'`
         );
-        if (!regResult.success)
-          throw new Error(regResult.error?.message ?? 'Could not read dashboard registration.');
+        if (!regResult.success) {
+          captured.error = storeReadFailure(
+            client.path,
+            'its dashboard registration',
+            regResult.error?.message
+          );
+          return createSuccess(undefined);
+        }
         // s109-m04 (#907; settled item 12): the listing names this store's id as this account's own,
         // under the store's name, with its owner confirmed, so the store is registered and takes the
         // registered path instead of sending a registration, which the dashboard refuses for a
@@ -245,33 +258,23 @@ export async function checkAndRegister(
         const priorId = client.getOne<{ value: string }>(
           "SELECT value FROM metadata WHERE key = 'dashboard_project_id'"
         );
-        if (!priorId.success)
-          throw new Error(priorId.error?.message ?? 'Could not read the dashboard project id.');
-        if (priorId.data?.value) {
-          const owned = await dashClient.listOwnedProjects();
-          if (!owned.success || !owned.data) {
-            captured.error =
-              owned.error ?? RbookErrors.dashboardError('The owned-project listing had no data.');
-            return createSuccess(undefined);
-          }
-          const existing = owned.data.projects.find(
-            (project) => project.id === priorId.data!.value
+        if (!priorId.success) {
+          captured.error = storeReadFailure(
+            client.path,
+            'its dashboard project id',
+            priorId.error?.message
           );
-          if (existing) {
-            const folder = projectRoot ?? '<project folder>';
-            const heal = `Close again with this folder's project key for "${existing.name}".`;
-            captured.error = {
-              code: 'DASHBOARD_PROJECT_ALREADY_EXISTS',
-              message: `Registration refused: reasonbook.ai already lists this store's dashboard id as "${existing.name}" (${existing.slug}). Creating another project would duplicate its record. Nothing was uploaded.`,
-              suggestion:
-                (listedAsOwned && listedName === existing.name.trim()
-                  ? heal
-                  : `If this store is "${existing.name}", restore that name with rbook_project(action="init", projectRoot="${folder}", projectName="${existing.name}"), or use reasonbook rename with --slug ${existing.slug}. ${heal}`) +
-                ' If the record is archived, restore it on reasonbook.ai first, or delete it there to register anew.',
-            };
-            log(captured.error.message);
-            return createSuccess(undefined);
-          }
+          return createSuccess(undefined);
+        }
+        // A blank id is no id, as owner-resolution.ts and dashboard-upload-auth.ts read it.
+        const storedId = priorId.data?.value?.trim();
+        // s114-m07 and s114-m08: the owned-id refusal, the first registration's owner guard and the
+        // credentials file a user key's capture writes, checked before anything is sent.
+        const refused = await registrationRefusal(client, dashClient, storedId, projectRoot);
+        if (refused) {
+          captured.error = refused;
+          log(refused.message);
+          return createSuccess(undefined);
         }
 
         const sqlitePath = client.path;
@@ -347,7 +350,7 @@ export async function checkAndRegister(
               }
             } catch (err) {
               const msg = err instanceof Error ? err.message : String(err);
-              log(`Project-key capture failed: ${msg}`);
+              log(`Project-key capture failed for keyId=${result.data.keyId}: ${msg}`);
             }
           }
         } else if (!result.success) {

@@ -9,6 +9,8 @@ const { createSlice, sha, timeMs } = require('./retrieval-quality-fixture');
 const { buildLabels } = require('./build-retrieval-labels');
 const { ageBands, surfaces } = require('./recall-quality-report');
 const { measureAnswers } = require('./recall-quality-answers');
+const { measureCells, replayCaveats } = require('./recall-quality-cells');
+const { untilCutoff, v2Labels } = require('./recall-quality-labels');
 
 const typedIds = (rows) => rows.map(({ type, id }) => `${type === 'learning' ? 'l' : 'd'}:${id}`);
 const decisionIds = (rows) => rows.map(({ id }) => `d:${id}`);
@@ -143,7 +145,16 @@ function observation(id, half, positives, retrieved, ageOf, reciprocal = false) 
   };
 }
 
-async function measureRetrieval(source, corpus, labels) {
+/** Rows of the target type a default search could return from a filled slice: the guards' size. */
+function eligibleRows(slice, type) {
+  const table = type === 'decision' ? 'strategic_decisions' : 'learnings';
+  return slice.db
+    .prepare(`SELECT COUNT(*) FROM ${table} WHERE status IS NULL OR status <> 'superseded'`)
+    .pluck()
+    .get();
+}
+
+async function measureRetrieval(source, corpus, labels, shard = { index: 0, count: 1 }) {
   const recall = Object.fromEntries(surfaces.map((key) => [key, []]));
   const queryTimes = Object.fromEntries(surfaces.map((key) => [key, []]));
   const times = new Map([
@@ -172,22 +183,27 @@ async function measureRetrieval(source, corpus, labels) {
       )
     );
   try {
-    for (const query of labels.queries) {
+    for (const [order, query] of labels.queries.entries()) {
+      // A shard scores every count-th query. `order` lets the driver merge shards back into the
+      // unsharded sequence, which the seeded bootstrap's figures depend on.
+      if (order % shard.count !== shard.index) continue;
       slice.fill(query);
       Date.now = () => query.cutoff;
       const half = labelHalf(corpus.projectId, query);
       const ageOf = (id) => ageBand((query.cutoff - times.get(id)) / dayMs);
       const add = (surface, type, positives, retrieved, reciprocal) =>
-        recall[surface].push(
-          observation(
+        recall[surface].push({
+          ...observation(
             JSON.stringify([query.id, type]),
             half,
             positives,
             retrieved,
             ageOf,
             reciprocal
-          )
-        );
+          ),
+          order,
+          ...(surface.startsWith('search') ? { eligibleRows: eligibleRows(slice, type) } : {}),
+        });
       const decisions = query.positiveIds.filter((id) => id.startsWith('d:'));
       if (query.kind === 'mission') {
         if (decisions.length) {
@@ -287,11 +303,26 @@ function measureHookDeadline(build, file, prompts) {
 }
 
 async function measureStore(input) {
-  const { store, builds, measuredAt, hookSamples } = input;
+  const {
+    store,
+    builds,
+    measuredAt,
+    hookSamples,
+    cutoff,
+    clock,
+    shard = { index: 0, count: 1 },
+  } = input;
   const sources = Object.fromEntries(
     Object.entries(builds).map(([side, build]) => [side, loadBuild(build.root)])
   );
-  const labels = fixedLabels(store.corpus, sources.baseline);
+  const corpus = untilCutoff(store.corpus, cutoff ? Date.parse(cutoff) : NaN);
+  const labels = fixedLabels(corpus, sources.baseline);
+  const v2 = v2Labels(corpus, sources.baseline, labels, fixedLabels);
+  // The answer checks read the store as staged, so a cut-off does not cut what they are given.
+  const staged = cutoff ? fixedLabels(store.corpus, sources.baseline) : labels;
+  // The close clock is the driver's: the measurement time, or the cut-off of a reproduction.
+  const clockMs = Date.parse(clock);
+  const { citationCandidates } = sources.baseline.moduleAt('tools/rbook/decision-citations');
   const promptTexts = labels.queries
     .filter(
       (query) => query.kind !== 'mission' && query.positiveIds.some((id) => id.startsWith('d:'))
@@ -311,24 +342,33 @@ async function measureStore(input) {
       unknownTargetQueries: labels.unknownTargetQueries,
       unknownTargetUnits: labels.unknownTargetUnits,
     },
+    v2: {
+      rule: v2.rule,
+      counts: v2.counts,
+      replayCaveats: replayCaveats(corpus, v2.queries, citationCandidates, labels.queries),
+    },
   };
   for (const [side, build] of Object.entries(builds)) {
+    const source = sources[side];
+    stage = `${side}-ranking`;
+    const retrieval = await measureRetrieval(source, corpus, labels, shard);
+    stage = `${side}-cells`;
+    const cells = await measureCells(source, corpus, v2.queries, { clockMs, shard });
+    results[side] = { ...retrieval, cells, hookTimes: null, answers: null };
+    // The answer checks and the hook timing read the whole store once, in the first shard.
+    if (shard.index !== 0) continue;
     const file = path.join(process.cwd(), side, 'rbook/db/rbook.sqlite');
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.copyFileSync(store.file, file);
     fs.chmodSync(file, 0o600);
-    const source = sources[side];
-    stage = `${side}-ranking`;
-    const retrieval = await measureRetrieval(source, store.corpus, labels);
     stage = `${side}-answers`;
-    const answers = await measureAnswers(source, file, store.corpus, labels, measuredAt);
+    results[side].answers = await measureAnswers(source, file, store.corpus, staged, measuredAt);
     stage = `${side}-hook-timing`;
     const timingFile = path.join(process.cwd(), side + '-timing', 'rbook/db/rbook.sqlite');
     fs.mkdirSync(path.dirname(timingFile), { recursive: true });
     fs.copyFileSync(store.file, timingFile);
     fs.chmodSync(timingFile, 0o600);
-    const hookTimes = measureHookDeadline(build, timingFile, prompts);
-    results[side] = { ...retrieval, hookTimes, answers };
+    results[side].hookTimes = measureHookDeadline(build, timingFile, prompts);
   }
   return results;
 }
@@ -349,4 +389,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { ageBand, fixedLabels, labelHalf, loadBuild, observation };
+module.exports = { ageBand, eligibleRows, fixedLabels, labelHalf, loadBuild, observation };

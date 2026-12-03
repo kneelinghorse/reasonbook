@@ -2742,6 +2742,38 @@ async function main(): Promise<void> {
       (linkPreview.data?.blocked ?? []).some((line) => line.includes('holds a submodule')),
       JSON.stringify(linkPreview).slice(0, 300)
     );
+    // s114-m06: the built migrate compares git's answers before and after both renames. An excludes
+    // file in the record refuses after the rename and the record goes back; the dry run predicts it.
+    const compared = gitProject('rbook-verify-migrate-check-');
+    const ownIgnore = path.join(compared.root, LEGACY.recordDirectory, 'own.ignore');
+    fs.writeFileSync(ownIgnore, '*.bak\n');
+    fs.writeFileSync(path.join(compared.root, 'keep.bak'), 'k\n');
+    compared.git(['config', 'core.excludesFile', ownIgnore]);
+    const checkPreview = parsed(compared.run(['migrate', '--project', compared.root]).stdout) as {
+      data?: { blocked?: string[]; predicted?: string[] };
+    };
+    check(
+      "s114-m06: dist migrate's dry run predicts the refusal of an excludes file in the record",
+      (checkPreview.data?.predicted ?? []).some((line) =>
+        line.startsWith('the apply may refuse: git reads ignore rules from')
+      ),
+      JSON.stringify(checkPreview).slice(0, 300)
+    );
+    const refused = parsed(
+      compared.run(['migrate', '--apply', '--project', compared.root]).stdout
+    ) as { success?: boolean; error?: { message?: string } };
+    const reason = refused.error?.message ?? '';
+    check(
+      "s114-m06: dist migrate --apply refuses by git's answers after the rename and puts the record back",
+      refused.success === false &&
+        fs.existsSync(
+          path.join(compared.root, LEGACY.recordDirectory, 'db', LEGACY.databaseFile)
+        ) &&
+        !fs.existsSync(path.join(compared.root, 'rbook')) &&
+        (checkPreview.data?.blocked?.length !== 0 ||
+          (reason.includes("changes git's answers") && reason.includes('exposed: keep.bak'))),
+      `blocked: ${JSON.stringify(checkPreview.data?.blocked)}; ${reason.slice(0, 300)}`
+    );
   } finally {
     await h.close();
     for (const dir of tmpDirs) {

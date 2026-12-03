@@ -21,22 +21,57 @@ function readLedger(checkout) {
     : [];
 }
 
-function roadmapRow(report, entry, content, reportLink) {
-  const heading = '### Paired recall quality at close';
+const heading = '### Paired recall quality at close';
+const tables = {
+  v1: {
+    intro:
+      'This series measures cite-through from the previous close measurement onward. Cells give later same-session uses / distinct exposures (upper count including unkeyed uses) in digest, prompt and mission-start order. Search R@10 averages per-unit positive recall, with the query count in parentheses. The trend uses shared stores only.',
+    header:
+      '| Sprint and point | Measured at (UTC) | Stores (measured / registered) | Search R@10 | Claude Code cite-through | Codex cite-through | Report |',
+  },
+  v2: {
+    intro:
+      'This series uses the v2 labels (v1 citations, strict plain mentions, evidence links, supersedes links and mission objectives). The unit count is the full-text cell’s. Recall is the release build’s, with its unit count in parentheses. The real-use cell is the citing sentence with its ids blanked, at top five. The old bands are positives 30 to 90 days and over 90 days old when cited, at top ten on the full text. The replay column is the paired difference, release minus baseline, on the real-use cell at the close clock, for positives 30 to 90 days and over 90 days old at that clock, each with its unit count; replay recall itself is not comparable across closes. The guards column names each store or stratum that failed its guard, which is on v1 labels: searchR10 is top ten on the full citing text and searchR5 top five on the citing sentence. “None applied” means no store or stratum had enough units to be guarded.',
+    header:
+      '| Sprint and point | v2 units | Real-use cell | Cited 30 to 90 days old | Cited over 90 days old | Replay, paired difference | Guards |',
+  },
+};
+
+/**
+ * Add a row to the table whose header is `header`, after that table's last row. Each series
+ * writes to its own table: appending at the end of the section would put a row of one series
+ * under the other's columns. A table is its header line followed by its rule line, inside §10:
+ * the header's words quoted in prose, or the same table in another section, are not it. A missing
+ * table is added at the end of §10 with its introduction; with no row, only that is done.
+ */
+function insertRow(content, { intro, header }, row) {
   const start = content.search(/^## 10\. Measurement$/m);
   const end = content.search(/^## 11\. /m);
-  const table = content.indexOf(heading);
-  if (start < 0 || end < start || (table !== -1 && (table < start || table > end)))
-    throw new Error('Phase 3 §10 could not be located');
-  const intro = [
-    heading,
-    '',
-    'This series measures cite-through from the previous close measurement onward. Cells give later same-session uses / distinct exposures (upper count including unkeyed uses) in digest, prompt and mission-start order. Search R@10 averages per-unit positive recall, with the query count in parentheses. The trend uses shared stores only.',
-    '',
-    '| Sprint and point | Measured at (UTC) | Stores (measured / registered) | Search R@10 | Claude Code cite-through | Codex cite-through | Report |',
-    '| --- | --- | --- | --- | --- | --- | --- |',
-    '',
-  ].join('\n');
+  if (start < 0 || end < start) throw new Error('Phase 3 §10 could not be located');
+  const rule = `|${' --- |'.repeat(header.split('|').length - 2)}`;
+  const found = content.indexOf(`\n${header}\n${rule}\n`, start);
+  if (found === -1 || found > end) {
+    const section = content.slice(0, end).trimEnd();
+    const title = section.indexOf(heading, start) === -1 ? `${heading}\n\n` : '';
+    const first = row ? `${row}\n` : '';
+    return `${section}\n\n${title}${intro}\n\n${header}\n${rule}\n${first}\n${content.slice(end)}`;
+  }
+  if (!row) return content;
+  // The table is the run of lines that start with "|" from its header on.
+  let last = found + 1;
+  for (;;) {
+    const next = content.indexOf('\n', last) + 1;
+    if (next === 0 || next >= content.length || content[next] !== '|') break;
+    last = next;
+  }
+  const lineEnd = content.indexOf('\n', last);
+  const cut = lineEnd === -1 ? content.length : lineEnd;
+  return `${content.slice(0, cut)}\n${row}${content.slice(cut)}`;
+}
+
+const signed = (value) => `${value >= 0 ? '+' : '−'}${Math.abs(value).toFixed(4)}`;
+
+function roadmapRow(report, entry, content, reportLink) {
   const citeThrough = (harness) =>
     ['digest', 'prompt', 'mission']
       .map((surface) => {
@@ -44,15 +79,23 @@ function roadmapRow(report, entry, content, reportLink) {
         return count?.exposed ? `${count.used}/${count.exposed} (${count.upper})` : '—';
       })
       .join(' / ');
-  const observed = entry.searchR10.candidate;
-  const score = observed ? `${observed.mean.toFixed(4)} (${observed.units})` : 'Unavailable';
-  const row = `| ${entry.sprint} ${entry.point} | ${entry.measuredAt} | ${entry.projects.length} / ${report.registered} | ${score} | ${citeThrough('claude-code')} | ${citeThrough('codex')} | [Receipt](${reportLink}) |\n\n`;
-  return (
-    content.slice(0, end).trimEnd() +
-    (table === -1 ? `\n\n${intro}` : '\n') +
-    row +
-    content.slice(end)
-  );
+  const level = (score) => (score ? `${score.mean.toFixed(4)} (${score.units})` : 'Unavailable');
+  const receipt = `[Receipt](${reportLink})`;
+  const label = `${entry.sprint} ${entry.point}`;
+  const v1 = `| ${label} | ${entry.measuredAt} | ${entry.projects.length} / ${report.registered} | ${level(entry.searchR10.candidate)} | ${citeThrough('claude-code')} | ${citeThrough('codex')} | ${receipt} |`;
+  const { cells, oldBands, replay } = report.v2;
+  const replayCell = (band) => {
+    const { paired } = replay.byAge[band].maskedSentenceTop5;
+    return paired ? `${signed(paired.mean)} (${paired.units})` : 'Unavailable';
+  };
+  // A "|" in a store's name would end the cell.
+  const guards = report.guards.failed.length
+    ? report.guards.failed.join('; ').replaceAll('|', '\\|')
+    : report.guards.guarded
+      ? 'None failed'
+      : 'None applied';
+  const v2 = `| ${label} | ${cells.fullTop10.candidate?.units ?? 0} | ${level(cells.maskedSentenceTop5.candidate)} | ${level(oldBands['30To90Days'].fullTop10.candidate)} | ${level(oldBands.over90Days.fullTop10.candidate)} | ${replayCell('30To90Days')} / ${replayCell('over90Days')} | ${guards} |`;
+  return insertRow(insertRow(content, tables.v1, v1), tables.v2, v2);
 }
 
 function recordMeasurement(report, checkout, sprint, point, output, expectedLedger) {
@@ -122,4 +165,4 @@ function recordMeasurement(report, checkout, sprint, point, output, expectedLedg
   }
 }
 
-module.exports = { readLedger, recordMeasurement };
+module.exports = { readLedger, recordMeasurement, roadmapRow, insertRow, tables };

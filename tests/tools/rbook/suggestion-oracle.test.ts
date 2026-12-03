@@ -333,8 +333,8 @@ const SITES_BY_MISSION = {
   // call mid-move is a refusal, and so is --project-root's check).
   's95-m13': [
     'src/index.ts:1401',
-    'src/tools/rbook/rbook-message.ts:809',
-    'src/tools/rbook/sender-refusal.ts:90',
+    'src/tools/rbook/rbook-message.ts:812',
+    'src/tools/rbook/sender-refusal.ts:123',
   ],
   's94-m08': [
     'src/tools/rbook/rbook-mission-drop.ts:70',
@@ -353,7 +353,9 @@ const SITES_BY_MISSION = {
     // and five in round 3 (the import of mayHaveSynced). s109-m01: down 83 lines in migrate.ts (the
     // dry run's git refusals and twins, the retry's twins and their wait, the index step) and 62 and
     // 65 in migrate-config.ts (the registries' WAL restore and the notes naming those left out of it).
-    'src/cli/migrate.ts:322',
+    // s114-m04: down 3 in migrate.ts (the twins' note built after the index step, from git's state).
+    // s114-m06: up 37 in migrate.ts (the dry run's branch moved to migrate-dry-run.ts, two lines back for recovery's kept note).
+    'src/cli/migrate.ts:288',
     'src/cli/migrate-config.ts:218',
     'src/cli/migrate-config.ts:231',
   ],
@@ -734,11 +736,11 @@ const SITES_BY_MISSION = {
     'src/tools/rbook/rbook-db-backfill.ts:231',
     'src/tools/rbook/rbook-db-backfill.ts:241',
     'src/tools/rbook/dashboard-http-error.ts:46',
-    'src/tools/rbook/dashboard-upload-auth.ts:87',
-    'src/tools/rbook/owner-resolution.ts:166',
-    'src/tools/rbook/owner-resolution.ts:212',
-    'src/tools/rbook/owner-resolution.ts:237',
-    'src/tools/rbook/owner-resolution.ts:255',
+    'src/tools/rbook/dashboard-upload-auth.ts:88',
+    'src/tools/rbook/owner-resolution.ts:167',
+    'src/tools/rbook/owner-resolution.ts:213',
+    'src/tools/rbook/owner-resolution.ts:238',
+    'src/tools/rbook/owner-resolution.ts:256',
   ],
   // s101-m04: actionable unshared-record, never-uploaded and concurrent init refusals.
   's101-m04': [
@@ -863,8 +865,8 @@ const SITES_BY_MISSION = {
   // (the skipped-snapshot warning) and forty-five after predictCloseRefusal; src/index.ts's up
   // fourteen, its .env loader now fillFromEnvFile in legacy-compat.ts (verifier B, round 2, N1).
   's109-m04': [
-    'src/tools/rbook/checkpoint-registration.ts:226',
-    'src/tools/rbook/checkpoint-registration.ts:236',
+    'src/tools/rbook/checkpoint-registration.ts:239',
+    'src/tools/rbook/checkpoint-registration.ts:249',
   ],
   // s110-m01 (#920, #808): a request that names this project's slug refuses when the stored slug
   // cannot be read (reconcile, orphans and purge), purge refuses a derived slug /mine does not tie to
@@ -923,8 +925,38 @@ const SITES_BY_MISSION = {
     'src/tools/rbook/rbook-decisions-update.ts:128',
     'src/tools/rbook/rbook-learnings-reaffirm.ts:130',
   ],
+  // s114-m07: the registration checks' own module: a local read that fails, the owned-id refusal
+  // moved out of checkpoint-registration.ts (its remedies made true), and the first registration's
+  // owner guard (a mismatch and a /me with no user); reissue's refusal for an unflagged id. Its
+  // moves: owner-resolution.ts's sites and dashboard-upload-auth.ts's down one (an import),
+  // checkpoint-registration.ts's two remaining sites down seventeen (the read-failure folds), and
+  // rbook-auth.ts's sites down eighteen below the recorded-id reader and thirty below reissue's branch.
+  // Round 1's fold: registration-checks.ts's sites down three to eight (comments and the route held
+  // once), and rbook-auth.ts's from reissue's unflagged-id refusal down two (its comment).
+  's114-m07': [
+    'src/tools/rbook/registration-checks.ts:23',
+    'src/tools/rbook/registration-checks.ts:54',
+    'src/tools/rbook/registration-checks.ts:131',
+    'src/tools/rbook/registration-checks.ts:137',
+    'src/tools/rbook/rbook-auth.ts:923',
+  ],
+  // s114-m08: the credentials file's refusal before a key is issued (credential-file.ts), revoke's
+  // refusal of a stored row with no key id, and a refused address heal told cause first. Its moves:
+  // rbook-auth.ts's sites down 22 to 58 (the file check, the drop and the row refusal),
+  // registration-checks.ts's down four and 38 (the combined pre-registration checks),
+  // checkpoint-registration.ts's up four (those checks moved out), rbook-message.ts's down three and
+  // ten (the stored-address read), and sender-refusal.ts's down 33 (the heal's refusal).
+  's114-m08': [
+    // Critic round 1's fold: the refusal for a key issued before the file broke, naming that key.
+    'src/intelligence/credential-file.ts:106',
+    'src/intelligence/credential-file.ts:111',
+    'src/tools/rbook/rbook-auth.ts:743',
+    'src/tools/rbook/sender-refusal.ts:44',
+  ],
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 const RATIFIED_SITE_ADDS = Object.values(SITES_BY_MISSION).flat();
+/** s114-m07's sites in ledger order: the local read, the owned-id refusal, the guard's two, reissue's. */
+const S114_M07_CLASSES = ['FAULT', 'EXTERNAL', 'EXTERNAL', 'EXTERNAL', 'EXTERNAL'];
 
 /**
  * Authored sites a mission retired, named as they stood at the commit before it (file:line there).
@@ -967,6 +999,8 @@ const SITES_REMOVED_BY_MISSION = {
   's94-m06': ['src/tools/rbook/rbook-session-capture.ts:597'],
   's94-m05': ['src/tools/rbook/rbook-mission-start.ts:199'],
   's92-m03': ['src/tools/rbook/rbook-session-capture.ts:432'],
+  // s114-m07: the owned-id refusal moved to registration-checks.ts:42 (pre-edit d7b1f681).
+  's114-m07': ['src/tools/rbook/checkpoint-registration.ts:267'],
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 const RATIFIED_SITE_REMOVALS = Object.values(SITES_REMOVED_BY_MISSION).flat();
 
@@ -3150,10 +3184,16 @@ const FIRST_RUN_SITES = new Set(FIRST_RUN.map((row) => row.site));
  * fired/non-universe site is stale bookkeeping.
  */
 const EXTERNAL_RESIDUAL_REASONS: Readonly<Record<string, string>> = {
-  'src/tools/rbook/checkpoint-registration.ts:267':
+  // s114-m07: moved from checkpoint-registration.ts:267, its remedies made ones a user key can follow.
+  'src/tools/rbook/registration-checks.ts:54':
     'An owned dashboard id blocks a user-key registration during a detached close upload, including locally renamed and archived records. This synchronous router-refusal matrix does not await close uploads; registration-create-only.test.ts and registration-heal-real-store.test.ts drive the guard and retained remedy separately, granting no oracle-site or wire credit.',
+  // s114-m07: the first registration's owner guard, during a detached close upload.
+  'src/tools/rbook/registration-checks.ts:131':
+    'A store that names an owner is refused its first registration when /me names no user, during a detached close upload. This synchronous router-refusal matrix does not await close uploads; registration-create-only.test.ts drives it on a loopback double. No oracle-site credit is claimed.',
+  'src/tools/rbook/registration-checks.ts:137':
+    'A store that names an owner is refused its first registration under another account, during a detached close upload. This synchronous router-refusal matrix does not await close uploads; registration-create-only.test.ts and registration-owner-guard-real-store.test.ts drive it, the latter through an MCP close of a copy of the live store. No oracle-site credit is claimed.',
   // s109-m04 (verifier A, N2): a detached close upload's refusal, like the 404 below.
-  'src/tools/rbook/checkpoint-registration.ts:226':
+  'src/tools/rbook/checkpoint-registration.ts:239':
     'A store the listing names as owned under another name, closed with its project-scoped key, is refused by name instead of as an unregistered store, during a detached close upload. This synchronous router-refusal matrix does not await close uploads; registration-create-only.test.ts drives it with the names differing in case. No oracle-site credit is claimed.',
   'src/tools/rbook/registration-error.ts:48':
     'An old dashboard returns 404 for the create-only registration endpoint during a detached close upload. This synchronous router-refusal matrix does not await that background registration. Separate loopback/MCP-close tests confer no oracle-site credit.',
@@ -3165,7 +3205,7 @@ const EXTERNAL_RESIDUAL_REASONS: Readonly<Record<string, string>> = {
     '`validateProjectId()` has zero production callers; only direct unit tests invoke the method.',
   'src/tools/rbook/client.ts:961':
     'The second PROJECT_ID_MISMATCH arm is in the same production-unreachable `validateProjectId()` method.',
-  'src/tools/rbook/owner-resolution.ts:237':
+  'src/tools/rbook/owner-resolution.ts:238':
     'With a dashboard project id and stored owner, the earlier latest-listing guard at :166 ' +
     'already refuses a different username. Without a dashboard id, unavailable() intentionally ' +
     'omits the error property, so this constructed suggestion cannot reach a router refusal. ' +
@@ -3173,18 +3213,18 @@ const EXTERNAL_RESIDUAL_REASONS: Readonly<Record<string, string>> = {
 };
 
 const HTTP_EXTERNAL_SITES = new Set([
-  'src/tools/rbook/dashboard-upload-auth.ts:87',
-  'src/tools/rbook/owner-resolution.ts:166',
-  'src/tools/rbook/owner-resolution.ts:255',
+  'src/tools/rbook/dashboard-upload-auth.ts:88',
+  'src/tools/rbook/owner-resolution.ts:167',
+  'src/tools/rbook/owner-resolution.ts:256',
   'src/tools/rbook/rbook-db-backfill.ts:241',
   'src/tools/rbook/dashboard-client.ts:1523',
   'src/tools/rbook/rbook-db-backfill.ts:529',
   'src/tools/rbook/rbook-db-backfill.ts:628',
-  'src/tools/rbook/rbook-auth.ts:636',
-  'src/tools/rbook/rbook-auth.ts:1225',
-  'src/tools/rbook/rbook-auth.ts:1234',
-  'src/tools/rbook/rbook-auth.ts:1242',
-  'src/tools/rbook/rbook-message.ts:1168',
+  'src/tools/rbook/rbook-auth.ts:676',
+  'src/tools/rbook/rbook-auth.ts:1347',
+  'src/tools/rbook/rbook-auth.ts:1356',
+  'src/tools/rbook/rbook-auth.ts:1364',
+  'src/tools/rbook/rbook-message.ts:1179',
   'src/tools/rbook/errors.ts:427',
   'src/tools/rbook/errors.ts:443',
   'src/tools/rbook/errors.ts:462',
@@ -3195,14 +3235,18 @@ const HTTP_EXTERNAL_SITES = new Set([
 const SYNTHETIC_EXTERNAL_SITES = new Set([
   'src/tools/rbook/rbook-db-backfill.ts:182',
   'src/auth/dashboard-owner.ts:19',
-  'src/tools/rbook/rbook-auth.ts:598',
-  'src/tools/rbook/rbook-auth.ts:607',
-  'src/tools/rbook/rbook-auth.ts:693',
-  'src/tools/rbook/rbook-auth.ts:838',
-  'src/tools/rbook/rbook-auth.ts:973',
-  'src/tools/rbook/rbook-auth.ts:980',
-  'src/tools/rbook/rbook-auth.ts:1162',
-  'src/tools/rbook/rbook-auth.ts:1171',
+  'src/tools/rbook/rbook-auth.ts:638',
+  'src/tools/rbook/rbook-auth.ts:647',
+  'src/tools/rbook/rbook-auth.ts:734',
+  // s114-m08: revoke refuses a stored project key row with no key id, before any request.
+  'src/tools/rbook/rbook-auth.ts:743',
+  // s114-m07 round 1: reissue's refusal for a store that records its dashboard id without its flag.
+  'src/tools/rbook/rbook-auth.ts:923',
+  'src/tools/rbook/rbook-auth.ts:928',
+  'src/tools/rbook/rbook-auth.ts:1076',
+  'src/tools/rbook/rbook-auth.ts:1083',
+  'src/tools/rbook/rbook-auth.ts:1284',
+  'src/tools/rbook/rbook-auth.ts:1293',
   'src/tools/rbook/dashboard-client.ts:286',
   'src/tools/rbook/errors.ts:492',
 ]);
@@ -3228,11 +3272,17 @@ describe('s89-m08 CENSUS — the universe re-derives at build time, never from a
       RATIFIED_AUTHORED_BASE + RATIFIED_SITE_ADDS.length - RATIFIED_SITE_REMOVALS.length
     );
     expect(SITES_BY_MISSION['s90-m07']).toEqual([]);
+    // s114-m07 retired s110-m03's owned-id registration site (now registration-checks.ts:42).
     expect(
-      SITES_BY_MISSION['s110-m03'].map(
+      SITES_BY_MISSION['s110-m03']
+        .filter((site) => !(RATIFIED_SITE_REMOVALS as readonly string[]).includes(site))
+        .map((site) => CENSUS.find((row) => row.site === site)?.triggerClass)
+    ).toEqual(['STATE', 'STATE', 'STATE', 'UNTYPED']);
+    expect(
+      SITES_BY_MISSION['s114-m07'].map(
         (site) => CENSUS.find((row) => row.site === site)?.triggerClass
       )
-    ).toEqual(['STATE', 'STATE', 'STATE', 'UNTYPED', 'EXTERNAL']);
+    ).toEqual(S114_M07_CLASSES);
     expect(
       SITES_BY_MISSION['s110-m05'].map((site) => CENSUS.find((row) => row.site === site))
     ).toEqual([
@@ -3721,11 +3771,13 @@ const EXTERNAL_ENV_KEYS = [
 ] as const;
 
 type ExternalEnvKey = (typeof EXTERNAL_ENV_KEYS)[number];
-type CredentialShape = 'none' | 'user' | 'project' | 'two-user';
+type CredentialShape = 'none' | 'user' | 'project' | 'two-user' | 'project-no-id';
 
 interface ExternalSeedOptions {
   seedProject?: boolean;
   registered?: boolean;
+  /** s114-m07: the dashboard id recorded without the registered flag. */
+  recordedId?: boolean;
   credentials?: CredentialShape;
   legacyApiKey?: boolean;
   removeSlug?: boolean;
@@ -3957,7 +4009,10 @@ function seedPortableState(label: string, options: ExternalSeedOptions = {}): Ex
       projectId: options.projectId ?? 'external-fixture',
       owner: options.owner,
       slug: options.slug ?? 'external-fixture',
-      dashboardProjectId: options.registered ? '11111111-1111-4111-8111-111111111111' : undefined,
+      dashboardProjectId:
+        options.registered || options.recordedId
+          ? '11111111-1111-4111-8111-111111111111'
+          : undefined,
       rbookAddress: options.rbookAddress ?? 'rbook://local/external-fixture',
     });
     if (options.registered) markRegistered(dbPath);
@@ -3975,18 +4030,19 @@ function seedPortableState(label: string, options: ExternalSeedOptions = {}): Ex
           { keyId: 'user-key-1', key: 'cmk_user_fixture_1' },
           { keyId: 'user-key-2', key: 'cmk_user_fixture_2' },
         ]
-      : shape === 'user' || shape === 'project'
+      : shape === 'user' || shape === 'project' || shape === 'project-no-id'
         ? [{ keyId: 'user-key-1', key: 'cmk_user_fixture_1' }]
         : [];
   const credentialsPath = seedTempCredentials({
     configDir,
     projectRoot,
     userKeys,
-    ...(shape === 'project'
+    ...(shape === 'project' || shape === 'project-no-id'
       ? {
           projectKey: {
             key: 'cmk_project_fixture',
-            keyId: 'project-key-1',
+            // s114-m08: a stored row with no key id, which revoke refuses by folder.
+            keyId: shape === 'project-no-id' ? '' : 'project-key-1',
             parentKeyId: 'user-key-1',
           },
         }
@@ -4673,7 +4729,7 @@ describe('s90-m07 PORTABLE EXTERNAL + FIRST-RUN LEDGER — loopback, never live 
         name: 'backfill refuses a different account before sending',
         code: 'DASHBOARD_OWNER_MISMATCH',
         steps: [ownerListing('other-account', incumbentId)],
-        site: 'src/tools/rbook/dashboard-upload-auth.ts:87',
+        site: 'src/tools/rbook/dashboard-upload-auth.ts:88',
       },
       {
         name: 'backfill refuses an account changed at its second owner check',
@@ -4682,7 +4738,7 @@ describe('s90-m07 PORTABLE EXTERNAL + FIRST-RUN LEDGER — loopback, never live 
           ownerListing('fixture-owner', incumbentId),
           ownerListing('other-account', incumbentId),
         ],
-        site: 'src/tools/rbook/owner-resolution.ts:166',
+        site: 'src/tools/rbook/owner-resolution.ts:167',
       },
       {
         name: 'backfill reports a replacement found at its second owner check',
@@ -4691,7 +4747,7 @@ describe('s90-m07 PORTABLE EXTERNAL + FIRST-RUN LEDGER — loopback, never live 
           ownerListing('fixture-owner', incumbentId),
           ownerListing('fixture-owner', 'replacement-id'),
         ],
-        site: 'src/tools/rbook/owner-resolution.ts:212',
+        site: 'src/tools/rbook/owner-resolution.ts:213',
       },
       {
         name: 'backfill reports an initial terminal hold through its status remedy',
@@ -4761,7 +4817,7 @@ describe('s90-m07 PORTABLE EXTERNAL + FIRST-RUN LEDGER — loopback, never live 
       params: ({ projectRoot }) => ({ action: 'backfill', projectRoot }),
     });
     const unsavedDestination = portableEvidence[portableEvidence.length - 1];
-    expect(unsavedDestination.fired).toContain('src/tools/rbook/owner-resolution.ts:255');
+    expect(unsavedDestination.fired).toContain('src/tools/rbook/owner-resolution.ts:256');
     expect(unsavedDestination.requests.map(({ method, url }) => `${method} ${url}`)).toEqual([
       'GET /api/projects/me',
       'GET /api/projects/me',
@@ -4872,6 +4928,16 @@ describe('s90-m07 PORTABLE EXTERNAL + FIRST-RUN LEDGER — loopback, never live 
       params: ({ projectRoot }) => ({ action: 'rotate', projectRoot }),
     });
     await runPortableCase({
+      name: 'revoke a stored project key row with no key id',
+      family: 'external-synthetic',
+      expectedCode: 'CREDENTIAL_INCOMPLETE',
+      expectsHttp: false,
+      scenario: noHttpScenario,
+      seed: { credentials: 'project-no-id' },
+      tool: 'rbook_auth',
+      params: ({ projectRoot }) => ({ action: 'revoke', projectRoot }),
+    });
+    await runPortableCase({
       name: 'revoke cannot derive an absent project key',
       family: 'external-synthetic',
       expectedCode: 'CREDENTIAL_NOT_FOUND',
@@ -4886,6 +4952,16 @@ describe('s90-m07 PORTABLE EXTERNAL + FIRST-RUN LEDGER — loopback, never live 
       expectedCode: 'PROJECT_NOT_REGISTERED',
       expectsHttp: false,
       scenario: noHttpScenario,
+      tool: 'rbook_auth',
+      params: ({ projectRoot }) => ({ action: 'reissue', projectRoot }),
+    });
+    await runPortableCase({
+      name: 'reissue store records its dashboard id without its flag',
+      family: 'external-synthetic',
+      expectedCode: 'PROJECT_NOT_REGISTERED',
+      expectsHttp: false,
+      scenario: noHttpScenario,
+      seed: { recordedId: true },
       tool: 'rbook_auth',
       params: ({ projectRoot }) => ({ action: 'reissue', projectRoot }),
     });
@@ -6265,6 +6341,13 @@ interface Replay {
  * The shape is `migration-warning-reachability.test.ts`'s.
  */
 const RESIDUAL_REASONS: Readonly<Record<string, string>> = {
+  // s114-m08: two refusals the generic matrix seeds no state for, each driven through real dispatch.
+  'src/intelligence/credential-file.ts:111':
+    'A credentials.json that exists but cannot be read, parsed or validated is refused before any key request, at login_init, login_complete, login, reissue, startup recovery and the close registration a user key signs. The matrix seeds usable credential files only; credentials-file-unusable.test.ts drives every site in three arms, granting no oracle-site credit.',
+  'src/intelligence/credential-file.ts:106':
+    "A key reasonbook.ai issued after the credentials file's check, which the file, broken in between, could not take: login, login_complete, reissue and startup recovery name the lost key. The matrix cannot break a file mid-request; credentials-file-unusable.test.ts drives each of the four, granting no oracle-site credit.",
+  'src/tools/rbook/sender-refusal.ts:44':
+    'A send from a store whose address heal is refused, because another registered project holds the address or the address rule refuses it. The matrix seeds no second registered store; address-rule.test.ts drives the refusal through executeMissionProtocolTool at a normal and a 200-character root and reads its remedy, granting no oracle-site credit.',
   'src/tools/rbook/decision-evidence-write.ts:47':
     'The generic router matrix sends no decision evidence. decision-builds-on.test.ts exercises malformed, missing, foreign and shared-copy remedies through real MCP dispatch, granting no oracle-site credit.',
   'src/cli/registry.ts:89':
@@ -6293,7 +6376,7 @@ const RESIDUAL_REASONS: Readonly<Record<string, string>> = {
   'src/tools/rbook/record-exchange.ts:345':
     'The ordinary exchange withholds changes from an older member after accepting its own push. This router matrix establishes no mixed-version exchange; separate transport and published-copy tests grant no examined-site or remedy-replay credit.',
   // s109-m04 (#907): the project-key refusal is a detached close upload's, as the collision below is.
-  'src/tools/rbook/checkpoint-registration.ts:236':
+  'src/tools/rbook/checkpoint-registration.ts:249':
     'A registration a project-scoped key would send is refused before it is sent, during a detached close upload. This synchronous router-refusal matrix does not await close uploads; registration-create-only.test.ts drives it directly and through an MCP close with a stored project key, and checks the stored outcome keeps the remedy. No oracle-site credit is claimed.',
   'src/tools/rbook/registration-error.ts:29':
     'An exact owner/name collision refuses detached first registration, including archived names and concurrent stores. This synchronous router-refusal matrix does not await close uploads; the separate real-store loopback and MCP-close suite grants no oracle-site credit.',
@@ -6576,7 +6659,8 @@ const RESIDUAL_REASONS: Readonly<Record<string, string>> = {
   // The CLI's offline migration is outside the router matrix; its refusal/retry cases run
   // against real SQLite stores and child processes in tests/cli/migrate*.test.ts.
   // s108-m05: down 55 lines. s109-m01: down 83 more in migrate.ts, and 62 and 65 in migrate-config.ts.
-  'src/cli/migrate.ts:322':
+  // s114-m04: down 3 more in migrate.ts. s114-m06: up 37 (the dry run moved to its own module; recovery's kept note).
+  'src/cli/migrate.ts:288':
     'CLI-only migration refusal and deferred-follow-up retry, outside MCP routers; covered by migrate and recovery suites.',
   'src/cli/migrate-config.ts:218':
     'CLI-only failed-rollback recovery requires conflicting filesystem state; migrate-config.test.ts retains the guard and proves retry.',
@@ -6891,7 +6975,7 @@ const RESIDUAL_REASONS: Readonly<Record<string, string>> = {
   // ── CONSTRUCTION-MASKED PRECONDITIONS inside a VALIDATION/STATE-coded site ───────────────────
   // Driveable by CODE, but dispatcher and collab gates mask the triggers from every supported
   // construction the portable m07 instrument can establish. Four former entries moved to E.
-  'src/tools/rbook/rbook-message.ts:1145':
+  'src/tools/rbook/rbook-message.ts:1148':
     'A defensive branch whose own message says the dispatcher should have caught the condition via ' +
     'resolveSenderContext. Reaching it means reaching a state the dispatcher forbids.',
   // ── MASKED BY AN EARLIER REFUSAL ON EVERY PATH THIS MATRIX CAN DRIVE ─────────────────────────

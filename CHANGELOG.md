@@ -2,6 +2,85 @@
 
 All notable changes to Reasonbook (published as `@aquex/cmos-mcp` before 4.0.0) are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.16.0] — 2026-12-02
+
+Long searches no longer lose matches to words no record contains; migrate checks git's own answers.
+A close never registers under the wrong account, and a broken credentials file is never overwritten.
+
+### Fixed
+
+- A long search or mission text no longer loses matches to words that occur nowhere. 4.15.0 chose
+  the 64 rarest words of a long query and counted a word that occurs in no record as the rarest, so
+  most of the chosen words could be ones that match nothing, most often in a project with few
+  records. Only words that occur in a record are chosen now.
+- A `reasonbook migrate` dry run with `GIT_CONFIG` exported no longer writes `core.ignorecase` and
+  `core.excludesFile` into the file that variable names. Migrate's git now ignores `GIT_CONFIG`,
+  which also made every config read see that one file.
+
+- A close no longer registers a store under the wrong reasonbook.ai account. A store that names its
+  owner and has no dashboard registration yet registers only while that owner is signed in; any
+  other account is refused with nothing registered, and the refusal says whom to sign in as. Not
+  covered yet: a store that names no owner still registers under whoever is signed in, as does one
+  that records a dashboard username but no owner; a store marked registered that names an owner
+  but holds no dashboard id still uploads by its slug; a message send does not run the check; and a
+  later automatic upload attempt replaces the stored refusal's remedy with its message alone until
+  the next explicit close.
+- A close refused because reasonbook.ai already lists the store's record, signed by your user key,
+  now offers remedies that can be followed: delete that project on reasonbook.ai and close again,
+  or, if this store is a copy or another project, know that no command detaches it yet. When the
+  folder's own project key was refused, the refusal says so instead of telling you to close with
+  that key, offers restoring the archived record first, and names deleting only once automatic
+  uploads pause for that key after 15 minutes of refusals. Restoring the old name or renaming led
+  back to the same refusal. Reissuing a key for such a store says the store records the project but
+  is not marked registered, says to sign in again when a close's authentication fails, and names
+  deleting only after that pause.
+- A store file that cannot be read during a close now names the file and says nothing was uploaded,
+  instead of pointing at the dashboard's logs.
+- A `credentials.json` that exists but cannot be read, parsed or validated is no longer overwritten.
+  Before, the next key a sign-in, reissue or registration wrote replaced the whole file with that one
+  key. Now a write refuses and names the file, and signing in, reissuing a key, startup key recovery
+  and a registration your user key signs each stop before asking reasonbook.ai for a key. If the
+  file breaks after that check, sign-in and reissue answer with the key reasonbook.ai issued, which
+  could not be saved, so it can be revoked; startup key recovery and a close's registration name it
+  only in their log. A read such as `rbook_auth` list still answers as signed out, with a
+  warning that names the file, and so does the server's startup check. Repair the file's JSON, or
+  move it aside and sign in again; the keys it held stay valid until revoked.
+- `rbook_auth` revoke can now clear a project key reasonbook.ai no longer has, such as one whose
+  project was deleted. When the revoke is refused as not found or forbidden and the key itself is
+  refused, the local rows holding it are removed, a pending revoke holding it is cleared, and the
+  answer names each folder and the dashboard address asked. Any other answer keeps the key.
+  Credentials are not tied to a dashboard address, so a key another address issued is removed here
+  while it still works there; the answer names the address for that reason.
+- A message send counts an advertised workspace root as its sender's only by the address that root's
+  store holds. A store with no identity row no longer matches by the address it would derive, and
+  roots that could not be read are named in the refusal.
+- A send refused because another registered project already holds this project's address now says
+  so first and once, inside the 512 characters an answer keeps, and suggests the
+  `rbook_context` update for this project. Before, the reason came after the path, twice, and was
+  cut off.
+
+### Changed
+
+- `rbook_auth` revoke's `revokedAt` can be `null`: when the key was removed only locally, because
+  reasonbook.ai no longer had it, the answer carries `removedLocally` with the folders removed, the
+  pending revokes cleared and the dashboard address asked.
+- Keyword search considers five times the requested number of matches before ranking, as 4.14.1
+  did. 4.15.0 considered ten times, which lowered one project's results in the top five.
+- `reasonbook migrate --apply` decides by git's own answers. It asks git what it sees before the
+  move and again after both renames, and if a file git ignored would show, a file it shows would be
+  hidden, or git would read different ignore rules or one of six settings that decide what it
+  ignores, it renames the record back and refuses, saying what differed and whether the move caused
+  it. With `GIT_DIR` or a similar variable set, it also
+  compares git's view from the folder you ran it in. This replaces the list of ignore-source
+  spellings 4.15.0 refused on, which blocked some healthy projects and missed others; those
+  refusals came before any write, while these come after the backup, so each refused attempt leaves
+  one. The check needs git 2.18.0 or later, and a sparse partial clone whose remote cannot be
+  reached now refuses when a `.gitignore` outside its checked-out area has no local copy, since git
+  cannot list what it ignores there.
+- The migrate dry run lists, under `predicted`, each file git reads from inside the record folder,
+  as what the apply may refuse over, instead of refusing on ignore sources itself. It names inner
+  repositories it did not check and settings, such as a `core.hooksPath`, that name the record.
+
 ## [4.15.0] — 2026-11-30
 
 Prompt recall marks archived decisions and decisions due for review, and superseded decisions

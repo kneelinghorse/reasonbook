@@ -16,6 +16,7 @@ type CaptureResult = {
   registered: number;
   stores: Array<{
     projectId: string;
+    name: string;
     hasVectors: boolean;
     file: string;
     corpus: {
@@ -35,9 +36,11 @@ const {
   captureStores,
 }: {
   captureStores(options: {
-    registry: string;
+    registry?: string;
+    storeFiles?: string[];
     scratch: string;
     timeoutMs: number;
+    configRoot?: string;
   }): Promise<CaptureResult>;
 } = require('../../scripts/recall-quality-snapshot');
 
@@ -315,4 +318,94 @@ it('keeps the canonical registry directory protected when its path is a symlink'
     /scratch.*outside.*config/i
   );
   expect(digestTree(config)).toEqual(before);
+});
+
+describe('a list of store files in place of the registry (s114-m01)', () => {
+  // The one check on stores the tuning never scored reads files no registry row names, one of
+  // which sits in no project layout. Each is identified by what it says of itself.
+  function looseStore(file: string, projectId: string | null, name?: string, index = true): string {
+    const target = path.join(root, file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const db = new Database(target);
+    try {
+      createCorpus(db, projectId);
+      if (name) db.prepare("INSERT INTO metadata VALUES ('project_name',?)").run(name);
+      if (!index) db.exec('DROP TABLE decisions_fts');
+      db.prepare(
+        `INSERT INTO strategic_decisions (id,project_id,created_at,decision_text,status)
+         VALUES (1,?,?,?, 'active')`
+      ).run(projectId, new Date().toISOString(), `Decision of ${file}`);
+    } finally {
+      db.close();
+    }
+    return target;
+  }
+
+  it('stages each listed file under its own identity and reads no registry', async () => {
+    const named = looseStore('somewhere/else/store.db', 'unregistered-a', 'Unregistered A');
+    const unnamed = looseStore('old/cmos/db/cmos.sqlite', 'unregistered-b');
+    register('registered', 'Registered', path.join(root, 'absent'));
+    const before = digestTree(config);
+
+    const result = await captureStores({
+      storeFiles: [named, unnamed],
+      scratch,
+      timeoutMs: 75,
+      configRoot: config,
+    });
+    expect(result.registered).toBe(2);
+    expect(result.skipped).toEqual([]);
+    expect(result.stores.map(({ projectId, name }) => [projectId, name])).toEqual([
+      ['unregistered-a', 'Unregistered A'],
+      ['unregistered-b', 'unregistered-b'],
+    ]);
+    expect(result.stores[0].corpus.decisions).toMatchObject([
+      { id: 1, decision_text: 'Decision of somewhere/else/store.db' },
+    ]);
+    expect(digestTree(config)).toEqual(before);
+  });
+
+  it('skips a second copy of a staged store, a store without an id and one without an index', async () => {
+    const first = looseStore('one/store.sqlite', 'same-id', 'First');
+    const copy = looseStore('backup/store.sqlite', 'same-id', 'A backup of the first');
+    const anonymous = looseStore('anonymous/store.sqlite', null);
+    const unindexed = looseStore('unindexed/store.sqlite', 'no-index', undefined, false);
+    const absent = path.join(root, 'absent/store.sqlite');
+
+    const result = await captureStores({
+      storeFiles: [first, copy, anonymous, unindexed, absent],
+      scratch,
+      timeoutMs: 75,
+    });
+    expect(result.registered).toBe(5);
+    expect(result.stores.map(({ name }) => name)).toEqual(['First']);
+    // A listed file's path is private, so a skipped one is named by its place in the list.
+    expect(result.skipped).toEqual([
+      { projectId: null, name: 'Listed store 2', reason: 'duplicate-project-id' },
+      { projectId: null, name: 'Listed store 3', reason: 'missing-project-id' },
+      { projectId: null, name: 'Listed store 4', reason: 'unsupported-schema' },
+      { projectId: null, name: 'Listed store 5', reason: 'missing' },
+    ]);
+    expect(JSON.stringify(result.skipped)).not.toContain(root);
+  });
+
+  it('needs exactly one of a registry and a store list', async () => {
+    const file = looseStore('one/store.sqlite', 'listed');
+    await expect(captureStores({ scratch, timeoutMs: 75 })).rejects.toThrow(/either a registry/);
+    await expect(
+      captureStores({ registry, storeFiles: [file], scratch, timeoutMs: 75 })
+    ).rejects.toThrow(/either a registry/);
+    await expect(captureStores({ storeFiles: [], scratch, timeoutMs: 75 })).rejects.toThrow(
+      /store list is empty/
+    );
+  });
+
+  it('still refuses a scratch directory under the protected config', async () => {
+    const file = looseStore('one/store.sqlite', 'listed');
+    const inside = path.join(config, 'scratch');
+    fs.mkdirSync(inside);
+    await expect(
+      captureStores({ storeFiles: [file], scratch: inside, timeoutMs: 75, configRoot: config })
+    ).rejects.toThrow(/outside the protected config/);
+  });
 });

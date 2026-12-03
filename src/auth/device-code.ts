@@ -22,6 +22,7 @@ import path from 'path';
 import { promises as fs } from 'fs';
 import { CredentialStore } from '../intelligence/credential-store';
 import type { UserScopedKeyRecord } from '../intelligence/credential-store';
+import { CredentialFileUnreadableError } from '../intelligence/credential-file';
 
 /** Response from `POST /api/auth/device/code`. */
 export interface DeviceCodeResponse {
@@ -494,6 +495,10 @@ export async function runDeviceCodeFlow(
   const userAgent =
     options.userAgent ?? buildUserAgent(version, options.platform, options.hostname);
   const prompter = options.prompter ?? defaultPrompter;
+  // s114-m08: a credentials file that cannot take the new key is refused before any request, so no
+  // key is issued that the write below would leave with nowhere to go.
+  const store = options.credentialStore ?? (await CredentialStore.create());
+  await store.assertWritable();
 
   const codeResponse = await requestDeviceCode(options.baseUrl, userAgent, {
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
@@ -515,7 +520,6 @@ export async function runDeviceCodeFlow(
     }
   );
 
-  const store = options.credentialStore ?? (await CredentialStore.create());
   const now = new Date().toISOString();
   const record: UserScopedKeyRecord = {
     key: token.key,
@@ -523,7 +527,13 @@ export async function runDeviceCodeFlow(
     issuedAt: now,
     lastUsedAt: now,
   };
-  await store.upsertUserScopedKey(token.keyId, record);
+  try {
+    await store.upsertUserScopedKey(token.keyId, record);
+  } catch (error) {
+    // s114-m08 (critic round 1): the file broke after the check; name the key that was issued.
+    if (error instanceof CredentialFileUnreadableError) throw error.withIssuedKey(token.keyId);
+    throw error;
+  }
 
   return token;
 }

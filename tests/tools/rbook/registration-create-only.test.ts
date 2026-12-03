@@ -12,6 +12,16 @@ import { DashboardClient } from '../../../src/tools/rbook/dashboard-client';
 import { uploadFailure } from '../../../src/tools/rbook/dashboard-upload-attempt';
 import { formatUploadNotice } from '../../../src/tools/rbook/dashboard-upload-notice';
 import { checkAndRegister, markRegistered } from '../../../src/tools/rbook/checkpoint-registration';
+import {
+  attemptDashboardUpload,
+  uploadFailure as storedOutcome,
+} from '../../../src/tools/rbook/dashboard-upload-attempt';
+import { inspectUploadOwner } from '../../../src/tools/rbook/dashboard-upload-auth';
+import { triggerCheckpointBackfill } from '../../../src/tools/rbook/checkpoint-backfill';
+import { rbookDbBackfill } from '../../../src/tools/rbook/rbook-db-backfill';
+import { resolveAndPersistOwner } from '../../../src/tools/rbook/owner-resolution';
+import { withClientAsync } from '../../../src/tools/rbook/client';
+import { seedLegacyMigrationStore } from '../../helpers/legacyMigrationStore';
 import { __drainCheckpointBackfill } from '../../../src/tools/rbook/checkpoint-backfill';
 import { __resetDashboardUploadScheduler } from '../../../src/tools/rbook/dashboard-upload-scheduler';
 import { CredentialStore } from '../../../src/intelligence/credential-store';
@@ -50,6 +60,15 @@ let projectKeyScope: string | null;
 let purges: number;
 let missingCreateRoute: boolean;
 let mineStatus: number;
+/** s114-m07: who /me says is signed in (null: no user), and its status. */
+let meUser: string | null;
+let meStatus: number;
+/** s114-m07: what a sync answers with in data.errors (next step 937, T1). */
+let syncErrors: string[];
+/** s114-m07: slugs of projects deleted on the dashboard, whose syncs answer 410 until re-created. */
+let deletedSlugs: Set<string>;
+/** s114-m07 round 1: every request signed by the folder's project key answers 401, as a dead key does. */
+let deadProjectKey: boolean;
 let handlerErrors: unknown[];
 let graph: ProjectGraphRegistry;
 const envKeys = [
@@ -140,6 +159,11 @@ beforeEach(async () => {
   purges = 0;
   missingCreateRoute = false;
   mineStatus = 200;
+  meUser = 'tester';
+  meStatus = 200;
+  syncErrors = [];
+  deletedSlugs = new Set();
+  deadProjectKey = false;
   handlerErrors = [];
   server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -153,10 +177,18 @@ beforeEach(async () => {
           res.statusCode = status;
           res.end(JSON.stringify(data));
         };
+        if (deadProjectKey && req.headers.authorization === 'Bearer project-key') {
+          answer(401, { success: false, error: 'Invalid API key' });
+          return;
+        }
         if (url === '/api/projects/me') {
+          if (meStatus !== 200) {
+            answer(meStatus, { success: false, error: `The account answer failed (${meStatus}).` });
+            return;
+          }
           answer(200, {
             data: {
-              user: { id: 'user-tester', username: 'tester' },
+              ...(meUser === null ? {} : { user: { id: `user-${meUser}`, username: meUser } }),
               projects: projects
                 .filter((p) => !p.archived)
                 .map((p) => ({
@@ -196,10 +228,19 @@ beforeEach(async () => {
             });
             return;
           }
+          if (deletedSlugs.has(sync.slug)) {
+            syncs.push({ ...sync, accepted: false });
+            answer(410, {
+              success: false,
+              error: 'This project was deleted on reasonbook.ai. Create it again to sync it.',
+              code: 'PROJECT_DELETED',
+            });
+            return;
+          }
           // An accepted sync replaces the record's contents, so a test can see whose bytes it holds.
           if (target) target.snapshot = sync.snapshot;
           syncs.push({ ...sync, accepted: true });
-          answer(200, { data: { success: true, counts: {}, errors: [], durationMs: 1 } });
+          answer(200, { data: { success: true, counts: {}, errors: syncErrors, durationMs: 1 } });
           return;
         }
         if (url !== '/api/projects/register-new' && url !== '/api/projects/register') {
@@ -238,6 +279,7 @@ beforeEach(async () => {
             slug: projects.some((p) => p.isOwner && p.slug === slug) ? `${slug}-2` : slug,
           });
         created.snapshot = upload.snapshot;
+        deletedSlugs.delete(created.slug);
         answer(201, {
           success: true,
           data: {
@@ -498,6 +540,60 @@ it.each([
   }
 );
 
+function known(project: LocalProject, incumbent: Pick<RemoteProject, 'id' | 'slug'>): void {
+  const db = new Database(project.file);
+  try {
+    const upsert = db.prepare('INSERT OR REPLACE INTO metadata(key,value) VALUES (?,?)');
+    upsert.run('dashboard_project_id', incumbent.id);
+    upsert.run('dashboard_slug', incumbent.slug);
+    upsert.run('owner', 'tester');
+    upsert.run('dashboard_username', 'tester');
+  } finally {
+    db.close();
+  }
+}
+const registrations = (): string[] =>
+  requests.filter(
+    (url) => url === '/api/projects/register-new' || url === '/api/projects/register'
+  );
+/** The project's own credentials: a stored project-scoped key for this folder, which signs its closes. */
+async function useProjectKey(root: string): Promise<void> {
+  delete process.env.RBOOK_DASHBOARD_API_KEY;
+  const store = await CredentialStore.create();
+  const issuedAt = new Date(Date.now() - 1000).toISOString();
+  await store.upsertUserScopedKey('parent', {
+    key: 'owner-key',
+    label: 'test',
+    issuedAt,
+    lastUsedAt: issuedAt,
+  });
+  await store.upsertProjectKey(root, {
+    key: 'project-key',
+    keyId: 'project',
+    parentKeyId: 'parent',
+    label: 'test',
+    issuedAt,
+    lastUsedAt: issuedAt,
+  });
+}
+async function closeSession(root: string): Promise<void> {
+  const started = await call('rbook_session', {
+    action: 'start',
+    type: 'custom',
+    title: 'A close with the project key',
+    projectRoot: root,
+  });
+  expect(started.success).toBe(true);
+  const closed = await call('rbook_session', {
+    action: 'complete',
+    sessionId: started.data!.sessionId,
+    summary: 'Upload what is owed',
+    projectRoot: root,
+  });
+  expect(closed.success).toBe(true);
+  await __drainCheckpointBackfill();
+}
+
 /**
  * s109-m04 (#907; settled item 12). Meridian's store held the dashboard's id, slug and owner but no
  * `dashboard_registered` flag, so every explicit close sent a registration, and with its
@@ -507,22 +603,6 @@ it.each([
  */
 describe('#907: a store the dashboard lists as owned uploads instead of registering again', () => {
   /** The dashboard's id, slug and owner, and no flag unless one is given. */
-  function known(project: LocalProject, incumbent: Pick<RemoteProject, 'id' | 'slug'>): void {
-    const db = new Database(project.file);
-    try {
-      const upsert = db.prepare('INSERT OR REPLACE INTO metadata(key,value) VALUES (?,?)');
-      upsert.run('dashboard_project_id', incumbent.id);
-      upsert.run('dashboard_slug', incumbent.slug);
-      upsert.run('owner', 'tester');
-      upsert.run('dashboard_username', 'tester');
-    } finally {
-      db.close();
-    }
-  }
-  const registrations = (): string[] =>
-    requests.filter(
-      (url) => url === '/api/projects/register-new' || url === '/api/projects/register'
-    );
 
   it('with the folder’s project-scoped key, an owned listing of its id takes the registered path as a heal, its flag left for the upload', async () => {
     const incumbent = remote('Mainsail');
@@ -548,7 +628,12 @@ describe('#907: a store the dashboard lists as owned uploads instead of register
     known(project, incumbent);
     const result = await checkAndRegister(project.root, client, 'legacy-env');
     expect(result?.error?.code).toBe('DASHBOARD_PROJECT_ALREADY_EXISTS');
-    expect(result?.error?.suggestion).toContain("this folder's project key");
+    // s114-m07 (decision 1921): with no project key for the folder, the remedy that can be followed
+    // is deleting the record and closing again; closing "with this folder's project key" cannot be.
+    expect(result?.error?.suggestion).toContain(
+      'delete "Mainsail" on reasonbook.ai and close again'
+    );
+    expect(result?.error?.suggestion).not.toContain('close again signed by');
     expect(metadata(project).dashboard_registered).toBeUndefined();
     expect(requests).toContain('/api/projects/mine');
     expect(registrations()).toEqual([]);
@@ -565,10 +650,12 @@ describe('#907: a store the dashboard lists as owned uploads instead of register
       const result = await checkAndRegister(project.root, client, 'legacy-env');
       expect(result?.error?.code).toBe('DASHBOARD_PROJECT_ALREADY_EXISTS');
       expect(result?.error?.message).toContain('Old Name');
-      expect(result?.error?.suggestion).toContain('reasonbook rename');
-      expect(result?.error?.suggestion).toContain('--slug old-name');
-      expect(result?.error?.suggestion).toContain('restore');
-      expect(result?.error?.suggestion).toContain('delete');
+      // s114-m07 (decision 1921): restoring the name, a rename or restoring the archived record
+      // led back to this refusal under a user key, so none is offered; deleting the record is.
+      expect(result?.error?.suggestion).not.toContain('reasonbook rename');
+      expect(result?.error?.suggestion).not.toContain('rbook_project(action="init"');
+      expect(result?.error?.suggestion).toContain('delete "Old Name" on reasonbook.ai');
+      expect(result?.error?.suggestion).toContain('no command detaches it from that record yet');
       expect(requests).toContain('/api/projects/mine');
       expect(registrations()).toEqual([]);
       expect(projects).toHaveLength(1);
@@ -707,45 +794,6 @@ describe('#907: a store the dashboard lists as owned uploads instead of register
     expect(incumbent.snapshot).not.toEqual(before);
     expect(witness(incumbent.snapshot)).toBe('mainsail-mcp');
   });
-
-  /** Meridian's credentials: a stored project-scoped key for this folder, which signs its closes. */
-  async function useProjectKey(root: string): Promise<void> {
-    delete process.env.RBOOK_DASHBOARD_API_KEY;
-    const store = await CredentialStore.create();
-    const issuedAt = new Date(Date.now() - 1000).toISOString();
-    await store.upsertUserScopedKey('parent', {
-      key: 'owner-key',
-      label: 'test',
-      issuedAt,
-      lastUsedAt: issuedAt,
-    });
-    await store.upsertProjectKey(root, {
-      key: 'project-key',
-      keyId: 'project',
-      parentKeyId: 'parent',
-      label: 'test',
-      issuedAt,
-      lastUsedAt: issuedAt,
-    });
-  }
-
-  async function closeSession(root: string): Promise<void> {
-    const started = await call('rbook_session', {
-      action: 'start',
-      type: 'custom',
-      title: 'A close with the project key',
-      projectRoot: root,
-    });
-    expect(started.success).toBe(true);
-    const closed = await call('rbook_session', {
-      action: 'complete',
-      sessionId: started.data!.sessionId,
-      summary: 'Upload what is owed',
-      projectRoot: root,
-    });
-    expect(closed.success).toBe(true);
-    await __drainCheckpointBackfill();
-  }
 
   it('an MCP close signed by the project-scoped key uploads a listed store once and never registers', async () => {
     const incumbent = remote('Mainsail');
@@ -972,5 +1020,567 @@ describe('#907: a store the dashboard lists as owned uploads instead of register
     expect(requests).toEqual([]);
     expect(metadata(copy).dashboard_registered).toBeUndefined();
     expect(metadata(original).dashboard_registered).toBeUndefined();
+  });
+});
+
+/**
+ * s114-m07 (decision 1921; the plan's section "s114-m07"). A store that names an owner registers only
+ * while that owner is signed in; a refused user-key close of a store holding a record's id offers only
+ * remedies that can be followed; and next step 937's five folds.
+ */
+describe('s114-m07: no registration under the wrong account, and refusals that can be followed', () => {
+  /** A store that names an owner and an address and holds no dashboard registration. */
+  async function owned(folder: string, owner = 'tester', name = 'Alpha'): Promise<LocalProject> {
+    const project = await local(folder, name);
+    const db = new Database(project.file);
+    try {
+      const upsert = db.prepare('INSERT OR REPLACE INTO metadata(key,value) VALUES (?,?)');
+      upsert.run('owner', owner);
+      upsert.run('dashboard_username', owner);
+      const row = db.prepare("SELECT content FROM contexts WHERE id='project_identity'").get() as {
+        content: string;
+      };
+      const address = `rbook://${owner}/${name.toLowerCase()}`;
+      db.prepare("UPDATE contexts SET content=? WHERE id='project_identity'").run(
+        JSON.stringify({
+          ...JSON.parse(row.content),
+          rbook_address: address,
+          [LEGACY.identityAddressKey]: address,
+        })
+      );
+    } finally {
+      db.close();
+    }
+    return project;
+  }
+  const meCalls = () => requests.filter((url) => url === '/api/projects/me').length;
+  const noticeOf = async (project: LocalProject, error: { code: string; message: string }) => {
+    const outcome = await storedOutcome(project.root, error as never);
+    graph.markUploadOwed(project.id, Date.now(), true);
+    const lease = graph.claimUpload(project.id, true)!;
+    expect(graph.finishUpload(project.id, lease, outcome)).toBe(true);
+    return formatUploadNotice(graph.readUploadState(project.id)!);
+  };
+
+  describe('the wrong-account guard', () => {
+    it("registers the owner's own first store after one more /me", async () => {
+      const project = await owned('own');
+      const result = await checkAndRegister(project.root, client, 'legacy-env');
+      expect(result?.error).toBeUndefined();
+      expect(meCalls()).toBe(1);
+      expect(registrations()).toEqual(['/api/projects/register-new']);
+      expect(metadata(project).dashboard_registered).toBe('true');
+    });
+
+    it.each(['legacy-env', 'user-scoped'] as const)(
+      'refuses a store whose owner is not the signed-in account, registering nothing (%s key)',
+      async (keySource) => {
+        meUser = 'someone-else';
+        const project = await owned(`mismatch-${keySource}`);
+        const result = await checkAndRegister(project.root, client, keySource);
+        expect(result?.error?.code).toBe('DASHBOARD_OWNER_MISMATCH');
+        expect(result?.error?.message).toBe(
+          'Owner mismatch: this store names tester as its owner and holds no dashboard registration, and the signed-in account is someone-else. Sign in as tester to register it there. No command moves a store to another account yet; nothing was registered or uploaded.'
+        );
+        expect(registrations()).toEqual([]);
+        expect(syncs).toEqual([]);
+        expect(metadata(project).dashboard_registered).toBeUndefined();
+        expect(metadata(project).dashboard_project_id).toBeUndefined();
+        expect(metadata(project).owner).toBe('tester');
+      }
+    );
+
+    it.each([
+      [401, 'DASHBOARD_AUTH_FAILED'],
+      [500, undefined],
+    ] as const)(
+      'refuses when /me answers %s, keeping its own error and code',
+      async (status, code) => {
+        meStatus = status;
+        const direct = await client.getMyProjects();
+        requests = [];
+        const project = await owned(`me-${status}`);
+        const result = await checkAndRegister(project.root, client, 'legacy-env');
+        expect(result?.error?.code).toBe(code ?? direct.error?.code);
+        expect(result?.error?.message).toBe(direct.error?.message);
+        expect(registrations()).toEqual([]);
+        expect(metadata(project).dashboard_registered).toBeUndefined();
+      }
+    );
+
+    it('refuses when /me answers with no user', async () => {
+      meUser = null;
+      const project = await owned('me-no-user');
+      const result = await checkAndRegister(project.root, client, 'legacy-env');
+      expect(result?.error?.code).toBe('DASHBOARD_OWNER_MISMATCH');
+      expect(result?.error?.message).toContain('did not say which account is signed in');
+      expect(registrations()).toEqual([]);
+    });
+
+    it('takes a dashboard id of only spaces for no id, as the owner checks do (round 1)', async () => {
+      meUser = 'someone-else';
+      const project = await owned('blank-id');
+      const db = new Database(project.file);
+      db.prepare(
+        "INSERT OR REPLACE INTO metadata(key,value) VALUES ('dashboard_project_id', '  ')"
+      ).run();
+      db.close();
+      const result = await checkAndRegister(project.root, client, 'legacy-env');
+      expect(result?.error?.code).toBe('DASHBOARD_OWNER_MISMATCH');
+      expect(requests).not.toContain('/api/projects/mine');
+      expect(registrations()).toEqual([]);
+      expect(metadata(project).dashboard_registered).toBeUndefined();
+    });
+
+    it("leaves the project-scoped key's own refusal in its place", async () => {
+      meUser = 'someone-else';
+      const project = await owned('project-key');
+      const result = await checkAndRegister(project.root, client, 'project-scoped');
+      expect(result?.error?.code).toBe('REGISTRATION_NEEDS_USER_KEY');
+      expect(meCalls()).toBe(0);
+      expect(registrations()).toEqual([]);
+    });
+
+    it('does not add the check to a message send, which resolves the owner as before', async () => {
+      meUser = 'someone-else';
+      const project = await owned('message-send');
+      const resolved = await withClientAsync(
+        async (db) => ({ success: true, data: await resolveAndPersistOwner(db, client) }),
+        { projectRoot: project.root }
+      );
+      expect(resolved.success).toBe(true);
+      expect(resolved.data?.error).toBeUndefined();
+      expect(resolved.data?.owner).toBe('tester');
+      expect(meCalls()).toBe(0);
+    });
+
+    it('registers a store that names no owner under the signed-in account, as before', async () => {
+      meUser = 'someone-else';
+      const project = await local('no-owner', 'Unowned');
+      const result = await checkAndRegister(project.root, client, 'legacy-env');
+      expect(result?.error).toBeUndefined();
+      expect(registrations()).toEqual(['/api/projects/register-new']);
+      expect(metadata(project).owner).toBe('someone-else');
+    });
+
+    it('gives a legacy-layout store the same verdicts', async () => {
+      const root = path.join(tmp, 'legacy');
+      const file = seedLegacyMigrationStore(root);
+      const db = new Database(file);
+      try {
+        const upsert = db.prepare('INSERT OR REPLACE INTO metadata(key,value) VALUES (?,?)');
+        upsert.run('project_name', 'Legacy');
+        upsert.run('owner', 'tester');
+        upsert.run('dashboard_username', 'tester');
+      } finally {
+        db.close();
+      }
+      meUser = 'someone-else';
+      expect((await checkAndRegister(root, client, 'legacy-env'))?.error?.code).toBe(
+        'DASHBOARD_OWNER_MISMATCH'
+      );
+      expect(registrations()).toEqual([]);
+      meUser = 'tester';
+      expect((await checkAndRegister(root, client, 'legacy-env'))?.error).toBeUndefined();
+      expect(registrations()).toEqual(['/api/projects/register-new']);
+    });
+
+    it('two racing first closes register once, the check running inside the upload lease', async () => {
+      const project = await owned('racing');
+      await Promise.all([
+        triggerCheckpointBackfill({ projectRoot: project.root, force: true }),
+        triggerCheckpointBackfill({ projectRoot: project.root, force: true }),
+      ]);
+      await __drainCheckpointBackfill();
+      expect(registrations()).toEqual(['/api/projects/register-new']);
+      expect(projects).toHaveLength(1);
+      expect(metadata(project).dashboard_registered).toBe('true');
+    });
+  });
+
+  it('reads each of the four owner-mismatch remedies from a close’s notice, in full', async () => {
+    meUser = 'someone-else';
+    const fresh = await owned('notice-guard');
+    const guard = (await checkAndRegister(fresh.root, client, 'legacy-env'))!.error!;
+    const incumbent = remote('Listed');
+    const listed = await local('notice-listed', 'Listed');
+    known(listed, incumbent);
+    const inspected = (await inspectUploadOwner(listed.root, {
+      client,
+      keySource: 'legacy-env',
+    } as never))!.error!;
+    const resolved = await withClientAsync(
+      async (db) => ({ success: true, data: await resolveAndPersistOwner(db, client) }),
+      { projectRoot: listed.root }
+    );
+    const listing = resolved.data!.error!;
+    // owner-resolution's third site; no close reaches it with its error kept today.
+    const differs = {
+      code: 'DASHBOARD_OWNER_MISMATCH',
+      message: "Owner mismatch: the dashboard account differs from this store's owner (tester).",
+      suggestion: 'Sign in to the account that owns this store; no upload was sent.',
+    };
+    // That third site is read from the source too, so its prefix is pinned though no close reaches
+    // it: every owner-mismatch error in src opens with the prefix (round 1 of the critic).
+    const src = path.resolve(__dirname, '../../../src');
+    const sites = (fs.readdirSync(src, { recursive: true }) as string[])
+      .filter((file) => file.endsWith('.ts'))
+      .flatMap((file) => [
+        ...fs
+          .readFileSync(path.join(src, file), 'utf8')
+          .matchAll(/code: 'DASHBOARD_OWNER_MISMATCH',\s*message: (\S+)/g),
+      ])
+      .map((match) => match[1]);
+    expect(sites).toHaveLength(5);
+    for (const message of sites) expect(message.startsWith('`${OWNER_MISMATCH_PREFIX}')).toBe(true);
+    for (const error of [guard, inspected, listing, differs]) {
+      expect(error.code).toBe('DASHBOARD_OWNER_MISMATCH');
+      expect(error.message.startsWith('Owner mismatch: ')).toBe(true);
+      const notice = await noticeOf(fresh, error);
+      expect(notice).toContain(error.message);
+      expect(notice).toContain(error.suggestion!);
+    }
+  });
+
+  describe("a user-key close of a store holding a record's id without its flag", () => {
+    async function refused(folder: string) {
+      const incumbent = remote('Alpha');
+      const project = await local(folder, 'Alpha');
+      known(project, incumbent);
+      const result = await checkAndRegister(project.root, client, 'legacy-env');
+      expect(result?.error?.code).toBe('DASHBOARD_PROJECT_ALREADY_EXISTS');
+      return { incumbent, project, suggestion: result!.error!.suggestion! };
+    }
+    const deleteOnDashboard = (incumbent: RemoteProject) => {
+      projects = projects.filter((p) => p.id !== incumbent.id);
+      deletedSlugs.add(incumbent.slug);
+    };
+
+    it('names deleting the record and closing again, which, followed, registers this store anew', async () => {
+      const { incumbent, project, suggestion } = await refused('delete-and-close');
+      expect(suggestion).toContain(
+        'delete "Alpha" on reasonbook.ai and close again, with no manual upload in between'
+      );
+      expect(suggestion).toContain('no command detaches it from that record yet');
+      deleteOnDashboard(incumbent);
+      await closeSession(project.root);
+      expect(registrations()).toEqual(['/api/projects/register-new']);
+      expect(metadata(project).dashboard_registered).toBe('true');
+      expect(metadata(project).dashboard_project_id).not.toBe(incumbent.id);
+      expect(graph.readUploadState(project.id)?.lastError ?? null).toBeNull();
+    });
+
+    it('a manual upload between the deletion and the close holds every later close (the first trap)', async () => {
+      const { incumbent, project } = await refused('manual-upload-trap');
+      deleteOnDashboard(incumbent);
+      const backfill = await rbookDbBackfill({ projectRoot: project.root });
+      expect(backfill.success).toBe(false);
+      await closeSession(project.root);
+      expect(registrations()).toEqual([]);
+      expect(graph.readUploadState(project.id)?.pauseReason).toBe('deleted');
+    });
+
+    it('another store registering the name first holds this close as replaced (the second trap)', async () => {
+      const { incumbent, project } = await refused('replaced-trap');
+      deleteOnDashboard(incumbent);
+      remote('Alpha');
+      await closeSession(project.root);
+      expect(registrations()).toEqual([]);
+      expect(graph.readUploadState(project.id)?.pauseReason).toBe('replaced');
+    });
+
+    /** A close made with the clock moved on, for the pause a key refused for 15 minutes sets. */
+    async function closeLater(root: string, minutes: number): Promise<void> {
+      const clock = Date.now.bind(Date);
+      const later = jest.spyOn(Date, 'now').mockImplementation(() => clock() + minutes * 60_000);
+      try {
+        await closeSession(root);
+      } finally {
+        later.mockRestore();
+      }
+    }
+    /** An archived record whose folder key reasonbook.ai refuses, refused once through the 401 swap. */
+    async function refusedKey(folder: string) {
+      // A close resolves the folder's project key first, so a close reaches this refusal with a key
+      // row stored only when reasonbook.ai answers that key 401 and the owner's /me does not list the
+      // record (here archived), and the close takes the owner's user key (round 1 of the critic).
+      const incumbent = remote('Alpha', { archived: true });
+      const project = await local(folder, 'Alpha');
+      known(project, incumbent);
+      await useProjectKey(project.root);
+      deadProjectKey = true;
+      await closeSession(project.root);
+      const refusal = graph.readUploadState(project.id)?.lastError ?? '';
+      expect(refusal).toContain(
+        `Registration refused: reasonbook.ai already lists this store's dashboard id as "Alpha" (${incumbent.slug}).`
+      );
+      expect(refusal).toContain(
+        "reasonbook.ai refused this folder's project key, so this close was signed by your user key, which cannot mark the store registered."
+      );
+      expect(refusal).toContain(
+        'If this store is "Alpha"\'s own, restore "Alpha" on reasonbook.ai if it is archived and close again'
+      );
+      expect(refusal).toContain(
+        'If rbook_status() then shows automatic uploads paused with reason project-key, delete "Alpha" on reasonbook.ai and close again, with no manual upload in between: this store registers anew.'
+      );
+      expect(refusal).not.toContain('close again signed by');
+      expect(registrations()).toEqual([]);
+      return { incumbent, project };
+    }
+
+    it("with this folder's project key refused once, restoring the archived record and closing once the key answers heals it, deleting nothing (critic round 2)", async () => {
+      const { incumbent, project } = await refusedKey('refused-once');
+      incumbent.archived = false;
+      deadProjectKey = false;
+      await closeSession(project.root);
+      expect(registrations()).toEqual([]);
+      expect(metadata(project).dashboard_registered).toBe('true');
+      expect(metadata(project).dashboard_project_id).toBe(incumbent.id);
+      expect(syncs.filter((sync) => sync.accepted).map((sync) => sync.slug)).toEqual([
+        incumbent.slug,
+      ]);
+    });
+
+    it("with this folder's project key refused for good, restoring leads to the project-key pause, and deleting then registers this store anew", async () => {
+      const { incumbent, project } = await refusedKey('refused-key');
+      incumbent.archived = false;
+      await closeSession(project.root);
+      expect(graph.readUploadState(project.id)?.lastError).toContain('Authentication failed');
+      expect(graph.readUploadState(project.id)?.pauseReason ?? null).toBeNull();
+      await closeLater(project.root, 16);
+      const paused = formatUploadNotice(graph.readUploadState(project.id)!);
+      expect(paused).toContain('automatic uploads paused since');
+      expect(paused).toContain('reason project-key');
+      expect(registrations()).toEqual([]);
+      deleteOnDashboard(incumbent);
+      await closeLater(project.root, 17);
+      expect(registrations()).toEqual(['/api/projects/register-new']);
+      expect(metadata(project).dashboard_registered).toBe('true');
+      expect(metadata(project).dashboard_project_id).not.toBe(incumbent.id);
+    });
+
+    it('reads a stored id with spaces around it as that id: its archived record is refused as listed, never registered again (critic round 2)', async () => {
+      // Archived, so owner resolution's /me does not list it and leaves the stored id as it is.
+      const incumbent = remote('Alpha', { archived: true });
+      const project = await local('spaced-id', 'Alpha');
+      known(project, incumbent);
+      const db = new Database(project.file);
+      db.prepare(
+        "INSERT OR REPLACE INTO metadata(key,value) VALUES ('dashboard_project_id', ?)"
+      ).run(`${incumbent.id} `);
+      db.close();
+      const result = await checkAndRegister(project.root, client, 'legacy-env');
+      expect(result?.error?.code).toBe('DASHBOARD_PROJECT_ALREADY_EXISTS');
+      expect(registrations()).toEqual([]);
+      expect(metadata(project).dashboard_project_id).toBe(`${incumbent.id} `);
+    });
+
+    it('reissue says the store records its dashboard id without its flag', async () => {
+      const incumbent = remote('Alpha');
+      const project = await local('reissue', 'Alpha');
+      known(project, incumbent);
+      const result = await call('rbook_auth', { action: 'reissue', projectRoot: project.root });
+      expect(result.success).toBe(false);
+      expect(result.error?.message).toContain(
+        `records dashboard project ${incumbent.id} but is not marked registered`
+      );
+    });
+
+    it('reissue names signing in again on a refused key, and deleting only after the project-key pause, which, followed, registers this store anew', async () => {
+      // An active record and a dead folder key: the close answers that authentication failed, whose
+      // own suggestion names reissue, so reissue's refusal names the route itself (critic round 1).
+      const incumbent = remote('Alpha');
+      const project = await local('reissue-route', 'Alpha');
+      known(project, incumbent);
+      await useProjectKey(project.root);
+      deadProjectKey = true;
+      await closeSession(project.root);
+      expect(graph.readUploadState(project.id)?.lastError).toContain('Authentication failed');
+      const reissue = await call('rbook_auth', { action: 'reissue', projectRoot: project.root });
+      expect(reissue.error?.code).toBe('PROJECT_NOT_REGISTERED');
+      expect(reissue.error?.suggestion).toContain(
+        'If it says authentication failed, sign in again with rbook_auth(action="login_init"), then login_complete, and close again.'
+      );
+      expect(reissue.error?.suggestion).toContain(
+        "If rbook_status() then shows uploads paused with reason project-key and the project is this store's own, delete it on reasonbook.ai and close again, with no manual upload between: this store registers anew, the project's copy, shares and keys go, and other copies stop uploading."
+      );
+      // Read through the dispatch, whose bound cuts a longer field to a preview (critic round 3).
+      expect(JSON.stringify(reissue.error!.suggestion).length).toBeLessThanOrEqual(512);
+      await closeLater(project.root, 16);
+      expect(formatUploadNotice(graph.readUploadState(project.id)!)).toContain(
+        'reason project-key'
+      );
+      expect(registrations()).toEqual([]);
+      deleteOnDashboard(incumbent);
+      await closeLater(project.root, 17);
+      expect(registrations()).toEqual(['/api/projects/register-new']);
+      expect(metadata(project).dashboard_registered).toBe('true');
+      expect(metadata(project).dashboard_project_id).not.toBe(incumbent.id);
+    });
+
+    it('R1: after a working key answered 401 once, reissue names no deletion before the pause, and closing again heals the store (critic round 2)', async () => {
+      const incumbent = remote('Alpha');
+      const project = await local('reissue-r1', 'Alpha');
+      known(project, incumbent);
+      await useProjectKey(project.root);
+      deadProjectKey = true;
+      await closeSession(project.root);
+      expect(graph.readUploadState(project.id)?.lastError).toContain('Authentication failed');
+      const reissue = await call('rbook_auth', { action: 'reissue', projectRoot: project.root });
+      expect(reissue.error?.suggestion).toContain(
+        'If it says authentication failed, sign in again'
+      );
+      expect(formatUploadNotice(graph.readUploadState(project.id)!)).not.toContain(
+        'reason project-key'
+      );
+      deadProjectKey = false;
+      await closeSession(project.root);
+      expect(registrations()).toEqual([]);
+      expect(metadata(project).dashboard_registered).toBe('true');
+      expect(metadata(project).dashboard_project_id).toBe(incumbent.id);
+    });
+
+    it("R2: with no project key and the user's key refused, reissue names signing in again, after which the close names the delete route (critic round 2)", async () => {
+      const incumbent = remote('Alpha');
+      const project = await local('reissue-r2', 'Alpha');
+      known(project, incumbent);
+      meStatus = 401;
+      await closeSession(project.root);
+      expect(graph.readUploadState(project.id)?.lastError).toContain('Authentication failed');
+      const reissue = await call('rbook_auth', { action: 'reissue', projectRoot: project.root });
+      expect(reissue.error?.suggestion).toContain(
+        'If it says authentication failed, sign in again'
+      );
+      meStatus = 200;
+      await closeSession(project.root);
+      expect(graph.readUploadState(project.id)?.lastError).toContain(
+        'If this store is "Alpha"\'s own and this machine holds no project key for its folder, delete "Alpha" on reasonbook.ai and close again'
+      );
+      expect(registrations()).toEqual([]);
+      deleteOnDashboard(incumbent);
+      await closeSession(project.root);
+      expect(registrations()).toEqual(['/api/projects/register-new']);
+    });
+
+    it('reissue reads a dashboard id of only spaces as no id (critic round 2)', async () => {
+      const project = await local('reissue-blank', 'Alpha');
+      const db = new Database(project.file);
+      db.prepare(
+        "INSERT OR REPLACE INTO metadata(key,value) VALUES ('dashboard_project_id', '  ')"
+      ).run();
+      db.close();
+      const result = await call('rbook_auth', { action: 'reissue', projectRoot: project.root });
+      expect(result.error?.message).toBe(`No dashboard_project_id recorded for ${project.root}`);
+    });
+  });
+
+  describe("next step 937's five folds", () => {
+    it('T1: a sync answered with errors leaves the flag absent, and a clean close then sets it', async () => {
+      const incumbent = remote('Mainsail');
+      const project = await local('t1', 'Mainsail');
+      known(project, incumbent);
+      await useProjectKey(project.root);
+      syncErrors = ['row 7 was refused'];
+      await closeSession(project.root);
+      expect(metadata(project).dashboard_registered).toBeUndefined();
+      expect(graph.readUploadState(project.id)?.lastError).toContain('row 7 was refused');
+      syncErrors = [];
+      await closeSession(project.root);
+      expect(metadata(project).dashboard_registered).toBe('true');
+    });
+
+    it('T2: an upload to a named destination leaves an unflagged store unflagged (the manual upload, an admitted case)', async () => {
+      const incumbent = remote('Mainsail');
+      const project = await local('t2', 'Mainsail');
+      known(project, incumbent);
+      const attempt = await attemptDashboardUpload(project.root, false, {
+        sqlitePath: project.file,
+        projectSlug: incumbent.slug,
+        expectedSlug: incumbent.slug,
+      });
+      expect(attempt.outcome.success).toBe(true);
+      expect(syncs.map((sync) => sync.slug)).toEqual([incumbent.slug]);
+      expect(metadata(project).dashboard_registered).toBeUndefined();
+    });
+
+    it('T2: a manual upload through rbook_db backfill leaves an unflagged store unflagged (the same admitted case)', async () => {
+      const incumbent = remote('Mainsail');
+      const project = await local('t2-backfill', 'Mainsail');
+      known(project, incumbent);
+      const backfill = await rbookDbBackfill({ projectRoot: project.root });
+      expect(backfill.success).toBe(true);
+      expect(syncs.map((sync) => sync.slug)).toEqual([incumbent.slug]);
+      expect(registrations()).toEqual([]);
+      expect(metadata(project).dashboard_registered).toBeUndefined();
+    });
+
+    it('T3: a refused flag write, then a second close that sets it', async () => {
+      const incumbent = remote('Mainsail');
+      const project = await local('t3', 'Mainsail');
+      known(project, incumbent);
+      await useProjectKey(project.root);
+      const db = new Database(project.file);
+      db.exec(
+        "CREATE TRIGGER refuse_flag BEFORE INSERT ON metadata WHEN NEW.key = 'dashboard_registered' BEGIN SELECT RAISE(ABORT, 'flag refused'); END;"
+      );
+      db.close();
+      await closeSession(project.root);
+      expect(syncs.filter((sync) => sync.accepted)).toHaveLength(1);
+      expect(metadata(project).dashboard_registered).toBeUndefined();
+      const reopened = new Database(project.file);
+      reopened.exec('DROP TRIGGER refuse_flag');
+      reopened.close();
+      await closeSession(project.root);
+      expect(metadata(project).dashboard_registered).toBe('true');
+    });
+
+    it.each([
+      [
+        'the automatic close',
+        "SELECT value FROM metadata WHERE key = 'dashboard_registered'",
+        false,
+      ],
+      ['the explicit close', "SELECT value FROM metadata WHERE key = 'dashboard_registered'", true],
+      ['the id read', "SELECT value FROM metadata WHERE key = 'dashboard_project_id'", true],
+    ] as const)(
+      'W1: a local read that fails in %s names the store and says nothing was sent',
+      async (_where, sql, allowRegister) => {
+        const incumbent = remote('Mainsail');
+        const project = await local(`w1-${String(allowRegister)}-${sql.length}`, 'Mainsail');
+        known(project, incumbent);
+        if (!allowRegister) {
+          const db = new Database(project.file);
+          db.prepare(
+            "INSERT OR REPLACE INTO metadata(key,value) VALUES ('dashboard_registered','true')"
+          ).run();
+          db.close();
+        }
+        const { RbookDatabaseClient } = await import('../../../src/tools/rbook/client');
+        const original = RbookDatabaseClient.prototype.getOne;
+        const spy = jest
+          .spyOn(RbookDatabaseClient.prototype, 'getOne')
+          .mockImplementation(function (this: unknown, ...args: unknown[]) {
+            if (args[0] === sql)
+              return { success: false, error: { code: 'DB_QUERY_FAILED', message: 'injected' } };
+            return (original as (...a: unknown[]) => unknown).apply(this, args);
+          } as never);
+        try {
+          const result = await checkAndRegister(project.root, client, 'legacy-env', allowRegister);
+          expect(result?.error?.code).toBe('DB_QUERY_FAILED');
+          expect(result?.error?.message).toContain(project.file);
+          expect(result?.error?.message).toContain('Nothing was uploaded.');
+          expect(result?.error?.suggestion).not.toContain('dashboard logs');
+          expect(registrations()).toEqual([]);
+        } finally {
+          spy.mockRestore();
+        }
+      }
+    );
+
+    it('W2: markRegistered names the open error for a folder with no store', async () => {
+      const unsaved = await markRegistered(path.join(tmp, 'no-store-here'));
+      expect(unsaved).not.toBe('the flag could not be read back');
+      expect(unsaved).toContain('directory not found starting from');
+    });
   });
 });

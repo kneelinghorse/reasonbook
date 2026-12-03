@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // ABOUTME: s109-m01, build round 2 (verifier B): config includes and links that reach the record folder, or the
-// ABOUTME: rbook/ folder the move creates, refuse; otherwise an ignored file outside the record becomes visible.
+// ABOUTME: rbook/ folder the move creates, refuse (s114-m06: by comparing git's answers); else an ignored file outside shows.
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import childProcess from 'child_process';
 import fs from 'fs';
@@ -101,30 +101,37 @@ describe('ignore sources reached through the record or the folder the move creat
         fs.symlinkSync('../../rbook/local.ignore', path.join(top, '.git/info/exclude'));
       },
     ],
-  ])('refuses %s', async (_shape, arrange) => {
-    const top = repo({});
-    arrange(top);
-    expect(ignoredOther(top)).toEqual(['other/b.tmp']);
-    const dry = await migrateProject({
-      projectRoot: top,
-      env: env(),
-      apply: false,
-      checkProcesses: false,
-    });
-    expect(dry.data?.blocked?.length).toBe(1);
-    const moved = await migrateProject({
-      projectRoot: top,
-      env: env(),
-      apply: true,
-      checkProcesses: false,
-    });
-    expect(moved.success).toBe(false);
-    expect(fs.existsSync(path.join(top, 'rbook'))).toBe(false);
-    // The file outside the record stays ignored.
-    expect(ignoredOther(top)).toEqual(['other/b.tmp']);
-  });
+  ])(
+    "refuses %s, by the comparison of git's answers after the rename (s114-m06)",
+    async (_shape, arrange) => {
+      const top = repo({});
+      arrange(top);
+      expect(ignoredOther(top)).toEqual(['other/b.tmp']);
+      const dry = await migrateProject({
+        projectRoot: top,
+        env: env(),
+        apply: false,
+        checkProcesses: false,
+      });
+      // The dry run cannot rename, so nothing is blocked; the apply compares and refuses.
+      expect(dry.data?.blocked).toEqual([]);
+      const moved = await migrateProject({
+        projectRoot: top,
+        env: env(),
+        apply: true,
+        checkProcesses: false,
+      });
+      expect(moved.success).toBe(false);
+      expect(moved.error?.message).toContain("changes git's answers");
+      expect(moved.error?.message).toContain('exposed: other/b.tmp');
+      expect(fs.existsSync(path.join(top, 'rbook'))).toBe(false);
+      expect(fs.existsSync(path.join(top, OLD, 'db', LEGACY.databaseFile))).toBe(true);
+      // The file outside the record stays ignored.
+      expect(ignoredOther(top)).toEqual(['other/b.tmp']);
+    }
+  );
 
-  it("refuses round 1's XS6 for a project below a non-ASCII folder, whose config origin git prints quoted", async () => {
+  it("refuses round 1's XS6 for a project below a non-ASCII folder, whose config origin git prints quoted, by the comparison (s114-m06)", async () => {
     const top = path.join(tmp, 'repo');
     fs.mkdirSync(top);
     g(top, ['init', '-q', '-b', 'main']);
@@ -146,11 +153,14 @@ describe('ignore sources reached through the record or the folder the move creat
       apply: true,
       checkProcesses: false,
     });
-    expect(moved.error?.message).toContain('through the record folder');
+    // The include stops applying after the rename: the setting it brought goes, and the file shows.
+    expect(moved.error?.message).toContain('setting: core.excludesfile');
+    expect(moved.error?.message).toContain('exposed: other/b.tmp');
+    expect(fs.existsSync(path.join(root, OLD, 'db', LEGACY.databaseFile))).toBe(true);
     expect(ignoredOther(top)).toEqual(['other/b.tmp']);
   });
 
-  it("refuses git's default excludes file reached through the record by .., as XDG_CONFIG_HOME spells it", async () => {
+  it("refuses git's default excludes file reached through the record by .., as XDG_CONFIG_HOME spells it, by the comparison (s114-m06)", async () => {
     const top = repo({ 'xdgx/git/ignore': '*.tmp\n' });
     const through = { ...env(), XDG_CONFIG_HOME: `${top}/${OLD}/../xdgx` };
     const ignored = () =>
@@ -169,7 +179,9 @@ describe('ignore sources reached through the record or the folder the move creat
       apply: true,
       checkProcesses: false,
     });
-    expect(moved.error?.message).toContain('through the record folder');
+    // After the rename the .. passes through a folder that is gone, so git reads no excludes file.
+    expect(moved.error?.message).toContain('input: excludes');
+    expect(moved.error?.message).toContain('exposed: other/b.tmp');
     expect(ignored()).toEqual(['other/b.tmp']);
   });
 

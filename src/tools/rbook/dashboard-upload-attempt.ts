@@ -33,6 +33,8 @@ const KEEPS_REMEDY = new Set([
   'REGISTRATION_NEEDS_USER_KEY',
   'DASHBOARD_NAME_MISMATCH',
   'DASHBOARD_PROJECT_ALREADY_EXISTS',
+  // s114-m07: whom to sign in as is the remedy, so it is stored with the mismatch.
+  'DASHBOARD_OWNER_MISMATCH',
 ]);
 
 export async function uploadFailure(

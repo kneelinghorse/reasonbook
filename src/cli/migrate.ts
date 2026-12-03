@@ -11,25 +11,16 @@ import { parseArgs, type CliIo } from './core';
 import { applyDocumentEdits, planDocumentEdits } from './migrate-docs';
 import {
   assertModernClients,
-  assertNoOpenFiles,
   assertNoRecordProcesses,
   assertProjectServerVersion,
-  modernClientProblems,
-  recordProcessProblems,
 } from './migrate-guard';
-import {
-  mayHaveSynced,
-  moveRecord,
-  readPending,
-  recoverMigration,
-  PENDING,
-  writePending,
-} from './migrate-store';
+import { moveRecord, readPending, recoverMigration, PENDING, writePending } from './migrate-store';
 import { acquireMigrationExclusion } from './migrate-exclusion';
 import { migrateConfig } from './migrate-config';
-import { exposureRefusal, planIgnores, shown, writeTwins, type IgnorePlan } from './migrate-ignore';
-import { dryBackstop } from './migrate-dry-run';
-import { recordMoveInIndex } from './migrate-index';
+import { planIgnores } from './migrate-ignore';
+import { shown, twinsWaitingNote, writeTwins } from './migrate-twins';
+import { previewMove } from './migrate-dry-run';
+import { recordMoveInIndex, twinsOnlyInIndex } from './migrate-index';
 import { ProjectGraphRegistry } from '../intelligence/project-graph-registry';
 import { finishDashboardPath, type PathStep } from './migrate-dashboard-path';
 import { boundErrorValue } from '../tools/rbook/error-bounds';
@@ -41,6 +32,10 @@ export interface MigrationOptions {
   readonly docsOnly?: boolean;
   /** Process-list seam for isolated tests; the CLI never disables this check. */
   readonly checkProcesses?: boolean;
+  /** s114-m06: the caller's working folder, where the check's second pair asks git. */
+  readonly cwd?: string;
+  /** s114-m06: one line before each snapshot of git's answers; the CLI writes it to stderr. */
+  readonly progress?: (line: string) => void;
 }
 export interface MigrationResult {
   readonly dryRun: boolean;
@@ -61,16 +56,11 @@ export interface MigrationResult {
   readonly blocked?: string[];
   /** s109-m01, a dry run only: each rbook/ twin the move would add, as "<file>: <line>". */
   readonly twins?: string[];
-}
-
-/** A check's refusal as a line of the dry run's list, or none. */
-function wouldRefuse(check: () => void): string[] {
-  try {
-    check();
-    return [];
-  } catch (error) {
-    return [error instanceof Error ? error.message : String(error)];
-  }
+  /**
+   * s114-m06, a dry run only: what the apply's comparison of git's answers may refuse over, from the
+   * files git names before the move that lie inside the record; a prediction, never a refusal.
+   */
+  readonly predicted?: string[];
 }
 
 /**
@@ -153,16 +143,18 @@ export async function migrateProject(
       if (options.checkProcesses !== false) assertNoRecordProcesses('pre-guard');
       const notes: string[] = [];
       const info: string[] = [];
-      recoverMigration(root, true, notes, info);
+      // s114-m06: a record .gitignore recovery left because it changed is said whatever follows.
+      const kept: string[] = [];
+      recoverMigration(root, true, notes, info, kept);
       // s109-m01: a store recovery left in rollback-journal mode would move as one, so the retry
       // waits until a client has put it back; a committed move only reports it.
       if (notes.length && resolveRecordPaths(root).legacy)
         throw new Error(
-          `${[...notes, ...info].join(' ')} Recovery released the migration guard; retry the move once that program ends. Nothing was moved.`
+          `${[...notes, ...kept, ...info].join(' ')} Recovery released the migration guard; retry the move once that program ends. Nothing was moved.`
         );
       // A backup recovery found moves with the folder, where migrate's lines ignore it, so it is
       // named only when the retry refuses and the record stays where it was.
-      left.push(...notes);
+      left.push(...kept, ...notes);
     }
     const paths = resolveRecordPaths(root);
     const old = path.join(root, LEGACY.recordDirectory);
@@ -182,55 +174,27 @@ export async function migrateProject(
       willMove || !paths.legacy,
       configDirectory
     );
-    if (!options.apply) {
-      const home = options.env.HOME ?? os.homedir();
-      // s109-m01: git's refusals and the backstop, read without a write.
-      let ignores: IgnorePlan | undefined;
-      const gitBlocked = willMove
-        ? wouldRefuse(() => {
-            ignores = planIgnores(root, options.env);
-            const exposed = dryBackstop(root, ignores);
-            if (exposed.length) throw new Error(exposureRefusal(exposed));
-          })
-        : [];
-      const twins = (ignores?.chain ?? []).flatMap((link) =>
-        link.added.map((line) => `${link.file}: ${shown(line)}`)
-      );
-      const blocked = [
-        ...wouldRefuse(() => assertProjectServerVersion(root, willMove)),
-        ...(willMove
-          ? [
-              ...modernClientProblems(home).map((problem) => problem.message),
-              ...(options.checkProcesses !== false
-                ? recordProcessProblems(mayHaveSynced(paths.dbPath) ? 'shared' : 'pre-guard').map(
-                    (problem) => problem.message
-                  )
-                : []),
-              ...wouldRefuse(() => assertNoOpenFiles(old, undefined, { refuseSlowWarnings: true })),
-              ...gitBlocked,
-            ]
-          : []),
-      ];
-      return {
-        success: true,
-        data: {
-          dryRun: true,
-          moved: false,
-          changed: [
-            ...(willMove ? [`${old} -> ${path.join(root, 'rbook')}`] : []),
-            ...(ignores?.chain ?? []).filter((link) => link.added.length).map((link) => link.file),
-            ...planned.edits.map((edit) => edit.file),
-          ],
-          left: [...(ignores?.left ?? []), ...planned.left],
-          blocked,
-          ...(willMove ? { twins } : {}),
-        },
-      };
-    }
+    if (!options.apply)
+      return previewMove({
+        root,
+        env: options.env,
+        cwd: options.cwd ?? process.cwd(),
+        home: options.env.HOME ?? os.homedir(),
+        willMove,
+        checkProcesses: options.checkProcesses !== false,
+        old,
+        dbPath: paths.dbPath,
+        documents: planned.edits.map((edit) => edit.file),
+        documentsLeft: planned.left,
+        progress: options.progress,
+      });
     assertProjectServerVersion(root, willMove);
     if (willMove) {
       assertModernClients(options.env.HOME ?? os.homedir());
-      const record = moveRecord(root, options.checkProcesses !== false, options.env);
+      const record = moveRecord(root, options.checkProcesses !== false, options.env, {
+        cwd: options.cwd,
+        progress: options.progress,
+      });
       backup = record.backup;
       left.push(...record.left);
       moved = true;
@@ -246,22 +210,24 @@ export async function migrateProject(
     if (following && !moved) {
       try {
         const retry = planIgnores(root, options.env, { folder });
-        writeTwins(retry);
+        writeTwins(retry, true);
         for (const link of retry.chain)
           if (link.added.length)
             left.push(`${link.file}: migrate added ${link.added.map(shown).join(', ')}.`);
       } catch (error) {
         twinsWaiting = (error as Error).message;
-        left.push(
-          `migrate could not give the .gitignore files above the record the rbook/ twins of their rules naming ${folder}/ (${twinsWaiting}); a later reasonbook migrate --apply writes them. Until then, do not commit with git add -A or git commit -a: either would commit files under rbook/ that those rules ignore under ${folder}/.`
-        );
       }
     }
     // s109-m01: git's index first, so no ordinary commit drops a moved file while a later follow-up
     // waits; a retry runs it whenever the marker exists, whatever its text says.
     const index = following
-      ? recordMoveInIndex(root, options.env, folder, moved)
+      ? recordMoveInIndex(root, options.env, folder, moved, !twinsWaiting)
       : { done: true, pending: [], left: [] };
+    // s114-m04: git commit -a's harm is read from git's index and the disk once the index step ran.
+    if (twinsWaiting)
+      left.push(
+        twinsWaitingNote(folder, twinsWaiting, twinsOnlyInIndex(root, options.env, folder))
+      );
     left.push(...index.left);
     // Re-plan against the committed directory, including retries after follow-up failures.
     const finalPaths = resolveRecordPaths(root);
@@ -359,6 +325,8 @@ export async function runMigrate(argv: readonly string[], io: CliIo): Promise<nu
           env: io.env,
           apply: flags.apply === 'true',
           docsOnly: flags['docs-only'] === 'true',
+          cwd: io.cwd,
+          progress: (line) => io.stderr(line),
         });
     io.stdout(`${JSON.stringify(result, null, 2)}\n`);
     return result.success ? 0 : 1;

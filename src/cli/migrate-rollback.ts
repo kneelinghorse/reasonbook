@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // ABOUTME: Rolls an interrupted or refused move back by its journal, never overwriting another writer, and lets a
 // ABOUTME: crashed owner's guard go; a move that renamed nothing needs no open-file check to release it (#913).
+import { createHash } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { LEGACY } from '../intelligence/legacy-compat';
@@ -13,6 +14,7 @@ import {
   pendingAfterCommit,
   PENDING,
   release,
+  replaceWhole,
   writeMigrationState,
   type Journal,
 } from './migrate-state';
@@ -43,7 +45,12 @@ function nothingRenamed({ phase, source, destination }: Journal): boolean {
   );
 }
 
-export function rollback(root: string, journal: Journal): string[] {
+export function rollback(
+  root: string,
+  journal: Journal,
+  /** Where the note naming a .gitignore left as it was changed goes; the returned notes otherwise. */
+  kept?: string[]
+): string[] {
   const { source, destination } = journal;
   if (fs.existsSync(source) && fs.existsSync(destination))
     throw new Error(
@@ -63,18 +70,39 @@ export function rollback(root: string, journal: Journal): string[] {
   }
   if (current === destination) fs.renameSync(destination, source);
   const ignore = path.join(source, '.gitignore');
+  // s114-m06 (critic A, round 1, finding 1): the old bytes go back only over migrate's own edit. A
+  // file that already holds them, as after a crash before the edit, is left; one changed since, by
+  // an owner or an agent during the move, is left as it is and named.
+  const changed: string[] = [];
   if (journal.ignoreEdited !== false) {
-    if (journal.originalIgnore === null) fs.rmSync(ignore, { force: true });
-    else {
-      fs.writeFileSync(
-        ignore,
-        journal.originalIgnoreBytes !== undefined
+    const before =
+      journal.originalIgnore === null
+        ? null
+        : journal.originalIgnoreBytes !== undefined
           ? Buffer.from(journal.originalIgnoreBytes, 'base64')
-          : journal.originalIgnore
+          : Buffer.from(journal.originalIgnore);
+    const stat = fs.lstatSync(ignore, { throwIfNoEntry: false });
+    const now = stat?.isFile() ? fs.readFileSync(ignore) : null;
+    const asBefore = before === null ? !stat : now !== null && now.equals(before);
+    // A file gone since is put back: leaving it gone would make the store visible to git (the build
+    // critic A, round 2).
+    const ours =
+      journal.writtenIgnoreSha256 === undefined ||
+      !stat ||
+      (now !== null &&
+        createHash('sha256').update(now).digest('hex') === journal.writtenIgnoreSha256);
+    if (asBefore) {
+      // nothing to put back
+    } else if (!ours)
+      (kept ?? changed).push(
+        `${ignore} changed during the move, so migrate left it as it is rather than put back its bytes from before; remove the store and backup lines migrate added there if the record stays in this folder.`
       );
-      fs.chmodSync(ignore, journal.ignoreMode);
-    }
+    else if (before === null) fs.rmSync(ignore, { force: true });
+    // Whole, through a temporary file, so a cut restore leaves migrate's edit, never a cut file.
+    else replaceWhole(ignore, before, journal.ignoreMode);
   }
+  // A whole-file write the owner died in leaves its temporary file beside the .gitignore.
+  fs.rmSync(`${ignore}.rbook-${journal.pid}.tmp`, { force: true });
   cutoverSeams.beforeRollbackVerify();
   const store = path.join(source, 'db', LEGACY.databaseFile);
   // s109-m01: a store another program keeps in rollback-journal mode no longer keeps the guard.
@@ -87,7 +115,7 @@ export function rollback(root: string, journal: Journal): string[] {
       : []
     : verify(store, journal.journalMode);
   release(root);
-  return notes;
+  return [...changed, ...notes];
 }
 
 /**
@@ -99,11 +127,13 @@ export function recoverMigration(
   coordinated = false,
   notes: string[] = [],
   /** What it found but did not fail at, such as a backup git can see. */
-  info: string[] = notes
+  info: string[] = notes,
+  /** s114-m06: a record .gitignore it left because it changed during the move; said even when the retry moves. */
+  kept: string[] = notes
 ): boolean {
   const release = coordinated ? () => {} : acquireMigrationExclusion(root);
   try {
-    return recoverOwnedMigration(root, notes, info);
+    return recoverOwnedMigration(root, notes, info, kept);
   } finally {
     release();
   }
@@ -129,7 +159,12 @@ function namesRoot(journal: Journal, root: string): boolean {
   }
 }
 
-function recoverOwnedMigration(root: string, notes: string[], info: string[]): boolean {
+function recoverOwnedMigration(
+  root: string,
+  notes: string[],
+  info: string[],
+  kept: string[]
+): boolean {
   const file = path.join(root, JOURNAL);
   const lock = path.join(root, LOCK);
   if (!fs.existsSync(file) && !fs.existsSync(lock)) return false;
@@ -163,7 +198,7 @@ function recoverOwnedMigration(root: string, notes: string[], info: string[]): b
       writeMigrationState(path.join(root, PENDING), pendingAfterCommit(journal));
       release(root);
     } else {
-      notes.push(...rollback(root, journal));
+      notes.push(...rollback(root, journal, kept));
       // A crashed move's backup sits under the old folder again; say so when git can see it, since
       // the restored .gitignore may not ignore it (round-2 verifier A, note 2).
       const backup = path.join(journal.source, path.relative(journal.destination, journal.backup));

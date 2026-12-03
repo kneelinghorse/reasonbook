@@ -95,10 +95,6 @@
       "sha256": "d3a28e73527d2517fb3fa73e27321448db8f30f869f088ecf889c7e4687fa48f"
     },
     {
-      "file": "tests/tools/rbook/registration-create-only.test.ts",
-      "sha256": "e805f9f80e23564f6c210a3299b1bba9af5bf3f360e32bf225ce57b3b1f4c135"
-    },
-    {
       "file": "tests/tools/rbook/registration-heal-real-store.test.ts",
       "sha256": "9603f9009ceafa56c3d8a907a0217d75186dc6ea73e5017b83c9fec2384baadf"
     },

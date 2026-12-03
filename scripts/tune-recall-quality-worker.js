@@ -1,23 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
-// ABOUTME: Scores one half of one private store's natural citation units on compiled retrieval.
+// ABOUTME: Scores every natural citation unit of one private store on compiled retrieval builds.
 // ABOUTME: Builds each slice once per build and keeps label and ranking details in scratch.
 
 const fs = require('fs');
 const { performance } = require('perf_hooks');
-const { createSlice, timeMs } = require('./retrieval-quality-fixture');
+const { createSlice, sha, timeMs } = require('./retrieval-quality-fixture');
 const {
   ageBand,
+  eligibleRows,
   fixedLabels,
   labelHalf,
   loadBuild,
   observation,
 } = require('./recall-quality-retrieval');
-const { missClassNames } = require('./tune-recall-quality-report');
+const { missClassNames, surfaces } = require('./tune-recall-quality-report');
 
 const dayMs = 86_400_000;
 const typedIds = (rows) => rows.map(({ type, id }) => `${type === 'learning' ? 'l' : 'd'}:${id}`);
 const decisionIds = (rows) => rows.map(({ id }) => `d:${id}`);
-const checkedSurfaces = ['searchR5', 'missionR5', 'firstPromptR5', 'laterPromptR3'];
+const targetTypes = [
+  ['decision', 'd:'],
+  ['learning', 'l:'],
+];
+
 function classifyMisses(source, slice, text, type, tuning, ids, counts) {
   const base = type === 'decision' ? 'strategic_decisions' : 'learnings';
   const status = slice.db.prepare(`SELECT status FROM ${base} WHERE id = ?`);
@@ -80,14 +85,66 @@ function classifyMisses(source, slice, text, type, tuning, ids, counts) {
   }
 }
 
-async function scoreBuild(source, corpus, queries, half, configurations) {
-  const checking = half === 'test';
-  const surfaces = checking ? ['searchR10', ...checkedSurfaces] : ['searchR10'];
+/**
+ * Leave out every unit that shares a row with an already scored store: a unit goes when its citing
+ * row's text, or the text of any of its positives, has a hash in `shared` (SHA-256 of a decision's
+ * decision_text or a learning's content, as stored). A mission's own text is not hashed, and a
+ * mission's unit is its decision targets alone, so its learning targets cannot remove it.
+ * How many units went is `unitCounts` before minus `unitCounts` after, kind by kind.
+ */
+function withoutSharedRows(corpus, queries, shared) {
+  if (!shared.size) return queries;
+  const hashes = new Map([
+    ...corpus.decisions.map(({ id, decision_text }) => [`d:${id}`, sha(decision_text ?? '')]),
+    ...corpus.learnings.map(({ id, content }) => [`l:${id}`, sha(content ?? '')]),
+  ]);
+  const isShared = (typed) => shared.has(hashes.get(typed));
+  const prefixOf = { decision: 'd:', learning: 'l:' };
+  return queries.flatMap((query) => {
+    const citing = prefixOf[query.kind];
+    if (citing && isShared(`${citing}${query.rowId}`)) return [];
+    const scored = query.kind === 'mission' ? targetTypes.slice(0, 1) : targetTypes;
+    const dropped = scored
+      .map(([, prefix]) => prefix)
+      .filter((prefix) => query.positiveIds.some((id) => id.startsWith(prefix) && isShared(id)));
+    if (!dropped.length) return [query];
+    const positiveIds = query.positiveIds.filter((id) => !dropped.includes(id.slice(0, 2)));
+    return positiveIds.length ? [{ ...query, positiveIds }] : [];
+  });
+}
+
+/**
+ * Every baseline is paired with the same candidate runs, so their extractors must give one set of
+ * labels. They do while the sealed gate pins the parser; a build that differs is refused.
+ */
+function agreedLabels(labelled) {
+  if (labelled.some((queries) => JSON.stringify(queries) !== JSON.stringify(labelled[0])))
+    throw new Error('The baseline builds label this store differently');
+  return labelled[0];
+}
+
+/** Scored units by kind: a search unit per target type; a mission or hook unit needs a decision. */
+function unitCounts(queries) {
+  const counts = { search: 0, mission: 0, hooks: 0 };
+  for (const query of queries) {
+    const decisions = query.positiveIds.some((id) => id.startsWith('d:'));
+    if (query.kind === 'mission') counts.mission += Number(decisions);
+    else {
+      counts.search += targetTypes.filter(([, prefix]) =>
+        query.positiveIds.some((id) => id.startsWith(prefix))
+      ).length;
+      counts.hooks += Number(decisions);
+    }
+  }
+  return counts;
+}
+
+async function scoreBuild(source, corpus, queries, configurations) {
   const empty = () => Object.fromEntries(surfaces.map((surface) => [surface, []]));
   const runs = configurations.map((configuration) => ({
     recall: empty(),
     queryTimes: empty(),
-    ...(checking && configuration
+    ...(configuration
       ? { missClasses: Object.fromEntries(missClassNames.map((name) => [name, 0])) }
       : {}),
   }));
@@ -122,25 +179,22 @@ async function scoreBuild(source, corpus, queries, half, configurations) {
     );
   try {
     for (const query of queries) {
-      if (!checking && query.kind === 'mission') continue;
       slice.fill(query);
       Date.now = () => query.cutoff;
+      const half = labelHalf(corpus.projectId, query);
       const ageOf = (id) => ageBand((query.cutoff - times.get(id)) / dayMs);
       const decisions = query.positiveIds.filter((id) => id.startsWith('d:'));
       for (const [index, configuration] of configurations.entries()) {
         keywordTuning = configuration;
         const run = runs[index];
-        const measure = async (surface, type, positives, invoke) => {
+        const measure = async (surface, type, positives, invoke, extra = {}) => {
           const started = performance.now();
           const retrieved = await invoke();
           run.queryTimes[surface].push(performance.now() - started);
-          const unit = observation(
-            JSON.stringify([query.id, type]),
-            half,
-            positives,
-            retrieved,
-            ageOf
-          );
+          const unit = {
+            ...observation(JSON.stringify([query.id, type]), half, positives, retrieved, ageOf),
+            ...extra,
+          };
           if (surface === 'searchR10') {
             const retrievedSet = new Set(retrieved);
             const found = (labels) => labels.map((id) => retrievedSet.has(id));
@@ -165,14 +219,18 @@ async function scoreBuild(source, corpus, queries, half, configurations) {
           continue;
         }
         const diagnostics = [];
-        for (const [type, prefix] of [
-          ['decision', 'd:'],
-          ['learning', 'l:'],
-        ]) {
+        for (const [type, prefix] of targetTypes) {
           const positives = query.positiveIds.filter((id) => id.startsWith(prefix));
           if (!positives.length) continue;
-          const retrieved = await measure('searchR10', type, positives, () =>
-            search(query.full, type, 10)
+          // Rows of the target type that a search could return at the citing time. The guards'
+          // small-table stratum reads it, so both depths carry it.
+          const size = { eligibleRows: eligibleRows(slice, type) };
+          const retrieved = await measure(
+            'searchR10',
+            type,
+            positives,
+            () => search(query.full, type, 10),
+            size
           );
           if (run.missClasses) {
             const missed = positives
@@ -180,17 +238,16 @@ async function scoreBuild(source, corpus, queries, half, configurations) {
               .map((id) => Number(id.slice(2)));
             if (missed.length) diagnostics.push({ type, missed });
           }
-          if (checking)
-            await measure('searchR5', type, positives, () => search(query.cite, type, 5));
+          await measure('searchR5', type, positives, () => search(query.cite, type, 5), size);
         }
-        // Classification uses the selected arm's pools on this same slice. It stays
-        // outside the measured top-10 query and never changes the score or selection.
+        // Classification uses this candidate's pools on this same slice. It stays outside the
+        // measured top-10 query and never changes a score.
         for (const { type, missed } of diagnostics) {
           await read(() =>
             classifyMisses(source, slice, query.full, type, configuration, missed, run.missClasses)
           );
         }
-        if (!checking || !decisions.length) continue;
+        if (!decisions.length) continue;
         const options = { nowMs: query.cutoff, deadlineAtMs: query.cutoff + 60_000 };
         await measure('firstPromptR5', 'decision', decisions, () => {
           const first = source.recallFirstPrompt(slice.dbPath, query.cite, options);
@@ -213,20 +270,29 @@ async function scoreBuild(source, corpus, queries, half, configurations) {
   return runs;
 }
 
-async function measureStore({ store, builds, half, configurations }) {
+async function measureStore({ store, builds, configurations, sharedHashes, countOnly }) {
   const { projectId, corpus } = store;
-  const baselineSource = loadBuild(builds.baseline.root);
-  const { queries } = fixedLabels(corpus, baselineSource);
-  const selected = queries.filter((query) => labelHalf(projectId, query) === half);
-  const [baseline] = await scoreBuild(baselineSource, corpus, selected, half, [undefined]);
+  const sources = builds.baselines.map(({ root }) => loadBuild(root));
+  const labelled = agreedLabels(sources.map((source) => fixedLabels(corpus, source).queries));
+  const shared = new Set(sharedHashes ? JSON.parse(fs.readFileSync(sharedHashes, 'utf8')) : []);
+  const queries = withoutSharedRows(corpus, labelled, shared);
+  const before = unitCounts(labelled);
+  const units = unitCounts(queries);
+  const removedUnits = Object.fromEntries(
+    Object.keys(units).map((kind) => [kind, before[kind] - units[kind]])
+  );
+  const labels = { units, removedUnits };
+  if (countOnly) return { projectId, labels };
+  const baselines = [];
+  for (const source of sources)
+    baselines.push((await scoreBuild(source, corpus, queries, [undefined]))[0]);
   const candidates = await scoreBuild(
     loadBuild(builds.candidate.root),
     corpus,
-    selected,
-    half,
+    queries,
     configurations
   );
-  return { projectId, baseline, candidates };
+  return { projectId, labels, baselines, candidates };
 }
 
 if (require.main === module) {
@@ -239,3 +305,5 @@ if (require.main === module) {
       process.exitCode = 1;
     });
 }
+
+module.exports = { agreedLabels, withoutSharedRows, unitCounts };

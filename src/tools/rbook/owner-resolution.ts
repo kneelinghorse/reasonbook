@@ -9,6 +9,7 @@ import { RbookErrors } from './errors';
 import type { RbookToolError } from './types';
 import { isMembersCopy } from './record-membership';
 import { checkWrite, type WriteSink } from './write-guard';
+import { OWNER_MISMATCH_PREFIX } from '../../intelligence/project-upload-reader';
 
 export interface OwnerResolutionResult {
   owner: string | null;
@@ -162,7 +163,7 @@ export async function resolveAndPersistOwner(
   if (localProjectId && existing && !ownerConfirmed)
     return unavailable({
       code: 'DASHBOARD_OWNER_MISMATCH',
-      message: `The latest dashboard listing could not confirm this store's owner (${existing}).`,
+      message: `${OWNER_MISMATCH_PREFIX}the latest dashboard listing could not confirm this store's owner (${existing}).`,
       suggestion: 'Sign in to the account that owns this store; no upload was sent.',
     });
   // s96-m02: this is a write path (a checkpoint, a message send), so the sign-in's identity is kept
@@ -233,7 +234,7 @@ export async function resolveAndPersistOwner(
   if (existing && username && username.trim() !== existing)
     return unavailable({
       code: 'DASHBOARD_OWNER_MISMATCH',
-      message: `The dashboard account differs from this store's owner (${existing}).`,
+      message: `${OWNER_MISMATCH_PREFIX}the dashboard account differs from this store's owner (${existing}).`,
       suggestion: 'Sign in to the account that owns this store; no upload was sent.',
     });
 

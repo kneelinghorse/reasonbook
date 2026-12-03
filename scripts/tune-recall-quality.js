@@ -1,179 +1,166 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: Apache-2.0
-// ABOUTME: Runs Sprint 113's pre-registered keyword tuning experiment on one private snapshot.
-// ABOUTME: Selects on the tune half, evaluates one held-out setting, and publishes aggregates only.
+// ABOUTME: Scores an ordered list of keyword settings on one private snapshot, against named builds.
+// ABOUTME: Takes the first setting that passes the pooled checks and the store and stratum guards.
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { execFile } = require('child_process');
+const { execFile, execFileSync } = require('child_process');
 const { performance } = require('perf_hooks');
 const { parseArgs, promisify } = require('util');
 const { buildCommit } = require('./measure-recall-quality');
 const { assertOutsideConfig } = require('./recall-quality-paths');
-const { heldOut, pairedUnits, searchTiming } = require('./tune-recall-quality-report');
-const { sha } = require('./retrieval-quality-fixture');
-const { BOOTSTRAP } = require('./retrieval-quality-metrics');
+const {
+  compareWith,
+  guardNames,
+  pooledMissClasses,
+  rules,
+  stageOne,
+  surfaces,
+} = require('./tune-recall-quality-report');
+const { captureSnapshot, readSnapshot, rowHashes } = require('./tune-recall-quality-snapshot');
 
 const run = promisify(execFile);
+const checkout = path.resolve(__dirname, '..');
+const SETTINGS = {
+  keywordCap: [16, 32, 64],
+  keywordSelection: ['first', 'rarest'],
+  poolMultiplier: [5, 10, 20],
+  citationRankCap: [10, 32],
+};
+const usage =
+  'Usage: tune-recall-quality.js --capture FILE (--registry FILE | --stores FILE) [--build REF]\n' +
+  '       tune-recall-quality.js --snapshot FILE --baseline NAME=REF [--baseline NAME=REF ...]\n' +
+  '         --candidate REF --candidates FILE --output FILE\n' +
+  '         [--exclude-rows-of SNAPSHOT] [--apart PROJECT_ID ...] [--count-only]';
 
-function initialSettings() {
-  return [16, 32, 64].flatMap((keywordCap) =>
-    ['first', 'rarest'].flatMap((keywordSelection) =>
-      [5, 10, 20].map((poolMultiplier) => ({
-        keywordCap,
-        keywordSelection,
-        poolMultiplier,
-        citationRankCap: 32,
-      }))
+function readCandidates(file) {
+  const list = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const valid = (setting) =>
+    setting &&
+    Object.keys(setting).length === Object.keys(SETTINGS).length &&
+    Object.entries(SETTINGS).every(([key, allowed]) => allowed.includes(setting[key]));
+  if (!Array.isArray(list) || !list.length || !list.every(valid))
+    throw new Error('The candidate list needs one complete keyword setting per entry');
+  if (new Set(list.map((setting) => JSON.stringify(setting))).size !== list.length)
+    throw new Error('The candidate list repeats a setting');
+  return list;
+}
+
+/**
+ * What a run names is checked before anything is built or scored. On a once-only cohort run, a
+ * mistyped id found afterwards would have scored the cohort and thrown the result away. Returns
+ * one distinct name per store: the guards name a store, and two projects can share a display name.
+ */
+function checkRun({ stores, baselines, apart }) {
+  const ids = stores.map(({ projectId }) => projectId);
+  if (new Set(baselines).size !== baselines.length) throw new Error('Two baselines share a name');
+  if (new Set(apart).size !== apart.length || apart.some((id) => !ids.includes(id)))
+    throw new Error('A store listed apart is not in the snapshot, or is listed twice');
+  if (apart.length === ids.length) throw new Error('Every store is listed apart');
+  return guardNames(stores);
+}
+
+const unitKind = {
+  searchR10: 'search',
+  searchR5: 'search',
+  missionR5: 'mission',
+  firstPromptR5: 'hooks',
+  laterPromptR3: 'hooks',
+};
+
+/**
+ * Reduce the workers' private receipts. The first candidate in the listed order that passes stage
+ * 1 is taken: order decides, never the score, so a later setting cannot win by fitting the cohort.
+ * The first baseline is the reference that items 2 to 4 of stage 1 are read against. Stores listed
+ * apart are reported by themselves and enter no pooled figure and no guard.
+ */
+function evaluateCandidates(results, { names, baselines, configurations, apart = [] }) {
+  if (
+    !Array.isArray(results) ||
+    !results.length ||
+    results.length !== names.length ||
+    results.some(
+      (store) =>
+        typeof store?.projectId !== 'string' ||
+        !store.projectId ||
+        !Array.isArray(store.baselines) ||
+        store.baselines.length !== baselines.length ||
+        !Array.isArray(store.candidates) ||
+        store.candidates.length !== configurations.length ||
+        [...store.baselines, ...store.candidates].some(
+          (arm) => !arm || surfaces.some((surface) => !Array.isArray(arm.recall?.[surface]))
+        )
     )
-  );
-}
-
-// Comparing the integer fractions avoids breaking mathematical ties when the same terms
-// add to different doubles. Bootstrap summaries still report the ordinary numeric means.
-function exactRecall(units) {
-  let numerator = 0n;
-  let denominator = 1n;
-  for (const { hits, positives } of units) {
-    if (
-      !Number.isSafeInteger(hits) ||
-      !Number.isSafeInteger(positives) ||
-      positives <= 0 ||
-      hits < 0 ||
-      hits > positives
-    )
-      throw new Error('Worker measurement has invalid tune counts');
-    const labels = BigInt(positives);
-    numerator = numerator * labels + BigInt(hits) * denominator;
-    denominator *= labels;
-  }
-  return { numerator, denominator: denominator * BigInt(units.length) };
-}
-
-function tuneWinner(evaluations) {
-  if (evaluations.some(({ searchR10 }) => searchR10.candidate === null))
-    throw new Error('Tune half has no paired search R@10 observations');
-  const byScore = (a, b) => {
-    const before = a.configuration;
-    const after = b.configuration;
-    const delta = b.exact.numerator * a.exact.denominator - a.exact.numerator * b.exact.denominator;
-    return (
-      Number(delta > 0n) - Number(delta < 0n) ||
-      before.keywordCap - after.keywordCap ||
-      before.poolMultiplier - after.poolMultiplier ||
-      after.citationRankCap - before.citationRankCap ||
-      Number(before.keywordSelection !== 'first') - Number(after.keywordSelection !== 'first')
-    );
-  };
-  return [...evaluations].sort(byScore)[0].configuration;
-}
-
-async function evaluateGrid(evaluate) {
-  let projectIds;
-  let tuneCohort;
-  const stage = async (half, configurations) => {
-    const stores = await evaluate(half, configurations);
-    if (
-      !Array.isArray(stores) ||
-      !stores.length ||
-      stores.some(
-        ({ projectId, baseline, candidates }) =>
-          typeof projectId !== 'string' ||
-          !projectId ||
-          !Array.isArray(baseline?.recall?.searchR10) ||
-          !Array.isArray(candidates) ||
-          candidates.length !== configurations.length ||
-          candidates.some((arm) => !arm)
+  )
+    throw new Error('Worker measurement omitted a store, a build or a setting');
+  if (new Set(results.map(({ projectId }) => projectId)).size !== results.length)
+    throw new Error('Worker measurement repeated a store');
+  const named = results.map((store, index) => ({ ...store, name: names[index] }));
+  checkRun({ stores: named, baselines, apart });
+  const stores = labelCounts(named, apart);
+  // Every build must have scored as many units of each kind as the labels hold. Rows missing from
+  // every arm alike would still pair, so the pairing alone cannot see them.
+  for (const [index, { baselines: before, candidates: after }] of results.entries()) {
+    for (const arm of [...before, ...after]) {
+      if (
+        surfaces.some(
+          (surface) => arm.recall[surface].length !== stores[index].units[unitKind[surface]]
+        )
       )
-    )
-      throw new Error('Worker stage omitted a store or setting');
-    const ids = stores.map(({ projectId }) => projectId);
-    if (
-      new Set(ids).size !== ids.length ||
-      (projectIds && JSON.stringify(ids) !== JSON.stringify(projectIds))
-    )
-      throw new Error('Worker measurement store cohort changed between stages');
-    projectIds ??= ids;
-    const cohort = new Map(
-      stores.flatMap(({ projectId, baseline }) =>
-        baseline.recall.searchR10.map(({ id, positives }) => [
-          JSON.stringify([projectId, id]),
-          positives,
-        ])
-      )
-    );
-    if (half === 'tune') {
-      if (tuneCohort && JSON.stringify([...cohort]) !== JSON.stringify([...tuneCohort]))
-        throw new Error('Worker measurement tune cohort changed before the citation round');
-      tuneCohort ??= cohort;
-    } else if ([...cohort.keys()].some((id) => tuneCohort.has(id))) {
-      throw new Error('Worker measurement repeated a tune identity on the test half');
+        throw new Error('Worker measurement does not hold the units its label counts state');
     }
-    return stores;
-  };
-  const tune = async (configurations) => {
-    const stores = await stage('tune', configurations);
-    return configurations.map((configuration, index) => {
-      const { summary, candidate } = pairedUnits(stores, index, 'searchR10', 'tune');
+  }
+  const apartStores = named.filter(({ projectId }) => apart.includes(projectId));
+  const setApart = apartStores.map(
+    ({ name }) => `store ${name}: listed apart, outside every guard and pooled figure`
+  );
+  const reduce = (members, verdict) =>
+    configurations.map((configuration, index) => {
+      const against = Object.fromEntries(
+        baselines.map((name, baseline) => [
+          name,
+          compareWith(
+            members,
+            members.map((store) => store.name),
+            baseline,
+            index
+          ),
+        ])
+      );
+      const figures = { configuration, against, missClasses: pooledMissClasses(members, index) };
+      if (!verdict) return figures;
+      const stage = stageOne(against, baselines[0]);
       return {
-        configuration,
-        searchR10: summary,
-        searchTiming: searchTiming(stores, index),
-        exact: exactRecall(candidate),
+        ...figures,
+        stageOne: { ...stage, unavailable: [...stage.unavailable, ...setApart] },
       };
     });
-  };
-
-  const initial = await tune(initialSettings());
-  const initialWinner = tuneWinner(initial);
-  const citationCaps = await tune([initialWinner, { ...initialWinner, citationRankCap: 10 }]);
-  const tuneEvaluations = [...initial, ...citationCaps];
-  const selected = tuneWinner(tuneEvaluations);
-  const test = heldOut(await stage('test', [selected]));
+  const candidates = reduce(
+    named.filter(({ projectId }) => !apart.includes(projectId)),
+    true
+  );
+  const firstPassing = candidates.findIndex(({ stageOne }) => stageOne.result === 'pass');
   return {
-    initialWinner,
-    tuneEvaluations: tuneEvaluations.map(({ configuration, searchR10, searchTiming }) => ({
-      configuration,
-      searchR10,
-      searchTiming,
-    })),
-    selected,
-    test,
-    eligibleForSealed: Object.values(test.guards).every((result) => result === 'pass'),
+    reference: baselines[0],
+    stores,
+    candidates,
+    firstPassing: firstPassing < 0 ? null : firstPassing,
+    // A store set apart decides nothing, so its figures carry no stage 1 verdict.
+    ...(apartStores.length ? { apart: reduce(apartStores, false) } : {}),
   };
 }
 
-function readSnapshot(file) {
-  const bytes = fs.readFileSync(file);
-  let snapshot;
-  try {
-    snapshot = JSON.parse(bytes);
-  } catch {
-    throw new Error('The private snapshot descriptor is not valid JSON');
-  }
-  if (
-    !snapshot ||
-    typeof snapshot.measuredAt !== 'string' ||
-    !Number.isFinite(Date.parse(snapshot.measuredAt)) ||
-    !Array.isArray(snapshot.stores) ||
-    !snapshot.stores.length ||
-    !Array.isArray(snapshot.skipped) ||
-    snapshot.registered !== snapshot.stores.length + snapshot.skipped.length
-  )
-    throw new Error('The private snapshot descriptor has inconsistent registry counts');
-  const ids = snapshot.stores.map((store) => store?.projectId);
-  if (
-    ids.some((id) => typeof id !== 'string' || !id) ||
-    new Set(ids).size !== ids.length ||
-    snapshot.stores.some((store) => store.corpus?.projectId !== store.projectId)
-  )
-    throw new Error('The private snapshot descriptor has inconsistent store identities');
-  return {
-    ...snapshot,
-    descriptorSha256: sha(bytes),
-    storeSetHash: sha(JSON.stringify(ids.sort())),
-  };
+function labelCounts(stores, apart = []) {
+  const kinds = ['search', 'mission', 'hooks'];
+  const counted = (counts) => kinds.every((kind) => Number.isSafeInteger(counts?.[kind]));
+  return stores.map(({ name, projectId, labels }) => {
+    const { units, removedUnits } = labels ?? {};
+    if (!counted(units) || !counted(removedUnits))
+      throw new Error('Worker omitted its label counts');
+    return { name, projectId, apart: apart.includes(projectId), units, removedUnits };
+  });
 }
 
 async function workers(stores, scratch, inputs, signal) {
@@ -215,7 +202,7 @@ async function workers(stores, scratch, inputs, signal) {
           : error.code === 'ENOENT'
             ? 'missing file'
             : 'no valid receipt';
-        failure ??= new Error(`Tuning worker ${index + 1} on the ${inputs.half} half: ${cause}`);
+        failure ??= new Error(`Tuning worker ${index + 1}: ${cause}`);
       }
     }
   };
@@ -225,80 +212,157 @@ async function workers(stores, scratch, inputs, signal) {
 }
 
 async function main(argv) {
-  const required = ['snapshot', 'baseline', 'candidate', 'output'];
+  const text = { type: 'string' };
   const { values } = parseArgs({
     args: argv,
-    options: Object.fromEntries(required.map((name) => [name, { type: 'string' }])),
+    options: {
+      capture: text,
+      registry: text,
+      stores: text,
+      build: text,
+      snapshot: text,
+      baseline: { type: 'string', multiple: true },
+      candidate: text,
+      candidates: text,
+      output: text,
+      'exclude-rows-of': text,
+      apart: { type: 'string', multiple: true },
+      'count-only': { type: 'boolean' },
+    },
   });
-  if (required.some((name) => !values[name]))
-    throw new Error(
-      'Usage: tune-recall-quality.js --snapshot FILE --baseline REF --candidate REF --output FILE'
-    );
-  const output = assertOutsideConfig(values.output);
-  if (fs.existsSync(output)) throw new Error('The aggregate output already exists');
-  const snapshot = readSnapshot(path.resolve(values.snapshot));
-  const checkout = path.resolve(__dirname, '..');
-  const scratch = fs.mkdtempSync(path.join(assertOutsideConfig(os.tmpdir()), 'rbook-recall-grid-'));
+  const scratch = fs.mkdtempSync(path.join(assertOutsideConfig(os.tmpdir()), 'rbook-recall-tune-'));
   const abort = new AbortController();
   const interrupt = () => abort.abort();
   process.once('SIGINT', interrupt);
   process.once('SIGTERM', interrupt);
   const started = performance.now();
+  let reserved = null;
   try {
-    const baseline = await buildCommit(checkout, values.baseline, path.join(scratch, 'baseline'));
-    abort.signal.throwIfAborted();
-    const candidateRoot = path.join(scratch, 'candidate');
-    const candidate = await buildCommit(checkout, values.candidate, candidateRoot);
-    const builds = { baseline, candidate };
-    const results = await evaluateGrid((half, configurations) => {
-      const stage = path.join(scratch, `${half}-${configurations.length}`);
-      fs.mkdirSync(stage);
-      console.log(JSON.stringify({ half, configurations: configurations.length }));
-      return workers(snapshot.stores, stage, { half, configurations, builds }, abort.signal);
+    if (values.capture) {
+      if (!values.registry === !values.stores) throw new Error(usage);
+      const storeFiles = values.stores && JSON.parse(fs.readFileSync(values.stores, 'utf8'));
+      if (storeFiles && (!Array.isArray(storeFiles) || !storeFiles.every(path.isAbsolute)))
+        throw new Error('The store list is a JSON array of absolute store file paths');
+      const build = await buildCommit(checkout, values.build ?? 'HEAD', path.join(scratch, 'b'));
+      const receipt = await captureSnapshot({
+        file: values.capture,
+        registry: values.registry && path.resolve(values.registry),
+        storeFiles,
+        build,
+        scratch,
+      });
+      console.log(JSON.stringify(receipt));
+      return;
+    }
+    const countOnly = values['count-only'] === true;
+    const baselineArgs = (values.baseline ?? []).map((pair) => /^([^=]+)=(.+)$/.exec(pair));
+    if (
+      !values.snapshot ||
+      !values.output ||
+      !baselineArgs.length ||
+      baselineArgs.some((match) => !match) ||
+      (!countOnly && (!values.candidate || !values.candidates))
+    )
+      throw new Error(usage);
+    const output = assertOutsideConfig(values.output);
+    if (fs.existsSync(output)) throw new Error('The aggregate output already exists');
+    const snapshot = readSnapshot(path.resolve(values.snapshot));
+    const other =
+      values['exclude-rows-of'] && readSnapshot(path.resolve(values['exclude-rows-of']));
+    const configurations = countOnly ? [] : readCandidates(path.resolve(values.candidates));
+    const apart = values.apart ?? [];
+    const names = checkRun({
+      stores: snapshot.stores,
+      baselines: baselineArgs.map(([, name]) => name),
+      apart,
     });
+    // The output is claimed before any build or score: a folder that cannot be written is found
+    // now, not after a run whose scratch is then removed.
+    fs.mkdirSync(path.dirname(output), { recursive: true });
+    fs.writeFileSync(output, '', { flag: 'wx' });
+    reserved = output;
+    const builds = { baselines: [] };
+    const built = new Map();
+    const build = async (ref) => {
+      // The same commit named twice is built once.
+      const commit = execFileSync(
+        'git',
+        ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`],
+        { cwd: checkout, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
+      ).trim();
+      if (!built.has(commit)) {
+        const root = path.join(scratch, `build-${built.size}`);
+        built.set(commit, await buildCommit(checkout, commit, root));
+        abort.signal.throwIfAborted();
+      }
+      return built.get(commit);
+    };
+    for (const [, name, ref] of baselineArgs)
+      builds.baselines.push({ name, ...(await build(ref)) });
+    if (!countOnly) builds.candidate = await build(values.candidate);
+    const inputs = { builds, configurations, countOnly };
+    let excluded = null;
+    if (other) {
+      const hashes = rowHashes(other);
+      inputs.sharedHashes = path.join(scratch, 'shared-hashes.json');
+      fs.writeFileSync(inputs.sharedHashes, JSON.stringify(hashes), { mode: 0o600 });
+      excluded = { descriptorSha256: other.descriptorSha256, rowHashes: hashes.length };
+    }
+    const stage = path.join(scratch, 'scores');
+    fs.mkdirSync(stage);
+    const loadAverage1m = Number(os.loadavg()[0].toFixed(2));
+    const results = await workers(snapshot.stores, stage, inputs, abort.signal);
     abort.signal.throwIfAborted();
     const identify = ({ commit, buildHash }) => ({ commit, buildHash });
     const report = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       snapshot: {
         measuredAt: snapshot.measuredAt,
+        source: snapshot.source ?? 'registry',
         descriptorSha256: snapshot.descriptorSha256,
         storeSetHash: snapshot.storeSetHash,
         registered: snapshot.registered,
         measured: snapshot.stores.length,
         skipped: snapshot.skipped.length,
+        // Why each store that could not be staged is missing. A listed file is named by its place.
+        skippedStores: snapshot.skipped.map(({ name, reason }) => ({ name, reason })),
       },
-      baseline: identify(baseline),
-      candidate: identify(candidate),
-      rules: {
-        split: 'm02 labelHalf groups by project, citing kind and citing row.',
-        selection:
-          'Highest exact pooled tune mean search R@10. Ties choose fewer keywords, then a smaller pool, rank 32, then first keywords.',
-        scores:
-          'A unit is a citing row and target type for search, or a citing row and decision targets for mission and hooks. Recall averages per-unit hit fraction. Age guards use the same R@10 units restricted to the positives in each named age band.',
-        interval: BOOTSTRAP,
-        timing: 'Nearest-rank p95 of one monotonic duration per search R@10 query.',
-        misses: 'One diagnostic class per held-out positive absent from the candidate top ten.',
-        guards:
-          'Held-out paired search R@10 lower bound must exceed zero. Search and mission R@5 and the two older age bands must have nonnegative upper bounds. Hook per-unit labelled scores must match. Search p95 ratio must be at most 1.2. A missing measurement stays unavailable.',
-      },
-      ...results,
+      baselines: builds.baselines.map(({ name, ...rest }) => ({ name, ...identify(rest) })),
+      ...(countOnly ? {} : { candidate: identify(builds.candidate) }),
+      excluded,
+      rules,
+      ...(countOnly
+        ? {
+            stores: labelCounts(
+              results.map((store, index) => ({ ...store, name: names[index] })),
+              apart
+            ),
+          }
+        : evaluateCandidates(results, {
+            names,
+            baselines: builds.baselines.map(({ name }) => name),
+            configurations,
+            apart,
+          })),
+      machine: { loadAverage1m, cpus: os.cpus().length },
       elapsedSeconds: Number(((performance.now() - started) / 1000).toFixed(3)),
     };
-    fs.mkdirSync(path.dirname(output), { recursive: true });
-    fs.writeFileSync(output, JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
+    fs.writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
+    reserved = null;
     console.log(
       JSON.stringify({
         elapsedSeconds: report.elapsedSeconds,
         measuredStores: report.snapshot.measured,
-        tuneEvaluations: results.tuneEvaluations.length,
-        testEvaluations: 1,
-        eligibleForSealed: results.eligibleForSealed,
+        ...(countOnly
+          ? { searchUnits: report.stores.reduce((sum, { units }) => sum + units.search, 0) }
+          : { candidates: report.candidates.length, firstPassing: report.firstPassing }),
       })
     );
   } finally {
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', interrupt);
+    // A run that did not finish leaves no empty report behind.
+    if (reserved) fs.rmSync(reserved, { force: true });
     fs.rmSync(scratch, { recursive: true, force: true });
   }
 }
@@ -309,4 +373,4 @@ if (require.main === module)
     process.exitCode = 1;
   });
 
-module.exports = { evaluateGrid };
+module.exports = { checkRun, evaluateCandidates, readCandidates };

@@ -10,6 +10,7 @@ import path from 'path';
 import { migrateProject } from '../../src/cli/migrate';
 import { DashboardClient } from '../../src/tools/rbook/dashboard-client';
 import { gitSees } from '../../src/cli/migrate-git';
+import { twinsOnlyInIndex } from '../../src/cli/migrate-index';
 import { cutoverSeams, JOURNAL, PENDING } from '../../src/cli/migrate-store';
 import { LEGACY } from '../../src/intelligence/legacy-compat';
 import { seedLegacyMigrationStore } from '../helpers/legacyMigrationStore';
@@ -132,6 +133,24 @@ const indexUnder = (r: Repo, folder: string) =>
 const read = (r: Repo, rel: string) => fs.readFileSync(path.join(r.top, rel), 'utf8');
 const guardsLeft = (r: Repo) =>
   fs.readdirSync(r.root).filter((name) => name.startsWith('.rbook-migration'));
+/**
+ * s114-m06: a refusal by the comparison of git's answers after the rename, naming each kind given,
+ * with the store and folder back and no guard left.
+ */
+function expectCheckRefused(
+  r: Repo,
+  result: { success: boolean; error?: { message: string } },
+  kinds: readonly string[]
+) {
+  expect(result.success).toBe(false);
+  const message = result.error?.message ?? '';
+  expect(message).toContain("changes git's answers");
+  for (const kind of kinds) expect(message).toContain(`${kind}: `);
+  expect(message).toContain('nothing was moved');
+  expect(fs.existsSync(path.join(r.root, 'rbook'))).toBe(false);
+  expect(fs.existsSync(path.join(r.root, OLD, 'db', STORE))).toBe(true);
+  expect(guardsLeft(r)).toEqual([]);
+}
 
 /** What a move must keep: each ignored file ignored, each tracked file in the index, at its new path. */
 function snapshot(r: Repo) {
@@ -560,19 +579,28 @@ describe('round 8 (#922): ignore sources inside the record, and the live environ
         fs.symlinkSync(`../../${OLD}/local.ignore`, path.join(r.top, '.git/info/exclude'));
       },
     ],
-  ])('refuses %s before any write, in the move and its dry run', async (_shape, arrange) => {
-    const r = repo({
-      files: { [`${OLD}/local.ignore`]: '*.tmp\n', [`${OLD}/a.tmp`]: 't\n', 'other/b.tmp': 'b\n' },
-    });
-    arrange(r);
-    expect(ignoredUnder(r, 'other')).toEqual(['other/b.tmp']);
-    const dry = await move(r.root, false);
-    expect(dry.data?.blocked).toEqual([expect.stringContaining('inside the record folder')]);
-    const result = await move(r.root);
-    expect(result.error?.message).toContain('inside the record folder');
-    expect(fs.existsSync(path.join(r.root, 'rbook'))).toBe(false);
-    expect(guardsLeft(r)).toEqual([]);
-  });
+  ])(
+    'refuses %s by the comparison after the rename, which its dry run predicts (s114-m06)',
+    async (_shape, arrange) => {
+      const r = repo({
+        files: {
+          [`${OLD}/local.ignore`]: '*.tmp\n',
+          [`${OLD}/a.tmp`]: 't\n',
+          'other/b.tmp': 'b\n',
+        },
+      });
+      arrange(r);
+      expect(ignoredUnder(r, 'other')).toEqual(['other/b.tmp']);
+      // The dry run cannot rename, so it predicts the file git reads inside the record and blocks nothing.
+      const dry = await move(r.root, false);
+      expect(dry.data?.blocked).toEqual([]);
+      expect(dry.data?.predicted).toEqual([expect.stringContaining('git reads ignore rules from')]);
+      const result = await move(r.root);
+      expectCheckRefused(r, result, ['input', 'exposed']);
+      expect(result.error?.message).toContain('exposed: other/b.tmp');
+      expect(ignoredUnder(r, 'other')).toEqual(['other/b.tmp']);
+    }
+  );
 
   it('moves the control: a core.excludesFile at the top level, relative', async () => {
     const r = repo({ files: { 'local.ignore': '*.tmp\n', [`${OLD}/a.tmp`]: 't\n' } });
@@ -1059,20 +1087,23 @@ describe('build critic B, round 1: what the first build missed', () => {
         g(r.top, ['config', 'include.path', `../${OLD}/git.config`]);
       },
     ],
-  ])('refuses an ignore source reached through the record: %s (B1)', async (_shape, arrange) => {
-    const r = repo(sharedSpec());
-    arrange(r);
-    expect(ignoredUnder(r, 'other')).toEqual(['other/b.tmp']);
-    expect((await move(r.root, false)).data?.blocked).toEqual([
-      expect.stringContaining('record folder'),
-    ]);
-    const result = await move(r.root);
-    expect(result.error?.message).toContain('record folder');
-    expect(ignoredUnder(r, 'other')).toEqual(['other/b.tmp']);
-    expect(fs.existsSync(path.join(r.root, 'rbook'))).toBe(false);
-  });
+  ])(
+    'refuses an ignore source reached through the record: %s (B1), by the comparison after the rename (s114-m06)',
+    async (_shape, arrange) => {
+      const r = repo(sharedSpec());
+      arrange(r);
+      expect(ignoredUnder(r, 'other')).toEqual(['other/b.tmp']);
+      // Nothing is blocked: a source reached through a link or a .. has its real path outside the
+      // record, so the dry run may not predict it either; the apply's comparison refuses it.
+      expect((await move(r.root, false)).data?.blocked).toEqual([]);
+      const result = await move(r.root);
+      expectCheckRefused(r, result, ['exposed']);
+      expect(result.error?.message).toContain('exposed: other/b.tmp');
+      expect(ignoredUnder(r, 'other')).toEqual(['other/b.tmp']);
+    }
+  );
 
-  it("refuses git's default excludes file inside the record, as an XDG_CONFIG_HOME there makes it", async () => {
+  it("refuses git's default excludes file inside the record, as an XDG_CONFIG_HOME there makes it, by the comparison (s114-m06)", async () => {
     const r = repo(sharedSpec());
     fs.mkdirSync(path.join(r.root, OLD, 'xdg', 'git'), { recursive: true });
     fs.copyFileSync(
@@ -1085,15 +1116,18 @@ describe('build critic B, round 1: what the first build missed', () => {
       apply: true,
       checkProcesses: false,
     });
-    expect(result.error?.message).toContain('inside the record folder');
+    expectCheckRefused(r, result, ['input', 'exposed']);
+    expect(result.error?.message).toContain('exposed: other/b.tmp');
   });
 
-  it('refuses a core.excludesFile that names a file only the move creates, under rbook/ (note 8)', async () => {
+  it('refuses a core.excludesFile that names a file only the move creates, under rbook/ (note 8), by the comparison (s114-m06)', async () => {
     const r = repo({ files: { [`${OLD}/local.ignore`]: '*.draft\n', 'other/plan.draft': 'p\n' } });
     g(r.top, ['config', 'core.excludesFile', 'rbook/local.ignore']);
     expect(visibleUnder(r, 'other')).toEqual(['other/plan.draft']);
     const result = await move(r.root);
-    expect(result.error?.message).toContain('the move creates');
+    // After the rename git reads the file and hides one it saw before.
+    expectCheckRefused(r, result, ['input', 'hidden']);
+    expect(result.error?.message).toContain('hidden: other/plan.draft');
     expect(visibleUnder(r, 'other')).toEqual(['other/plan.draft']);
   });
 
@@ -1385,12 +1419,451 @@ describe('round-2 verifier B: the twins are written whole', () => {
       error: undefined,
     });
     expect(retry.data?.left.join('\n')).toContain('git cannot run');
+    // s114-m04 (case 6): each command with its own harm; with the index step waiting too, git commit
+    // -a's is the index line's to name.
     expect(retry.data?.left.join('\n')).toContain(
-      'do not commit with git add -A or git commit -a: either would commit files under rbook/'
+      `do not commit with git add -A, which would commit files under rbook/ that those rules ignore under ${OLD}/.`
+    );
+    expect(retry.data?.left.join('\n')).toContain(
+      'and git commit -a, which commits the deletions without the new files, every tracked file under the record; both leave an entry flagged skip-worktree or assume-unchanged at its old path.'
     );
     expect(JSON.parse(fs.readFileSync(path.join(r.root, PENDING), 'utf8')).steps).toEqual([
       'the ignore rules',
       'the git index',
     ]);
+  });
+});
+
+describe("s114-m04 (case 6): a retry that waits names each git command's own harm", () => {
+  /** An older release's committed move under root: both renames and its marker, no twins, a new file. */
+  function moveAsAnOlderRelease(root: string) {
+    fs.renameSync(path.join(root, OLD), path.join(root, 'rbook'));
+    fs.renameSync(path.join(root, 'rbook/db', STORE), path.join(root, 'rbook/db/rbook.sqlite'));
+    fs.mkdirSync(path.join(root, 'rbook/jobs'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'rbook/jobs/new.pdf'), 'cv\n');
+    fs.writeFileSync(
+      path.join(root, PENDING),
+      JSON.stringify({ remaining: 'documents and registration' })
+    );
+  }
+  /** A repository whose root .gitignore ignores the old folder's jobs/, moved by an older release. */
+  function olderMove(): Repo {
+    const r = repo({
+      ignores: { '.gitignore': `${OLD}/jobs/\n` },
+      files: { [`${OLD}/notes.md`]: 'n\n', [`${OLD}/SESSIONS.jsonl`]: 's\n' },
+      // SESSIONS.jsonl is tracked although the record's own rules ignore it.
+      track: [`${OLD}/notes.md`, `${OLD}/SESSIONS.jsonl`],
+    });
+    moveAsAnOlderRelease(r.root);
+    return r;
+  }
+  /** The .gitignore in folder cannot be replaced, so the retry's twin step waits. */
+  function ignoreRefuses(folder: string) {
+    const write = fs.writeFileSync;
+    jest.spyOn(fs, 'writeFileSync').mockImplementation(((file: any, data: any, options: any) => {
+      if (
+        path.dirname(String(file)) === folder &&
+        path.basename(String(file)).startsWith('.gitignore')
+      )
+        throw Object.assign(new Error('simulated: permission denied'), { code: 'EACCES' });
+      return write(file, data, options);
+    }) as any);
+  }
+  /** A copy of the repository after the commands, so each command meets the state the retry left. */
+  function commitIn(r: Repo, name: string, commands: string[][]): string {
+    const copy = path.join(tmp, name);
+    fs.cpSync(r.top, copy, { recursive: true });
+    for (const args of commands) g(copy, args);
+    return copy;
+  }
+  const head = (copy: string) => lines(g(copy, ['ls-tree', '-r', '--name-only', 'HEAD']));
+  const under = (files: string[]) => files.filter((file) => /^(cmos|CMOS|rbook)\//.test(file));
+  const addAll = [
+    ['add', '-A'],
+    ['commit', '-q', '-m', 'after'],
+  ];
+  const commitAll = [['commit', '-q', '-a', '-m', 'after']];
+  const ADD_ALL = `do not commit with git add -A, which would commit files under rbook/ that those rules ignore under ${OLD}/`;
+  const DELETIONS =
+    "do not commit with git add -A or git commit -a: git sees the move as deletions plus new files, so git add -A would drop every tracked file the new folder's rules ignore, and git commit -a, which commits the deletions without the new files, every tracked file under the record; both leave an entry flagged skip-worktree or assume-unchanged at its old path.";
+  const succeeded = (result: { success: boolean; error?: unknown }) =>
+    expect({ success: result.success, error: result.error }).toEqual({
+      success: true,
+      error: undefined,
+    });
+
+  it("with the index step done: add -A commits a file the old rules ignore, and commit -a drops the index's twin", async () => {
+    const r = olderMove();
+    ignoreRefuses(r.top);
+    const retry = await move(r.root);
+    jest.restoreAllMocks();
+    succeeded(retry);
+    // The state the note speaks of: git's index holds the twin, the file on disk does not.
+    expect(g(r.top, ['show', ':.gitignore'])).toBe(`${OLD}/jobs/\n/rbook/jobs/\n`);
+    expect(read(r, '.gitignore')).toBe(`${OLD}/jobs/\n`);
+    expect(retry.data!.left.join('\n')).toContain(
+      `${ADD_ALL}, or with git commit -a, which would commit .gitignore as it is on disk, without the rbook/ lines git's index holds for it.`
+    );
+    // Each reason is what that command does here.
+    expect(head(commitIn(r, 'add-all', addAll))).toContain('rbook/jobs/new.pdf');
+    const committed = commitIn(r, 'commit-all', commitAll);
+    expect(g(committed, ['show', 'HEAD:.gitignore'])).toBe(`${OLD}/jobs/\n`);
+    expect(head(committed)).not.toContain('rbook/jobs/new.pdf');
+    expect(head(committed)).toEqual(
+      expect.arrayContaining(['rbook/notes.md', 'rbook/SESSIONS.jsonl'])
+    );
+  });
+
+  it('with the index step waiting: commit -a drops every tracked file under the record, add -A those the new rules ignore', async () => {
+    const r = olderMove();
+    // A lock git's index step waits on; the owner removes it before committing.
+    fs.writeFileSync(path.join(r.top, '.git', 'index.lock'), '');
+    ignoreRefuses(r.top);
+    const retry = await move(r.root);
+    jest.restoreAllMocks();
+    fs.rmSync(path.join(r.top, '.git', 'index.lock'));
+    succeeded(retry);
+    expect(indexUnder(r, OLD)).toEqual(
+      expect.arrayContaining([`${OLD}/notes.md`, `${OLD}/SESSIONS.jsonl`])
+    );
+    const text = retry.data!.left.join('\n');
+    // The twins' note names only git add -A here: git commit -a's harm is the index step's to name.
+    expect(text).toContain(`${ADD_ALL}.`);
+    expect(text).not.toContain('or with git commit -a');
+    expect(text).toContain(DELETIONS);
+    expect(under(head(commitIn(r, 'commit-all', commitAll)))).toEqual([]);
+    const added = head(commitIn(r, 'add-all', addAll));
+    expect(added).toContain('rbook/notes.md');
+    expect(added).toContain('rbook/jobs/new.pdf');
+    expect(added).not.toContain('rbook/SESSIONS.jsonl');
+    expect(added.filter((file) => file.startsWith(`${OLD}/`))).toEqual([]);
+  });
+
+  it('outside a work tree, names no git command at all (the build critic, round 1, E1)', async () => {
+    const root = path.join(tmp, 'plain');
+    seedLegacyMigrationStore(root);
+    fs.writeFileSync(path.join(root, '.gitignore'), `${OLD}/jobs/\n`);
+    moveAsAnOlderRelease(root);
+    ignoreRefuses(root);
+    const retry = await move(root);
+    jest.restoreAllMocks();
+    succeeded(retry);
+    const text = retry.data!.left.join('\n');
+    expect(text).toContain(
+      `migrate could not give the .gitignore files above the record the rbook/ twins of their rules naming ${OLD}/ (simulated: permission denied); a later reasonbook migrate --apply writes them.`
+    );
+    expect(text).not.toMatch(/git add -A|git commit -a/);
+  });
+
+  it('with an untracked root .gitignore, warns against add -A only, since commit -a leaves it out (E2)', async () => {
+    const r = repo({
+      files: { [`${OLD}/notes.md`]: 'n\n' },
+      track: [`${OLD}/notes.md`],
+    });
+    fs.writeFileSync(path.join(r.top, '.gitignore'), `${OLD}/jobs/\n`);
+    moveAsAnOlderRelease(r.root);
+    ignoreRefuses(r.top);
+    const retry = await move(r.root);
+    jest.restoreAllMocks();
+    succeeded(retry);
+    expect(g(r.top, ['ls-files', '--', '.gitignore'])).toBe('');
+    const text = retry.data!.left.join('\n');
+    expect(text).toContain(`${ADD_ALL}.`);
+    expect(text).not.toContain('or with git commit -a');
+    const committed = head(commitIn(r, 'commit-all', commitAll));
+    expect(committed).toContain('rbook/notes.md');
+    expect(committed).not.toContain('.gitignore');
+    expect(committed).not.toContain('rbook/jobs/new.pdf');
+    expect(head(commitIn(r, 'add-all', addAll))).toContain('rbook/jobs/new.pdf');
+  });
+
+  it("with a flagged root .gitignore, says git's index cannot carry its lines and the file lacks them (E3)", async () => {
+    const r = olderMove();
+    g(r.top, ['update-index', '--assume-unchanged', '.gitignore']);
+    ignoreRefuses(r.top);
+    const retry = await move(r.root);
+    jest.restoreAllMocks();
+    succeeded(retry);
+    expect(g(r.top, ['show', ':.gitignore'])).toBe(`${OLD}/jobs/\n`);
+    const text = retry.data!.left.join('\n');
+    expect(text).toContain(`${ADD_ALL}.`);
+    expect(text).not.toContain('or with git commit -a');
+    expect(text).toContain(
+      ".gitignore: git's index cannot carry its rbook/ lines (assume-unchanged), and the file lacks them until a later reasonbook migrate --apply writes them."
+    );
+    expect(text).not.toContain('working tree only');
+    expect(text).not.toContain('((');
+  });
+
+  it('a flagged entry under the record stays where git commit -a finds it, and the wait says so (finding 3)', async () => {
+    const r = repo({
+      ignores: { '.gitignore': `${OLD}/jobs/\n` },
+      files: { [`${OLD}/notes.md`]: 'n\n', [`${OLD}/keep.md`]: 'k\n' },
+      track: [`${OLD}/notes.md`, `${OLD}/keep.md`],
+    });
+    g(r.top, ['update-index', '--skip-worktree', `${OLD}/keep.md`]);
+    moveAsAnOlderRelease(r.root);
+    const retry = await move(r.root);
+    succeeded(retry);
+    const text = retry.data!.left.join('\n');
+    expect(text).toContain(`${OLD}/keep.md (skip-worktree) is flagged in the index`);
+    expect(text).toContain(DELETIONS);
+    expect(under(head(commitIn(r, 'commit-all', commitAll)))).toEqual([`${OLD}/keep.md`]);
+  });
+
+  it('a case mismatch with the index names the entries git commit -a would drop (finding 4)', async () => {
+    if (!caseInsensitive()) return;
+    const r = repo({ files: { [`${OLD}/notes.md`]: 'n\n' }, track: [`${OLD}/notes.md`] });
+    fs.renameSync(path.join(r.root, OLD), path.join(r.root, 'case-swap'));
+    fs.renameSync(path.join(r.root, 'case-swap'), path.join(r.root, OLD.toUpperCase()));
+    const result = await move(r.root);
+    succeeded(result);
+    const text = result.data!.left.join('\n');
+    expect(text).toContain('in another case');
+    expect(text).toContain(
+      "do not commit with git add -A or git commit -a: git sees those entries as deleted, so git commit -a would drop them, and git add -A any of them the new folder's rules ignore."
+    );
+    expect(under(head(commitIn(r, 'commit-all', commitAll)))).toEqual([]);
+    expect(head(commitIn(r, 'add-all', addAll))).toContain('rbook/notes.md');
+  });
+
+  it('waits, staging nothing, when a folder above the record is spelled in another case in the index (s114-m06, round 1, critic B finding 1)', async () => {
+    if (!caseInsensitive()) return;
+    const r = repo({
+      prefix: 'App/',
+      files: { 'App/src.txt': 's\n', [`App/${OLD}/notes.md`]: 'n\n' },
+      track: ['App/src.txt', `App/${OLD}/notes.md`],
+    });
+    fs.renameSync(path.join(r.top, 'App'), path.join(r.top, 'case-swap'));
+    fs.renameSync(path.join(r.top, 'case-swap'), path.join(r.top, 'app'));
+    const before = lines(g(r.top, ['ls-files']));
+    const result = await move(path.join(r.top, 'app'));
+    succeeded(result);
+    // The release's behaviour, kept: no entry is renamed away from its project's folder in git; the
+    // step waits, naming the entries in another case (next step 1011 carries the rest).
+    expect(result.data!.left.join('\n')).toContain('in another case');
+    expect(lines(g(r.top, ['ls-files']))).toEqual(before);
+  });
+
+  it('drops no entry when the index spells the record folder two ways that differ only in case, on the move or its retry (s114-m06, critic B rounds 1 and 2, finding 2)', async () => {
+    if (!caseInsensitive()) return;
+    const r = repo({ files: { [`${OLD}/notes.md`]: 'n\n' }, track: [`${OLD}/notes.md`] });
+    const sha = g(r.top, ['rev-parse', `:${OLD}/notes.md`]).trim();
+    g(r.top, [
+      'update-index',
+      '--add',
+      '--cacheinfo',
+      `100644,${sha},${OLD.toUpperCase()}/notes.md`,
+    ]);
+    const upper = `${OLD.toUpperCase()}/notes.md`;
+    for (const run of [1, 2]) {
+      const result = await move(r.root);
+      succeeded(result);
+      expect(result.data!.left.join('\n')).toContain('in another case');
+      // The entry under the other spelling stays in the index, named, on every run.
+      expect(lines(g(r.top, ['ls-files', '-s', '--', upper]))).toEqual([
+        `100644 ${sha} 0\t${upper}`,
+      ]);
+      expect(lines(g(r.top, ['ls-files', '--', 'rbook']))).toContain('rbook/notes.md');
+      expect(run).toBeGreaterThan(0);
+    }
+  });
+
+  it('on a retry, a twin it could not take back out is to be kept, since the record moved (finding 2)', async () => {
+    const r = repo({
+      prefix: 'sub/proj/',
+      ignores: { '.gitignore': `sub/proj/${OLD}/y/\n`, 'sub/proj/.gitignore': `${OLD}/x/\n` },
+      files: { [`sub/proj/${OLD}/notes.md`]: 'n\n' },
+      track: [`sub/proj/${OLD}/notes.md`],
+    });
+    moveAsAnOlderRelease(r.root);
+    const project = path.join(r.root, '.gitignore');
+    // The project's .gitignore takes its twin, the root's write fails, and the project's restore fails.
+    ignoreRefuses(r.top);
+    const rename = fs.renameSync;
+    let onto = 0;
+    jest.spyOn(fs, 'renameSync').mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
+      if (String(to) === project && ++onto === 2)
+        throw Object.assign(new Error('simulated: restore failed'), { code: 'EPERM' });
+      return rename(from, to);
+    }) as typeof fs.renameSync);
+    const retry = await move(r.root);
+    jest.restoreAllMocks();
+    succeeded(retry);
+    const text = retry.data!.left.join('\n');
+    expect(text).toContain(
+      `migrate could not put back ${project} (simulated: restore failed), so it keeps its rbook/ lines; keep those lines, which the moved record needs.`
+    );
+    expect(text).not.toContain('did not move');
+    expect(read(r, 'sub/proj/.gitignore')).toBe(`${OLD}/x/\n/rbook/x/\n`);
+  });
+
+  it('a .gitignore migrate cannot read leaves the twins waiting and the retry finishing (round 2, finding 1)', async () => {
+    // Settled item 9: a twin step that cannot run waits; checking git commit -a's harm must not refuse.
+    if (process.getuid?.() === 0) return;
+    const r = olderMove();
+    fs.chmodSync(path.join(r.top, '.gitignore'), 0o000);
+    const retry = await move(r.root);
+    succeeded(retry);
+    expect(indexUnder(r, 'rbook')).toContain('rbook/notes.md');
+    const text = retry.data!.left.join('\n');
+    expect(text).toContain('EACCES');
+    expect(text).toContain(`${ADD_ALL}.`);
+    expect(text).not.toContain('or with git commit -a');
+    expect(JSON.parse(fs.readFileSync(path.join(r.root, PENDING), 'utf8')).steps).toEqual([
+      'the ignore rules',
+    ]);
+  });
+
+  it('a wait after an earlier run recorded the move says no commit drops a file of the record (round 2, finding 2)', async () => {
+    const r = olderMove();
+    ignoreRefuses(r.top);
+    succeeded(await move(r.root));
+    expect(indexUnder(r, OLD)).toEqual([]);
+    fs.writeFileSync(path.join(r.top, '.git', 'index.lock'), '');
+    const retry = await move(r.root);
+    jest.restoreAllMocks();
+    fs.rmSync(path.join(r.top, '.git', 'index.lock'));
+    succeeded(retry);
+    const text = retry.data!.left.join('\n');
+    expect(text).toContain(
+      `Git's index holds nothing under ${OLD}/, so no commit drops a file of the record there; migrate's index step waits because the index is locked by`
+    );
+    expect(text).not.toContain('deletions plus new files');
+    // The index holds the root's twin from the first retry, and the file on disk still lacks it.
+    expect(text).toContain(
+      `${ADD_ALL}, or with git commit -a, which would commit .gitignore as it is on disk, without the rbook/ lines git's index holds for it.`
+    );
+    const committed = commitIn(r, 'commit-all', commitAll);
+    expect(under(head(committed))).toEqual(
+      expect.arrayContaining(['rbook/notes.md', 'rbook/SESSIONS.jsonl'])
+    );
+    expect(g(committed, ['show', 'HEAD:.gitignore'])).toBe(`${OLD}/jobs/\n`);
+  });
+
+  it('a flagged .gitignore whose index entry already holds its twin is neither named nor said to lack it (round 2, P14)', async () => {
+    const r = olderMove();
+    ignoreRefuses(r.top);
+    succeeded(await move(r.root));
+    expect(g(r.top, ['show', ':.gitignore'])).toBe(`${OLD}/jobs/\n/rbook/jobs/\n`);
+    g(r.top, ['update-index', '--assume-unchanged', '.gitignore']);
+    const retry = await move(r.root);
+    jest.restoreAllMocks();
+    succeeded(retry);
+    const text = retry.data!.left.join('\n');
+    expect(text).toContain(`${ADD_ALL}.`);
+    expect(text).not.toContain('or with git commit -a');
+    expect(text).not.toContain('cannot carry');
+    // git commit -a takes no flagged file from the disk, so the index's twin is what it commits.
+    expect(g(commitIn(r, 'commit-all', commitAll), ['show', 'HEAD:.gitignore'])).toBe(
+      `${OLD}/jobs/\n/rbook/jobs/\n`
+    );
+  });
+
+  it('says nothing of rbook/ lines for a flagged .gitignore that names no record folder (round 2, P13)', async () => {
+    const r = repo({ ignores: { '.gitignore': 'other/\n' } });
+    g(r.top, ['update-index', '--assume-unchanged', '.gitignore']);
+    const result = await move(r.root);
+    succeeded(result);
+    const text = result.data!.left.join('\n');
+    expect(text).not.toMatch(/^\.gitignore: /m);
+    expect(text).not.toContain('working tree only');
+  });
+
+  /** A blobless clone of a project below its top level, sparse to that project, whose root .gitignore has no local blob. */
+  function blobless(): { clone: Repo; origin: Repo } {
+    const origin = repo({
+      prefix: 'sub/proj/',
+      ignores: { '.gitignore': `sub/proj/${OLD}/jobs/\n` },
+      files: { [`sub/proj/${OLD}/notes.md`]: 'n\n' },
+      track: [`sub/proj/${OLD}/notes.md`],
+    });
+    g(origin.top, ['config', 'uploadpack.allowFilter', 'true']);
+    const top = path.join(tmp, 'clone');
+    g(tmp, ['clone', '-q', '--filter=blob:none', '--no-checkout', `file://${origin.top}`, top]);
+    g(top, ['sparse-checkout', 'set', '--no-cone', '/sub/proj/']);
+    g(top, ['checkout', '-q', 'main']);
+    const clone: Repo = {
+      top,
+      root: path.join(top, 'sub/proj'),
+      prefix: 'sub/proj/',
+      old: `sub/proj/${OLD}`,
+    };
+    fs.mkdirSync(path.join(clone.root, OLD, 'db'), { recursive: true });
+    fs.copyFileSync(
+      path.join(origin.root, OLD, 'db', STORE),
+      path.join(clone.root, OLD, 'db', STORE)
+    );
+    expect(g(top, ['ls-files', '-v', '--', '.gitignore'])).toBe('S .gitignore\n');
+    return { clone, origin };
+  }
+
+  it('an offline, blobless, sparse clone refuses before any write, since git cannot list what it ignores there (s114-m06)', async () => {
+    const { clone, origin } = blobless();
+    // The remote is gone, so git status itself fails: it needs the root .gitignore's blob. With
+    // fetching turned off git would answer without that file's rules, which the check must not
+    // compare (s114-m06; it supersedes s114-m04's "moves as before" for this state).
+    fs.renameSync(origin.top, `${origin.top}-gone`);
+    const result = await move(clone.root);
+    expect(result.success).toBe(false);
+    expect(result.error?.message).toContain('git could not answer before the move');
+    expect(result.error?.message).toContain('status');
+    expect(fs.existsSync(path.join(clone.root, OLD, 'db', STORE))).toBe(true);
+    expect(guardsLeft(clone)).toEqual([]);
+    expect(fs.existsSync(path.join(clone.root, OLD, 'db', 'snapshots'))).toBe(false);
+  });
+
+  it('names no conflicted .gitignore above the record, even when a stage of it holds the twins its file lacks (s114-m06, next step 1010 B)', () => {
+    const r = repo({ ignores: { '.gitignore': `${OLD}/jobs/\n/rbook/jobs/\nshared/\n` } });
+    const conflict = (args: string[]) =>
+      childProcess.spawnSync('git', args, {
+        cwd: r.top,
+        encoding: 'utf8',
+        env: {
+          ...env(),
+          GIT_AUTHOR_NAME: 't',
+          GIT_AUTHOR_EMAIL: 't@e',
+          GIT_COMMITTER_NAME: 't',
+          GIT_COMMITTER_EMAIL: 't@e',
+        },
+      });
+    g(r.top, ['checkout', '-q', '-b', 'side']);
+    fs.writeFileSync(path.join(r.top, '.gitignore'), `${OLD}/jobs/\n/rbook/jobs/\nside/\n`);
+    g(r.top, ['commit', '-q', '-am', 'side']);
+    g(r.top, ['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(r.top, '.gitignore'), `${OLD}/jobs/\n/rbook/jobs/\nmain/\n`);
+    g(r.top, ['commit', '-q', '-am', 'main']);
+    expect(conflict(['merge', '-q', 'side']).status).not.toBe(0);
+    // The owner's half-resolved file lacks the twin; the merge base's blob, the first entry, holds it.
+    fs.writeFileSync(path.join(r.top, '.gitignore'), `${OLD}/jobs/\n`);
+    const stages = lines(g(r.top, ['ls-files', '-s', '--', '.gitignore'])).map(
+      (line) => line.split(/\s+/)[2]
+    );
+    expect(stages).toEqual(['1', '2', '3']);
+    // git commit -a refuses while an entry is unmerged, so no commit drops the twin: nothing is named.
+    expect(twinsOnlyInIndex(r.root, env(), OLD)).toEqual([]);
+  });
+
+  it('a blobless, sparse clone whose remote answers moves, git fetching the rules it reads as its own status does (s114-m06)', async () => {
+    const { clone } = blobless();
+    const result = await move(clone.root);
+    succeeded(result);
+    expect(indexUnder(clone, 'sub/proj/rbook')).toContain('sub/proj/rbook/notes.md');
+    expect(indexUnder(clone, `sub/proj/${OLD}`)).toEqual([]);
+  });
+
+  it('a case mismatch meeting a lock still warns that each command drops files (round 3, finding 2)', async () => {
+    if (!caseInsensitive()) return;
+    const r = repo({ files: { [`${OLD}/notes.md`]: 'n\n' }, track: [`${OLD}/notes.md`] });
+    fs.renameSync(path.join(r.root, OLD), path.join(r.root, 'case-swap'));
+    fs.renameSync(path.join(r.root, 'case-swap'), path.join(r.root, OLD.toUpperCase()));
+    fs.writeFileSync(path.join(r.top, '.git', 'index.lock'), '');
+    const result = await move(r.root);
+    fs.rmSync(path.join(r.top, '.git', 'index.lock'));
+    succeeded(result);
+    const text = result.data!.left.join('\n');
+    expect(text).not.toContain('holds nothing under');
+    expect(text).toContain(DELETIONS);
+    expect(under(head(commitIn(r, 'commit-all', commitAll)))).toEqual([]);
   });
 });

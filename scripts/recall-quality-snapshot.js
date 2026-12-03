@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// ABOUTME: Captures active registered stores into disposable SQLite backups for recall measurement.
+// ABOUTME: Captures registered stores, or listed store files, into disposable backups for measurement.
 // ABOUTME: Reads foreign identities only for citation disambiguation and keeps source text in scratch.
 
 const fs = require('node:fs');
@@ -166,21 +166,25 @@ async function backupStore(source, file, timeoutMs) {
   }
 }
 
+// A registered store must carry the id its registry row names. A listed store file has no row, so
+// its own id and name are taken (expectedId undefined).
 function readBackup(file, expectedId) {
   const copy = new Database(file, { fileMustExist: true });
   try {
     // Produce a standalone file for per-build copies, including any committed source WAL pages.
     copy.pragma('journal_mode = DELETE');
     columns(copy, 'metadata', ['key', 'value']);
-    const id = copy.prepare("SELECT value FROM metadata WHERE key = 'project_id'").pluck().get();
+    const value = copy.prepare('SELECT value FROM metadata WHERE key = ?').pluck();
+    const id = value.get('project_id');
     if (!projectIdPresent(id)) throw new ExcludedStore('missing-project-id');
-    if (id !== expectedId) throw new ExcludedStore('project-id-mismatch');
+    if (expectedId !== undefined && id !== expectedId)
+      throw new ExcludedStore('project-id-mismatch');
     if (!copy.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'decisions_fts'").get())
       throw new ExcludedStore('unsupported-schema');
     const corpus = readCorpus(copy, id);
     const vectorRows = vectorInventory(copy, id);
     const hasVectors = vectorRows !== null && vectorRows.decisions + vectorRows.learnings > 0;
-    return { corpus, vectorRows, hasVectors };
+    return { projectId: id, storeName: value.get('project_name'), corpus, vectorRows, hasVectors };
   } finally {
     copy.close();
   }
@@ -203,73 +207,112 @@ function exclusionReason(error) {
   return 'unreadable';
 }
 
+async function registeredProjects(registry, staging, timeoutMs) {
+  const registryCopy = path.join(staging, 'registry.sqlite');
+  try {
+    await stageDatabase(registry, registryCopy, timeoutMs);
+  } catch (error) {
+    if (error instanceof StagingRuntimeError) throw error;
+    throw new Error(`Registry snapshot unavailable (${exclusionReason(error)})`, {
+      cause: error,
+    });
+  }
+  const reader = openReadOnly(registryCopy, timeoutMs);
+  try {
+    return reader
+      .prepare(
+        `SELECT project_id, name, store_path FROM projects WHERE archived_at IS NULL
+         ORDER BY project_id COLLATE BINARY, name COLLATE BINARY`
+      )
+      .all();
+  } finally {
+    reader.close();
+  }
+}
+
+/**
+ * Stage the active registered stores, or (s114-m01) exactly the store files in `storeFiles`, which
+ * need not be registered or sit in a project layout. A listed store is identified by its own
+ * project id and name; a second file with an id already staged is skipped.
+ */
 async function captureStores({
   registry,
+  storeFiles,
   scratch,
   timeoutMs = 1500,
-  configRoot = path.dirname(registry),
+  configRoot = registry === undefined ? undefined : path.dirname(registry),
   resolveRecordPaths,
 }) {
+  if ((registry === undefined) === (storeFiles === undefined))
+    throw new Error('Snapshot needs either a registry or a list of store files');
   let registrySource;
-  try {
-    registrySource = fs.realpathSync(registry);
-  } catch (error) {
-    throw new Error(`Registry snapshot unavailable (${exclusionReason(error)})`, { cause: error });
-  }
-  const protectedRoot = fs.existsSync(configRoot)
-    ? fs.realpathSync(configRoot)
-    : path.resolve(configRoot);
-  const realScratch = fs.realpathSync(scratch);
-  if (isWithin(protectedRoot, realScratch) || isWithin(path.dirname(registrySource), realScratch))
-    throw new Error('Snapshot scratch directory must be outside the protected config');
-  const staging = fs.mkdtempSync(path.join(scratch, 'staged-'));
-  try {
-    const registryCopy = path.join(staging, 'registry.sqlite');
+  if (registry !== undefined) {
     try {
-      await stageDatabase(registrySource, registryCopy, timeoutMs);
+      registrySource = fs.realpathSync(registry);
     } catch (error) {
-      if (error instanceof StagingRuntimeError) throw error;
       throw new Error(`Registry snapshot unavailable (${exclusionReason(error)})`, {
         cause: error,
       });
     }
-    const reader = openReadOnly(registryCopy, timeoutMs);
-    let projects;
-    try {
-      projects = reader
-        .prepare(
-          `SELECT project_id, name, store_path FROM projects WHERE archived_at IS NULL
-           ORDER BY project_id COLLATE BINARY, name COLLATE BINARY`
-        )
-        .all();
-    } finally {
-      reader.close();
-    }
-    if (!projects.length) throw new Error('Registry contains no active registered stores');
+  }
+  const protectedRoots = [
+    ...(configRoot === undefined
+      ? []
+      : [fs.existsSync(configRoot) ? fs.realpathSync(configRoot) : path.resolve(configRoot)]),
+    ...(registrySource === undefined ? [] : [path.dirname(registrySource)]),
+  ];
+  const realScratch = fs.realpathSync(scratch);
+  if (protectedRoots.some((root) => isWithin(root, realScratch)))
+    throw new Error('Snapshot scratch directory must be outside the protected config');
+  const staging = fs.mkdtempSync(path.join(scratch, 'staged-'));
+  try {
+    const projects = storeFiles
+      ? storeFiles.map((storeFile) => ({ storeFile }))
+      : await registeredProjects(registrySource, staging, timeoutMs);
+    if (!projects.length)
+      throw new Error(
+        storeFiles ? 'The store list is empty' : 'Registry contains no active registered stores'
+      );
 
     const copies = fs.mkdtempSync(path.join(scratch, 'stores-'));
     const stores = [];
     const skipped = [];
     for (const [index, row] of projects.entries()) {
-      const projectId = projectIdPresent(row.project_id) ? row.project_id : null;
-      const name = row.name || projectId || 'Unnamed store';
+      const listed = row.storeFile !== undefined;
+      const registeredId = projectIdPresent(row.project_id) ? row.project_id : null;
+      // A listed file's path stays out of the receipt: it is named by its place in the list.
+      const registeredName = listed
+        ? `Listed store ${index + 1}`
+        : row.name || registeredId || 'Unnamed store';
       const file = path.join(copies, `store-${index}.sqlite`);
       try {
-        if (!projectId) throw new ExcludedStore('missing-project-id');
-        if (typeof row.store_path !== 'string' || !row.store_path)
+        if (!listed && !registeredId) throw new ExcludedStore('missing-project-id');
+        if (!listed && (typeof row.store_path !== 'string' || !row.store_path))
           throw new ExcludedStore('missing');
-        const sourcePath = fs.realpathSync(storePath(row.store_path, resolveRecordPaths));
+        const sourcePath = fs.realpathSync(
+          listed ? row.storeFile : storePath(row.store_path, resolveRecordPaths)
+        );
         const source = path.join(staging, `store-${index}.sqlite`);
         await stageDatabase(sourcePath, source, timeoutMs);
         await backupStore(source, file, timeoutMs);
-        const data = readBackup(file, projectId);
+        const { projectId, storeName, ...data } = readBackup(
+          file,
+          listed ? undefined : registeredId
+        );
+        if (stores.some((store) => store.projectId === projectId))
+          throw new ExcludedStore('duplicate-project-id');
         fs.chmodSync(file, 0o400);
+        const name = listed ? storeName || projectId : registeredName;
         stores.push({ projectId, name, sourcePath, file, ...data });
       } catch (error) {
         if (error instanceof StagingRuntimeError) throw error;
         for (const suffix of ['', '-wal', '-shm', '-journal'])
           fs.rmSync(file + suffix, { force: true });
-        skipped.push({ projectId, name, reason: exclusionReason(error) });
+        skipped.push({
+          projectId: registeredId,
+          name: registeredName,
+          reason: exclusionReason(error),
+        });
       }
     }
     return { stores, skipped, registered: projects.length };

@@ -2,7 +2,7 @@
 // ABOUTME: s109-m02 — the settle's positive fire on a copy of this project's store: P81 by #1802 settles, P78 by #1801
 // ABOUTME: settles with a note, and an older decision below 0.85 is refused. Every write stays in a temporary project.
 
-import { afterEach, expect, it } from '@jest/globals';
+import { afterEach, expect, it, jest } from '@jest/globals';
 import Database from 'better-sqlite3';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -125,15 +125,23 @@ PRIVATE.describe('settling drafts on a copy of the live store (#1810)', () => {
     });
     expect(offer.text).not.toMatch(/approval of P(?:78|81)\b|draft P(?:78|81) \(decision\)/);
     let listed = '';
-    await runCli(['drafts', 'list', '--all'], {
-      env: { ...process.env },
-      cwd: projectRoot,
-      readStdin: async () => '',
-      stdout: (text) => {
-        listed += text;
-      },
-      stderr: () => {},
-    });
+    // The list shows the last 30 days by the wall clock, and P78 and P81 are fixed rows of the live
+    // store (2026-11-01). Read on the day after they were drafted, like the rest of this test, or
+    // they leave the window and the test fails by the calendar (it did on 2026-12-01).
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      await runCli(['drafts', 'list', '--all'], {
+        env: { ...process.env },
+        cwd: projectRoot,
+        readStdin: async () => '',
+        stdout: (text) => {
+          listed += text;
+        },
+        stderr: () => {},
+      });
+    } finally {
+      clock.mockRestore();
+    }
     expect(listed).toContain('answered as d:1802 (settled)');
     expect(listed).toContain('answered as d:1801 (settled)');
     setExternalSessionOwner('settle-live-copy');

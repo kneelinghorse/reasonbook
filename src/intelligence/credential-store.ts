@@ -21,7 +21,12 @@
 import { assertConfigDirectoryAvailable, resolveConfigDirectory } from './legacy-compat';
 import path from 'path';
 import { promises as fs } from 'fs';
-import { pathExists, ensureDir, writeFileAtomic } from '../utils/fs';
+import { ensureDir, writeFileAtomic } from '../utils/fs';
+import {
+  CredentialFileUnreadableError,
+  readCredentialFile,
+  type CredentialFileRead,
+} from './credential-file';
 
 /** Same RBOOK_CONFIG_DIR env var used by ProjectRegistry — single source of truth. */
 export const RBOOK_CONFIG_DIR_ENV = 'RBOOK_CONFIG_DIR';
@@ -337,43 +342,51 @@ export class CredentialStore {
     this.cache = null;
     this.cacheMtimeMs = null;
 
-    try {
-      const exists = await pathExists(this.credentialsPath);
-      assertConfigDirectoryAvailable(this.configDir);
-      if (!exists) {
-        this.cache = emptyStore();
-        return this.cache;
-      }
-      const raw = await fs.readFile(this.credentialsPath, 'utf-8');
-      const stat = await fs.stat(this.credentialsPath);
-      assertConfigDirectoryAvailable(this.configDir);
-      const parsed = JSON.parse(raw) as Partial<CredentialStoreFile>;
-      if (
-        !parsed ||
-        typeof parsed !== 'object' ||
-        typeof parsed.version !== 'number' ||
-        !parsed.userScopedKeys ||
-        !parsed.projectKeys
-      ) {
-        this.cache = emptyStore();
-        this.cacheMtimeMs = stat.mtimeMs;
-        return this.cache;
-      }
+    // Migration refusals throw from the availability check and never become an empty store. A file
+    // that cannot be used reads as an empty store, so reads answer "not signed in", and save refuses.
+    const read = await this.readFile();
+    if (read.state === 'read') {
       this.cache = {
-        version: parsed.version,
-        userScopedKeys: parsed.userScopedKeys as Record<string, UserScopedKeyRecord>,
-        projectKeys: parsed.projectKeys as Record<string, ProjectKeyRecord>,
-        updatedAt: parsed.updatedAt ?? new Date().toISOString(),
+        version: read.content.version,
+        userScopedKeys: read.content.userScopedKeys as Record<string, UserScopedKeyRecord>,
+        projectKeys: read.content.projectKeys as Record<string, ProjectKeyRecord>,
+        updatedAt: read.content.updatedAt ?? new Date().toISOString(),
       };
-      this.cacheMtimeMs = stat.mtimeMs;
-      return this.cache;
-    } catch {
-      // Migration refusals must not become a successful empty credential store.
-      assertConfigDirectoryAvailable(this.configDir);
-      this.cache = emptyStore();
-      this.cacheMtimeMs = null;
+      this.cacheMtimeMs = read.mtimeMs;
       return this.cache;
     }
+    this.cache = emptyStore();
+    this.cacheMtimeMs = read.state === 'unreadable' ? read.mtimeMs : null;
+    return this.cache;
+  }
+
+  private readFile(): Promise<CredentialFileRead> {
+    return readCredentialFile(this.credentialsPath, () =>
+      assertConfigDirectoryAvailable(this.configDir)
+    );
+  }
+
+  /** s114-m08: why the file cannot be used, or null; a read still answers as signed out. */
+  async unusableFile(): Promise<CredentialFileUnreadableError | null> {
+    try {
+      await this.assertWritable();
+      return null;
+    } catch (error) {
+      if (error instanceof CredentialFileUnreadableError) return error;
+      throw error;
+    }
+  }
+
+  /**
+   * s114-m08: throws CredentialFileUnreadableError when the file exists but cannot be read, parsed or
+   * validated. A call that would have the dashboard issue or change a key checks this first, since the
+   * write afterwards would refuse and leave that key with nowhere to go.
+   */
+  async assertWritable(): Promise<void> {
+    assertConfigDirectoryAvailable(this.configDir);
+    const read = await this.readFile();
+    if (read.state === 'unreadable')
+      throw new CredentialFileUnreadableError(this.credentialsPath, read.reason);
   }
 
   private async isCacheFresh(): Promise<boolean> {
@@ -391,7 +404,8 @@ export class CredentialStore {
   private async save(store: CredentialStoreFile): Promise<void> {
     // A failed save must not leave the caller's unpersisted changes in the read cache.
     this.clearCache();
-    assertConfigDirectoryAvailable(this.configDir);
+    // s114-m08: a file that exists but cannot be used is never overwritten; its bytes stay as they are.
+    await this.assertWritable();
     store.updatedAt = new Date().toISOString();
     await ensureDir(this.configDir);
     assertConfigDirectoryAvailable(this.configDir);

@@ -19,6 +19,12 @@ export interface Journal {
   /** s109-m01: false when the record's .gitignore is a link, which migrate does not write through. */
   readonly ignoreEdited?: boolean;
   readonly ignoreMode: number;
+  /**
+   * s114-m06: the sha256 of the bytes migrate wrote to the record's .gitignore. Rollback puts the old
+   * bytes back only while the file still holds these, so an edit made during the move is kept; a
+   * journal without it (4.15.0 and older) is restored as before.
+   */
+  readonly writtenIgnoreSha256?: string;
   readonly backup: string;
   readonly journalMode: string;
   /** s109-m01: the old folder's spelling on disk, which the git index step looks for. */
@@ -27,14 +33,26 @@ export interface Journal {
   phase: 'prepared' | 'folder' | 'database' | 'committed';
 }
 
+/** s114-m06: the points of the check where a test stops or kills the move, in their order. */
+export type CheckPoint =
+  | 'before'
+  | 'between renames'
+  | 'renamed'
+  | 'store back'
+  | 'folder back'
+  | 'prepared';
+
 /**
  * Test-only seams: s108-m05's between a move's final open-file check and its first rename, and
  * s109-m01's before that final check and before rollback puts the store back in its journal mode.
+ * s114-m06's at each point of the check: B taken, between the renames, both renamed (before A), the
+ * store renamed back, the folder renamed back, and phase prepared written.
  */
 export const cutoverSeams = {
   beforeFinalCheck: (): void => undefined,
   beforeRename: (): void => undefined,
   beforeRollbackVerify: (): void => undefined,
+  atCheck: (_point: CheckPoint): void => undefined,
 };
 
 export function release(root: string): void {
@@ -42,6 +60,29 @@ export function release(root: string): void {
   // A journal write that failed leaves its temporary file (build critic A, note 10).
   fs.rmSync(path.join(root, `${JOURNAL}.tmp`), { force: true });
   fs.rmSync(path.join(root, LOCK), { recursive: true, force: true });
+}
+
+/**
+ * s114-m06 (the build critic A, round 2): a file replaced whole through a synced temporary file renamed
+ * over it, so a full disk or a kill leaves its old bytes or its new ones, never a cut file that
+ * rollback would take for someone's edit. The temporary file goes when the write fails.
+ */
+export function replaceWhole(file: string, data: Buffer, mode: number): void {
+  const temporary = `${file}.rbook-${process.pid}.tmp`;
+  try {
+    const fd = fs.openSync(temporary, 'w', mode);
+    try {
+      fs.writeFileSync(fd, data);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.chmodSync(temporary, mode);
+    fs.renameSync(temporary, file);
+  } catch (error) {
+    fs.rmSync(temporary, { force: true });
+    throw error;
+  }
 }
 
 /** Flush each phase before its rename, so recovery sees an intent even after a process crash. */

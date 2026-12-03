@@ -488,10 +488,11 @@ const EXPECTED_WRITER_KEYS: readonly WriterKeySite[] = sortSourceSites([
   // s101-m01: stored-id reconciliation removes name adoption; the same metadata writers remain.
   // s109-m04 (#907): down eight (the listedAsOwned and listedName fields), and the callers below
   // eighteen (the name check), or twenty-two past the two early returns that now carry both; the same
-  // writers.
+  // writers. s114-m07: every owner-resolution.ts line below moves down one (an import for the
+  // owner-mismatch prefix); the same writers and keys.
   {
     file: 'tools/rbook/owner-resolution.ts',
-    line: 97,
+    line: 98,
     role: 'writeMetadata',
     callee: 'metadata.execute',
     key: 'key',
@@ -499,10 +500,10 @@ const EXPECTED_WRITER_KEYS: readonly WriterKeySite[] = sortSourceSites([
   // Owner resolution keeps the sign-in's identity and only the already registered dashboard id.
   ...[
     // s110-m03: down three for the dashboard-name tie; same writers and keys.
-    [242, "'dashboard_slug'"],
-    [260, "'dashboard_project_id'"],
-    [288, "'owner'"],
-    [289, "'dashboard_username'"],
+    [243, "'dashboard_slug'"],
+    [261, "'dashboard_project_id'"],
+    [289, "'owner'"],
+    [290, "'dashboard_username'"],
   ].map(([line, key]) => ({
     file: 'tools/rbook/owner-resolution.ts',
     line: Number(line),

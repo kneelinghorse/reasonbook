@@ -13,6 +13,7 @@ import {
 import { RbookErrors } from './errors';
 import { compareStoredTimes } from './stored-time';
 import type { RbookToolError } from './types';
+import { OWNER_MISMATCH_PREFIX } from '../../intelligence/project-upload-reader';
 
 interface UploadIdentity {
   owner: string | null;
@@ -83,7 +84,7 @@ function inspectListing(
       ...unconfirmed(),
       error: {
         code: 'DASHBOARD_OWNER_MISMATCH',
-        message: `The dashboard account could not be confirmed as this store's owner (${identity.owner ?? 'unknown'}).`,
+        message: `${OWNER_MISMATCH_PREFIX}the dashboard account could not be confirmed as this store's owner (${identity.owner ?? 'unknown'}).`,
         suggestion: 'Sign in to the account that owns this store; no upload was sent.',
       },
     };

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // ABOUTME: s109-m01, build round 3 (verifier B): config and ignore files git would open only once the move creates
-// ABOUTME: rbook/, spelled as git spells them, refuse; otherwise an ignored file outside the record becomes visible.
+// ABOUTME: rbook/, spelled as git spells them, refuse (s114-m06: by comparing git's answers); else an ignored file shows.
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import childProcess from 'child_process';
 import fs from 'fs';
@@ -178,31 +178,38 @@ const shapes: Array<[string, string, Arrange]> = [
 ];
 
 describe('ignore sources only the move creates, spelled as git opens them (build round 3, B1)', () => {
-  it.each(shapes)('refuses %s', async (_shape, prefix, arrange) => {
-    const { top, root } = repo(prefix);
-    const environment = arrange(top, root) ?? env();
-    if (environment.SKIP) return;
-    expect(ignoredOther(top, environment)).toEqual(['other/b.tmp']);
-    const dry = await migrateProject({
-      projectRoot: root,
-      env: environment,
-      apply: false,
-      checkProcesses: false,
-    });
-    expect(dry.data?.blocked?.length).toBe(1);
-    const moved = await migrateProject({
-      projectRoot: root,
-      env: environment,
-      apply: true,
-      checkProcesses: false,
-    });
-    expect(moved.success).toBe(false);
-    expect(fs.existsSync(path.join(root, 'rbook'))).toBe(false);
-    // The file outside the record stays ignored.
-    expect(ignoredOther(top, environment)).toEqual(['other/b.tmp']);
-  });
+  it.each(shapes)(
+    "refuses %s, by the comparison of git's answers after the rename (s114-m06)",
+    async (_shape, prefix, arrange) => {
+      const { top, root } = repo(prefix);
+      const environment = arrange(top, root) ?? env();
+      if (environment.SKIP) return;
+      expect(ignoredOther(top, environment)).toEqual(['other/b.tmp']);
+      const dry = await migrateProject({
+        projectRoot: root,
+        env: environment,
+        apply: false,
+        checkProcesses: false,
+      });
+      // A source only the move creates is not there to name before it, so nothing is blocked.
+      expect(dry.data?.blocked).toEqual([]);
+      const moved = await migrateProject({
+        projectRoot: root,
+        env: environment,
+        apply: true,
+        checkProcesses: false,
+      });
+      expect(moved.success).toBe(false);
+      expect(moved.error?.message).toContain("changes git's answers");
+      expect(moved.error?.message).toContain('exposed: other/b.tmp');
+      expect(fs.existsSync(path.join(root, 'rbook'))).toBe(false);
+      expect(fs.existsSync(path.join(root, OLD, 'db', LEGACY.databaseFile))).toBe(true);
+      // The file outside the record stays ignored.
+      expect(ignoredOther(top, environment)).toEqual(['other/b.tmp']);
+    }
+  );
 
-  it('refuses core.precomposeUnicode set by a config included from the record (macOS)', async () => {
+  it('refuses core.precomposeUnicode set by a config included from the record (macOS), by the comparison (s114-m06)', async () => {
     if (process.platform !== 'darwin') return;
     const { top, root } = repo();
     const NFD = 'cafe\u0301';
@@ -237,7 +244,9 @@ describe('ignore sources only the move creates, spelled as git opens them (build
       apply: true,
       checkProcesses: false,
     });
-    expect(moved.error?.message).toContain('through the record folder');
+    // The setting goes with the include, and git stops matching the NFC rule to the NFD name.
+    expect(moved.error?.message).toContain('setting: core.precomposeunicode');
+    expect(moved.error?.message).toContain('exposed: ');
     expect(ignored()).toEqual([`other/${NFC}/x.txt`]);
   });
 

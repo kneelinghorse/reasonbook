@@ -65,6 +65,11 @@ import {
 } from '../../intelligence/credential-store';
 import { DashboardClient, type ListedKey, resolveDashboardBaseUrl } from './dashboard-client';
 import { forgetDashboardIdentity } from '../../intelligence/user-author';
+import { dropDeadProjectKey, type DeadKeyDrop } from './revoke-dead-key';
+import {
+  CredentialFileUnreadableError,
+  credentialFileRefusal,
+} from '../../intelligence/credential-file';
 import { withClientAsync } from './client';
 import {
   classifyAttribution,
@@ -206,7 +211,10 @@ export interface RevokeActionResult {
    * /api/keys/:keyId/revoke — we infer pre-revoke for cleanup routing.
    */
   scope: 'user' | 'project' | 'unknown';
-  revokedAt: string;
+  /** null when the dashboard no longer had the key and it was removed only locally (s114-m08). */
+  revokedAt: string | null;
+  /** s114-m08 (next step 948): set when a project key the dashboard no longer has was dropped. */
+  removedLocally?: DeadKeyDrop;
 }
 
 export interface ListActionResult {
@@ -424,6 +432,24 @@ const defaultUserScopedClientResolver: UserScopedClientResolver = async (store) 
   return { client: result.data.client, keySource: result.data.keySource };
 };
 
+/** s114-m07: the dashboard id a store records, flag or not; null when none or unreadable. */
+async function readRecordedProjectId(projectRoot: string): Promise<string | null> {
+  try {
+    const result = await withClientAsync<string | null>(
+      async (client) => {
+        const row = client.getOne<{ value: string }>(
+          `SELECT value FROM metadata WHERE key = 'dashboard_project_id'`
+        );
+        return { success: true, data: (row.success && row.data?.value?.trim()) || null };
+      },
+      { projectRoot }
+    );
+    return result.success ? (result.data ?? null) : null;
+  } catch {
+    return null;
+  }
+}
+
 const defaultDashboardProjectIdReader: DashboardProjectIdReader = async (projectRoot) => {
   try {
     const result = await withClientAsync<string | null>(
@@ -500,6 +526,20 @@ export interface RbookAuthDependencies {
   dashboardBaseUrl?: string;
 }
 
+/**
+ * s114-m08: the refusal for a credentials file that exists but cannot take a key, or null when it
+ * can. Each call that has the dashboard issue or change a key asks before its first request.
+ */
+async function unusableCredentialsFile(store: CredentialStore): Promise<RbookToolError | null> {
+  try {
+    await store.assertWritable();
+    return null;
+  } catch (error) {
+    if (error instanceof CredentialFileUnreadableError) return credentialFileRefusal(error);
+    throw error;
+  }
+}
+
 /** s96-m02: asks the dashboard for the identity of the account a new key belongs to. */
 export type IdentityFetcherImpl = (baseUrl: string, apiKey: string) => Promise<void>;
 
@@ -563,7 +603,7 @@ export async function rbookAuth(
     case 'rotate':
       return handleRotate(params, store, clientResolver, projectIdReader);
     case 'revoke':
-      return handleRevoke(params, store, userClientResolver);
+      return handleRevoke(params, store, userClientResolver, dashboardBaseUrl);
     case 'list':
       return handleList(params, store, clientResolver);
     case 'reissue':
@@ -571,7 +611,7 @@ export async function rbookAuth(
     case 'login':
       return handleLogin(store, deviceCodeFlow, dashboardBaseUrl, identityFetcher);
     case 'login_init':
-      return handleLoginInit(deviceCodeRequester, dashboardBaseUrl);
+      return handleLoginInit(deviceCodeRequester, dashboardBaseUrl, store);
     case 'login_complete':
       return handleLoginComplete(params, store, tokenPoller, dashboardBaseUrl, identityFetcher);
     case 'logout':
@@ -669,7 +709,8 @@ async function handleRotate(
 async function handleRevoke(
   params: RbookAuthParams,
   store: CredentialStore,
-  userClientResolver: UserScopedClientResolver
+  userClientResolver: UserScopedClientResolver,
+  dashboardBaseUrl: string
 ): Promise<RbookToolResult<RbookAuthResult>> {
   // Sprint 59 m02 — unified scope-aware revoke. Accepts either an explicit
   // keyId or a projectRoot (to derive the keyId from the local project key).
@@ -691,6 +732,15 @@ async function handleRevoke(
         code: 'CREDENTIAL_NOT_FOUND',
         message: `No project-scoped key found locally for ${params.projectRoot}, and no explicit keyId was supplied.`,
         suggestion: 'Pass keyId to revoke a specific dashboard key.',
+      });
+    }
+    // s114-m08: a row with no key id names nothing to revoke; it is refused by folder. A row with
+    // its key id but no key can still be revoked by that id (critic round 1).
+    if (!existing.keyId) {
+      return createError<RbookAuthResult>({
+        code: 'CREDENTIAL_INCOMPLETE',
+        message: `The project key stored for ${params.projectRoot} has no key id, so it cannot be revoked by folder. Nothing was changed.`,
+        suggestion: `Sign in with rbook_auth(action="login_init"), then login_complete, and reissue this folder's key with rbook_auth(action="reissue", projectRoot=${JSON.stringify(params.projectRoot)}).`,
       });
     }
     targetKeyId = existing.keyId;
@@ -721,6 +771,20 @@ async function handleRevoke(
 
   const result = await client.revokeKey(targetKeyId);
   if (!result.success || !result.data) {
+    // s114-m08 (next step 948): a project key the dashboard no longer has is dropped locally, and
+    // only when the key itself is refused; any other answer keeps the refusal and every row.
+    const dropped =
+      scope === 'project' && !result.success
+        ? await dropDeadProjectKey(store, targetKeyId, result.error, dashboardBaseUrl)
+        : null;
+    if (dropped)
+      return createSuccess<RbookAuthResult>({
+        action: 'revoke',
+        keyId: targetKeyId,
+        scope,
+        revokedAt: null,
+        removedLocally: dropped,
+      });
     return createError<RbookAuthResult>(
       result.error ?? RbookErrors.dashboardError('revoke returned no data')
     );
@@ -757,7 +821,12 @@ async function handleList(
 ): Promise<RbookToolResult<RbookAuthResult>> {
   const client = await clientResolver(params.projectRoot);
   if (!client) {
-    return createError<RbookAuthResult>(RbookErrors.dashboardNotConfigured());
+    // s114-m08: no key could be read; when that is the file's doing, the answer says so.
+    const unusable = await store.unusableFile();
+    return {
+      ...createError<RbookAuthResult>(RbookErrors.dashboardNotConfigured()),
+      ...(unusable ? { warnings: [unusable.message] } : {}),
+    };
   }
 
   const listResult = await client.listKeys();
@@ -793,13 +862,18 @@ async function handleList(
     }
   }
 
-  return createSuccess<RbookAuthResult>({
-    action: 'list',
-    mineOnly,
-    userScoped,
-    projectScoped,
-    filteredOut,
-  });
+  // s114-m08: an unusable file lists as signed out, with a warning that names it.
+  const unusable = await store.unusableFile();
+  return createSuccess<RbookAuthResult>(
+    {
+      action: 'list',
+      mineOnly,
+      userScoped,
+      projectScoped,
+      filteredOut,
+    },
+    unusable ? [unusable.message] : undefined
+  );
 }
 
 /**
@@ -829,14 +903,31 @@ async function handleReissue(
   if (!params.projectRoot) {
     return createError<RbookAuthResult>(RbookErrors.missingParameter('projectRoot'));
   }
+  // s114-m08: before any request that issues or changes a key; reissue's first write is a delete.
+  const unusable = await unusableCredentialsFile(store);
+  if (unusable) return createError<RbookAuthResult>(unusable);
 
   const projectId = await projectIdReader(params.projectRoot);
   if (!projectId) {
-    return createError<RbookAuthResult>({
-      code: 'PROJECT_NOT_REGISTERED',
-      message: `No dashboard_project_id recorded for ${params.projectRoot}`,
-      suggestion: 'Project must be registered before a key can be reissued.',
-    });
+    // s114-m07: a store that records a dashboard id without its registered flag is said as such,
+    // read here for wording only, so a failed read keeps the plain refusal.
+    const unflagged = await readRecordedProjectId(params.projectRoot);
+    return createError<RbookAuthResult>(
+      unflagged
+        ? {
+            code: 'PROJECT_NOT_REGISTERED',
+            message: `This store records dashboard project ${unflagged} but is not marked registered, so no key can be reissued for ${params.projectRoot}.`,
+            // s114-m07 critic rounds 1 to 3: names the route, deleting only on the pause a key refused
+            // for 15 minutes sets, within the dispatch's 512-character bound (error-bounds.ts).
+            suggestion:
+              'Close a session here: a working project key for this folder can mark the store registered. If it says authentication failed, sign in again with rbook_auth(action="login_init"), then login_complete, and close again. If rbook_status() then shows uploads paused with reason project-key and the project is this store\'s own, delete it on reasonbook.ai and close again, with no manual upload between: this store registers anew, the project\'s copy, shares and keys go, and other copies stop uploading.',
+          }
+        : {
+            code: 'PROJECT_NOT_REGISTERED',
+            message: `No dashboard_project_id recorded for ${params.projectRoot}`,
+            suggestion: 'Project must be registered before a key can be reissued.',
+          }
+    );
   }
 
   const resolved = await userClientResolver(store);
@@ -888,7 +979,14 @@ async function handleReissue(
     await store.upsertProjectKey(reissueRoot, snapshot);
   };
 
-  await store.removeProjectKey(params.projectRoot);
+  try {
+    await store.removeProjectKey(params.projectRoot);
+  } catch (error) {
+    // s114-m08: the file broke after the check at the top; still before any request.
+    if (error instanceof CredentialFileUnreadableError)
+      return createError<RbookAuthResult>(credentialFileRefusal(error));
+    throw error;
+  }
 
   // WRAPPED, because the three named arms are not the only way out. `store.upsertProjectKey`
   // inside `recoverProjectKey` can THROW after the delete, and `rbookAuth`'s dispatcher has no
@@ -919,6 +1017,11 @@ async function handleReissue(
       revokedKeyIds: recovery.revokedKeyIds ?? [],
       revokedKeyIdsReported: recovery.revokedKeyIds !== undefined,
     });
+  }
+  if (recovery.kind === 'issued-not-saved') {
+    // s114-m08 (critic round 1): the reissue revoked the old key and issued one the file could not
+    // take; no restore is tried over an unusable file, and the refusal names the lost key.
+    return createError<RbookAuthResult>(credentialFileRefusal(recovery.error));
   }
   if (recovery.kind === 'missing-parent-key-id') {
     // Unreachable — classifyAttribution already passed. Reported as an internal
@@ -1035,17 +1138,24 @@ async function handleLogin(
     if (err instanceof DeviceCodeError) {
       return createError<RbookAuthResult>(mapDeviceCodeError(err));
     }
+    // s114-m08: the flow refuses before its first request when the credentials file cannot take a key.
+    if (err instanceof CredentialFileUnreadableError)
+      return createError<RbookAuthResult>(credentialFileRefusal(err));
     throw err;
   }
 }
 
 async function handleLoginInit(
   deviceCodeRequester: DeviceCodeRequesterImpl,
-  dashboardBaseUrl: string | null | undefined
+  dashboardBaseUrl: string | null | undefined,
+  store: CredentialStore
 ): Promise<RbookToolResult<RbookAuthResult>> {
   if (!dashboardBaseUrl) {
     return createError<RbookAuthResult>(RbookErrors.dashboardNotConfigured());
   }
+  // s114-m08: before the browser approval, which login_complete's key would follow.
+  const unusable = await unusableCredentialsFile(store);
+  if (unusable) return createError<RbookAuthResult>(unusable);
 
   const version = await readPackageVersion();
   const userAgent = buildUserAgent(version);
@@ -1081,6 +1191,9 @@ async function handleLoginComplete(
   if (!params.deviceCode) {
     return createError<RbookAuthResult>(RbookErrors.missingParameter('deviceCode'));
   }
+  // s114-m08: before the poll that returns the new key (rbook-auth.ts's upsertUserScopedKey below).
+  const unusable = await unusableCredentialsFile(store);
+  if (unusable) return createError<RbookAuthResult>(unusable);
 
   const maxWaitSeconds = params.maxWaitSeconds ?? DEFAULT_LOGIN_COMPLETE_MAX_WAIT_SECONDS;
   const intervalSeconds = params.pollIntervalSeconds ?? DEFAULT_LOGIN_COMPLETE_INTERVAL_SECONDS;
@@ -1106,7 +1219,16 @@ async function handleLoginComplete(
           issuedAt: now,
           lastUsedAt: now,
         };
-        await store.upsertUserScopedKey(poll.keyId, record);
+        try {
+          await store.upsertUserScopedKey(poll.keyId, record);
+        } catch (error) {
+          // s114-m08 (critic round 1): the file broke after the check; name the key that was issued.
+          if (error instanceof CredentialFileUnreadableError)
+            return createError<RbookAuthResult>(
+              credentialFileRefusal(error.withIssuedKey(poll.keyId))
+            );
+          throw error;
+        }
         // s96-m02: learn the account's username now, so author names default to it. The sign-in
         // stands without it; a later dashboard call that returns the identity keeps it then.
         await identityFetcher(dashboardBaseUrl, poll.key).catch(() => undefined);
@@ -1275,7 +1397,9 @@ function renderAuthBody(action: string, result: RbookToolResult<RbookAuthResult>
     case 'rotate':
       return `Rotated project key on ${d.projectId}: new=${d.newKeyId}, old=${d.oldKeyId} revokes at ${d.revokeAt}.`;
     case 'revoke':
-      return `Revoked ${d.scope}-scoped key ${d.keyId}.`;
+      return d.removedLocally
+        ? `reasonbook.ai at ${d.removedLocally.baseUrl} no longer has project-scoped key ${d.keyId}: it refused the revoke, and the key itself was refused, so the key was removed locally${d.removedLocally.removedFolders.length > 0 ? ` from ${d.removedLocally.removedFolders.join(', ')}` : ''}${d.removedLocally.pendingClearedFolders.length > 0 ? `; the pending revoke was cleared for ${d.removedLocally.pendingClearedFolders.join(', ')}` : ''}.`
+        : `Revoked ${d.scope}-scoped key ${d.keyId}.`;
     case 'list':
       return `Listed ${d.userScoped.length} user-scoped + ${d.projectScoped.length} project-scoped keys (mineOnly=${d.mineOnly}, filteredOut=${d.filteredOut}).`;
     case 'reissue': {

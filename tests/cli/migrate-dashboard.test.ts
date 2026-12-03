@@ -309,6 +309,18 @@ describe('the record is repointed only from a file it already names (settled ite
     ['with a ..', () => `${root}/sub/../rbook/db/rbook.sqlite`, () => root],
     // The tie compares the tail case-sensitively; a case-folding disk resolves this to the store's own file.
     ['in upper case', () => path.join(root, 'RBOOK', 'db', 'rbook.sqlite'), () => root],
+    // s114-m04 (#955): an absolute path through a link from another folder fails the tie, since the
+    // folder before the tail is another folder, and reaches this store's own file; only namesAnotherFile's
+    // device-and-inode comparison keeps it from being called a copy.
+    [
+      'through a link to its rbook folder, from another folder',
+      () => {
+        fs.mkdirSync(path.join(tmp, 'alias'), { recursive: true });
+        fs.symlinkSync(path.join(root, 'rbook'), path.join(tmp, 'alias', 'rbook'));
+        return path.join(tmp, 'alias', 'rbook', 'db', 'rbook.sqlite');
+      },
+      () => root,
+    ],
   ])(
     'never calls this store a copy for a path that may name its own file: %s',
     async (_case, recorded, from) => {

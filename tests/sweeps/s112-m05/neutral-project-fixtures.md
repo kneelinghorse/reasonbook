@@ -70,3 +70,7 @@ Alternate aliases and strings constructed across lines are outside this predicat
 untouched names include Synthesis Workbench, Shopify-Forge, DeepSearch, System.systems, Aquex Mcp
 and the public organizational names. The published dashboard host, npm scope and GitHub destination
 stay. The original probe's other-project fixtures and conclusions remain in the planning record.
+
+Later change: s114-m07 (2026-12-02) moved one retained comment in
+`tests/tools/rbook/registration-create-only.test.ts` to module scope and reworded it without the
+name, so its key left the ledger: 31 retained comment keys.

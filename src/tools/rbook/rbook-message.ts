@@ -17,7 +17,11 @@ import { normalizeAddressScheme } from '../../intelligence/legacy-compat';
 import { getSetting } from '../../intelligence/legacy-compat';
 import { z } from 'zod';
 import path from 'path';
-import { ADDRESS_REMEDY, isProjectAddress } from '../../intelligence/project-address';
+import {
+  ADDRESS_REMEDY,
+  isProjectAddress,
+  readHeldAddress,
+} from '../../intelligence/project-address';
 import { createError, createSuccess, RbookErrors } from './errors';
 import { findWrongTypedStringParam } from './param-type-guard';
 import type { ActionParamMap, RbookToolResult } from './types';
@@ -46,7 +50,6 @@ import {
   resolveSenderContext,
   SenderResolutionError,
   SERVER_INSTALL_ROOT,
-  validateProject,
   type ResolutionCandidate,
   type SenderContext,
   type SenderResolutionSource,
@@ -1151,10 +1154,18 @@ async function handleSend(
   }
 
   if (senderAddress && params.advertisedRoots && params.advertisedRoots.length > 0) {
+    // s114-m08 (next step 951): a root counts only by the address its store holds. One with no
+    // identity row derived an address in memory, so a root that would derive the holder's let a send
+    // go out as the holder (s110-m01's critic, X2). A byte copy of the holder's store, and a duplicate
+    // address stored before sprint 110's rule, still match: each already holds that address.
+    // Both sides are read as the sender's own identity read takes an address (critic round 1).
+    const wanted = normalizeAddressScheme(senderAddress.trim());
+    const unread: string[] = [];
     let matchedAdvertisedRoot = false;
     for (const root of params.advertisedRoots) {
-      const validation = await validateProject(root, { heal: false });
-      if (validation.rbookAddress === senderAddress) {
+      const held = readHeldAddress(root);
+      if ('error' in held) unread.push(`${root} (${held.error})`);
+      else if (held.address === wanted) {
         matchedAdvertisedRoot = true;
         break;
       }
@@ -1163,7 +1174,7 @@ async function handleSend(
     if (!matchedAdvertisedRoot) {
       return createError<MessageSendResult>({
         code: 'SENDER_ATTRIBUTION_MISMATCH',
-        message: `Resolved sender address '${senderAddress}' does not match any advertised MCP root.`,
+        message: `Resolved sender address '${senderAddress}' is not the address stored in any advertised MCP root.${unread.length > 0 ? ` These could not be read: ${unread.join('; ')}.` : ''}`,
         suggestion:
           'Verify the MCP client is advertising the intended workspace roots and that the local sender identity belongs to one of them before retrying the send.',
       });

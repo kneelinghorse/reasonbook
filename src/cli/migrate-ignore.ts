@@ -14,7 +14,7 @@ import {
   stagedEntries,
   type GitContext,
 } from './migrate-git';
-import { assertIgnoreSourcesOutside } from './migrate-ignore-sources';
+import { ignoreSourceNotes } from './migrate-ignore-sources';
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const STORE = new RegExp(`db/${escape(LEGACY.databaseFile)}`, 'i');
@@ -136,9 +136,9 @@ function chainOf(root: string, folder: string, context: GitContext | null): Chai
 
 /**
  * What a move off the old folder does to git's ignore rules, read before any write. It refuses a
- * folder holding a submodule (A4, note 5) and an ignore source git reads from a file inside the
- * folder, which the rename would take away (round 8, B1); a git that cannot run in a work tree
- * refuses inside gitContext.
+ * folder holding a submodule (A4, note 5); a git that cannot run in a work tree refuses inside
+ * gitContext. s114-m06: an ignore source the rename takes away or brings in is the comparison's to
+ * refuse (migrate-check.ts); here its lines naming the folder are only named.
  */
 export function planIgnores(
   root: string,
@@ -166,7 +166,7 @@ export function planIgnores(
     throw new Error(
       `Refusing migration because ${old}/ holds a submodule, ${gitlink.path}: renaming its folder would break the submodule's link to its repository, and no retry could finish the move. Move the submodule out of the record folder first; nothing was moved.`
     );
-  assertIgnoreSourcesOutside(context, root, folder, left);
+  ignoreSourceNotes(context, folder, left);
   const trackedSnapshots = staged.some((entry) => entry.path.startsWith(`${old}/db/snapshots/`));
   if (trackedSnapshots)
     left.push(
@@ -196,77 +196,6 @@ export function planIgnores(
       `git tracks the store's SQLite sidecars (${sidecars.map((entry) => entry.path).join(', ')}), which SQLite deletes when the move takes the store out of WAL, so the next git commit -a or git add -A records their deletion. Stop tracking them with git rm --cached; the moved record's .gitignore ignores the new ones.`
     );
   return { git: context, folder, trackedSnapshots, chain, left };
-}
-
-/**
- * Verifier B round 2: a .gitignore is replaced whole, through a temporary file renamed over it with its
- * mode, so a process killed mid-write leaves its old bytes or its new ones, never an empty file.
- */
-function replaceFile(file: string, text: string): void {
-  // A file the owner cannot write still refuses, as an in-place write would.
-  fs.accessSync(file, fs.constants.W_OK);
-  const temporary = `${file}.rbook-${process.pid}.tmp`;
-  fs.writeFileSync(temporary, text, 'latin1');
-  fs.chmodSync(temporary, fs.statSync(file).mode & 0o7777);
-  fs.renameSync(temporary, file);
-}
-
-export interface WrittenTwins {
-  readonly file: string;
-  readonly before: string;
-  readonly after: string;
-}
-
-/**
- * Writes the twins planned for each regular .gitignore, after comparing it with what the plan read,
- * so a concurrent edit is never written over (settled item 8).
- */
-export function writeTwins(plan: IgnorePlan): WrittenTwins[] {
-  const due = plan.chain.filter(
-    (link): link is ChainFile & { before: string; after: string } =>
-      link.before !== null && link.after !== null && link.added.length > 0
-  );
-  // Every file is compared before any is written, so a refusal leaves none twinned (build critic B,
-  // round 1, note 4).
-  for (const link of due)
-    if (fs.readFileSync(link.file, 'latin1') !== link.before)
-      throw new Error(
-        `${link.file} changed while migrate was moving the record; nothing was moved. Retry once it is saved.`
-      );
-  const written: WrittenTwins[] = [];
-  try {
-    for (const link of due) {
-      replaceFile(link.file, link.after);
-      written.push({ file: link.file, before: link.before, after: link.after });
-    }
-  } catch (error) {
-    // A write that fails puts back the files written before it (round-2 verifier B, note 3); the
-    // refusal keeps its own cause and names any file it could not put back (round 3, note 2).
-    let left: string[];
-    try {
-      left = restoreTwins(written);
-    } catch (restore) {
-      left = [`migrate could not put back the files it had twinned: ${(restore as Error).message}`];
-    }
-    throw left.length ? new Error([(error as Error).message, ...left].join(' ')) : error;
-  }
-  return written;
-}
-
-/** A twin as the owner reads it: the file's bytes, which are UTF-8, decoded. */
-export const shown = (line: string): string => Buffer.from(line, 'latin1').toString('utf8');
-
-/** Puts back each file's bytes from before its twins, unless it changed since; returns what was left. */
-export function restoreTwins(written: readonly WrittenTwins[]): string[] {
-  const left: string[] = [];
-  for (const { file, before, after } of written) {
-    if (fs.readFileSync(file, 'latin1') === after) replaceFile(file, before);
-    else
-      left.push(
-        `${file} changed after migrate added its rbook/ lines, so migrate left it as it is; remove those lines, since the record did not move.`
-      );
-  }
-  return left;
 }
 
 const toNul = (paths: readonly string[]) => (paths.length ? `${paths.join('\0')}\0` : '');

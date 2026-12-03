@@ -81,6 +81,22 @@ function pendingStates(context: GitContext, old: string, staged: readonly IndexE
 
 const blob = (context: GitContext, sha: string) =>
   git(context.top, ['cat-file', 'blob', sha], context.env);
+
+/**
+ * A blob read for wording only (s114-m04, the build critic, round 3, finding 1): it never fetches, as
+ * a sparse, blobless clone may lack a skipped file's blob and an offline fetch fails, and it answers
+ * null instead of throwing, so no warning's wording can refuse a move.
+ */
+function blobForWording(context: GitContext, sha: string): string | null {
+  try {
+    return git(context.top, ['cat-file', 'blob', sha], {
+      ...context.env,
+      GIT_NO_LAZY_FETCH: '1',
+    });
+  } catch {
+    return null;
+  }
+}
 const store = (context: GitContext, text: string) =>
   git(
     context.top,
@@ -102,7 +118,9 @@ export function recordMoveInIndex(
   env: NodeJS.ProcessEnv,
   folder: string = LEGACY.recordDirectory,
   /** The run that renamed the folder: no entry of this step's can be at the new path yet. */
-  firstRun = false
+  firstRun = false,
+  /** False when this run's twin step waits, so no .gitignore above the record holds its twins. */
+  twinsOnDisk = true
 ): IndexOutcome {
   let context: GitContext | null;
   try {
@@ -114,6 +132,30 @@ export function recordMoveInIndex(
   const old = context.prefix + folder;
   const staged = stagedEntries(context, literal(old));
   const pending = pendingStates(context, old, staged);
+  // The build critic, round 2, finding 2: with nothing under the old folder in the index (a move an
+  // earlier run recorded, or a record git never tracked), no commit drops a file of the record. On a
+  // disk that folds case, entries under the folder in another case count too (round 3, finding 2).
+  if (
+    pending.length &&
+    !staged.length &&
+    !(
+      context.ignorecase &&
+      nulPaths(
+        git(
+          context.top,
+          ['ls-files', '-z', '--full-name', '--', `:(icase,literal)${old}`],
+          context.env
+        )
+      ).length
+    )
+  )
+    return {
+      done: false,
+      pending,
+      left: [
+        `Git's index holds nothing under ${old}/, so no commit drops a file of the record there; migrate's index step waits because ${pending.join('; ')}, and reasonbook migrate --apply --project ${JSON.stringify(root)} finishes it once that is done.`,
+      ],
+    };
   if (pending.length) return waiting(pending, old, root);
 
   const format = git(
@@ -179,16 +221,27 @@ export function recordMoveInIndex(
             ]
           : []),
         ...(REGULAR.has(entry.mode) ? [] : [`mode ${entry.mode}`]),
-        ...flagged(context, literal(file)).map((flag) => flag.slice(file.length + 1)),
+        // A flag reads "<path> (skip-worktree)"; the reason is the word inside its parentheses.
+        ...flagged(context, literal(file)).map((flag) => flag.slice(file.length + 2, -1)),
       ];
-      const twins = why.length ? null : twinsOf(blob(context, entry.sha), rel, context.ignorecase);
-      if (twins?.added.length) {
-        additions.push(`${entry.mode} ${store(context, twins.text)} 0\t${file}`);
-        left.push(`${file}: the index carries its rbook/ lines.`);
-      } else if (why.length)
-        left.push(
-          `${file}: its rbook/ lines are in the working tree only (${why.join('; ')}); commit them, and do not restore the working tree before you do.`
-        );
+      if (!why.length) {
+        const twins = twinsOf(blob(context, entry.sha), rel, context.ignorecase);
+        if (twins.added.length) {
+          additions.push(`${entry.mode} ${store(context, twins.text)} 0\t${file}`);
+          left.push(`${file}: the index carries its rbook/ lines.`);
+        }
+      } else {
+        // Only a regular file's blob holds rules, and a line is said only where its twins are
+        // missing (the build critic, round 2, finding 3): a symlink's, or one naming no record
+        // folder, has none. The blob is read for wording only (round 3, finding 1).
+        const text = REGULAR.has(entry.mode) ? blobForWording(context, entry.sha) : null;
+        if (text !== null && twinsOf(text, rel, context.ignorecase).added.length)
+          left.push(
+            twinsOnDisk
+              ? `${file}: its rbook/ lines are in the working tree only (${why.join('; ')}); commit them, and do not restore the working tree before you do.`
+              : `${file}: git's index cannot carry its rbook/ lines (${why.join('; ')}), and the file lacks them until a later reasonbook migrate --apply writes them.`
+          );
+      }
     }
     if (!dirRel) break;
   }
@@ -219,7 +272,9 @@ export function recordMoveInIndex(
           `git's index names ${remaining.length} entries under the old folder in another case, such as ${remaining[0]}`,
         ],
         old,
-        root
+        root,
+        // The build critic, round 1, finding 4: every other entry is already recorded as renamed.
+        "git sees those entries as deleted, so git commit -a would drop them, and git add -A any of them the new folder's rules ignore"
       );
   }
   return {
@@ -232,12 +287,73 @@ export function recordMoveInIndex(
   };
 }
 
-function waiting(pending: string[], old: string, root: string): IndexOutcome {
+/**
+ * s114-m04 (case 6): what each command does while the index lists the record under its old folder.
+ * git commit -a leaves an entry flagged skip-worktree or assume-unchanged where it is, since it does
+ * not read the disk for one (the build critic, round 1, finding 3).
+ */
+const DELETIONS =
+  "git sees the move as deletions plus new files, so git add -A would drop every tracked file the new folder's rules ignore, and git commit -a, which commits the deletions without the new files, every tracked file under the record; both leave an entry flagged skip-worktree or assume-unchanged at its old path";
+
+function waiting(pending: string[], old: string, root: string, harm = DELETIONS): IndexOutcome {
   return {
     done: false,
     pending,
     left: [
-      `Git's index still lists the record under ${old}/ because ${pending.join('; ')}. Until reasonbook migrate --apply --project ${JSON.stringify(root)} records the move there, do not commit with git add -A or git commit -a: git sees the move as deletions plus new files, and such a commit drops every tracked file the new folder's rules ignore.`,
+      `Git's index still lists the record under ${old}/ because ${pending.join('; ')}. Until reasonbook migrate --apply --project ${JSON.stringify(root)} records the move there, do not commit with git add -A or git commit -a: ${harm}.`,
     ],
   };
+}
+
+/**
+ * s114-m04 (the build critic, round 1, finding 1): the .gitignore files above the record whose index
+ * entry holds rbook/ lines the file on disk lacks, which git commit -a would commit as they are on
+ * disk, without those lines. Only a stage-0, regular, unflagged entry counts: git commit -a takes no
+ * other from the disk. Null outside a work tree; empty when git cannot run, which says nothing.
+ */
+export function twinsOnlyInIndex(
+  root: string,
+  env: NodeJS.ProcessEnv,
+  folder: string = LEGACY.recordDirectory
+): string[] | null {
+  let context: GitContext | null;
+  try {
+    context = gitContext(root, env);
+  } catch {
+    return [];
+  }
+  if (!context) return null;
+  const found: string[] = [];
+  for (let dirRel = context.prefix; ; dirRel = dirRel.replace(/[^/]+\/$/, '')) {
+    const file = `${dirRel}.gitignore`;
+    // A file migrate cannot read, or a git call that fails, is not named: git commit -a cannot take
+    // an unreadable file either, and this only words a warning, so it never refuses the retry it
+    // reports on (settled item 9; the build critic, round 2, finding 1).
+    try {
+      if (holdsTwinsTheDiskLacks(context, file, context.prefix.slice(dirRel.length) + folder))
+        found.push(file);
+    } catch {
+      // not named
+    }
+    if (!dirRel) break;
+  }
+  return found;
+}
+
+function holdsTwinsTheDiskLacks(context: GitContext, file: string, rel: string): boolean {
+  const entries = stagedEntries(context, literal(file)).filter((entry) => entry.path === file);
+  const onDisk = path.join(context.top, file);
+  if (
+    entries.length !== 1 ||
+    entries[0].stage !== '0' ||
+    !REGULAR.has(entries[0].mode) ||
+    flagged(context, literal(file)).length ||
+    !fs.lstatSync(onDisk, { throwIfNoEntry: false })?.isFile()
+  )
+    return false;
+  const lacking = twinsOf(fs.readFileSync(onDisk, 'latin1'), rel, context.ignorecase).added;
+  const text = blobForWording(context, entries[0].sha);
+  if (text === null) return false;
+  const held = new Set(text.split('\n'));
+  return lacking.some((line) => held.has(line));
 }

@@ -14,10 +14,15 @@ export const UPLOAD_STAMP_SQL =
   'json_array(upload_last_attempt_at,upload_last_outcome,upload_last_error,last_synced_at,COALESCE(upload_blocked,0))';
 
 export const REGISTRATION_CONFLICT_PREFIX = 'Registration refused: ';
+/** s114-m07: an owner mismatch names whom to sign in as, so it keeps its remedy in full too. */
+export const OWNER_MISMATCH_PREFIX = 'Owner mismatch: ';
 
 /** A collision needs its three recovery choices after the detached upload has ended. */
 export function boundUploadError(error: string, ordinaryLimit = 500): string {
-  return error.slice(0, error.startsWith(REGISTRATION_CONFLICT_PREFIX) ? 2000 : ordinaryLimit);
+  const long = [REGISTRATION_CONFLICT_PREFIX, OWNER_MISMATCH_PREFIX].some((prefix) =>
+    error.startsWith(prefix)
+  );
+  return error.slice(0, long ? 2000 : ordinaryLimit);
 }
 
 export function normalizeUploadState(row: StoredUploadState): UploadState {

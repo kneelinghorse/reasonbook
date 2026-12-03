@@ -76,6 +76,42 @@ export function readStoredProjectAddress(projectRoot: string): StoredAddressResu
 }
 
 /**
+ * s114-m08 (next step 951): the address a store holds, taken as a sender's own identity read takes it
+ * (trimmed, in the rbook:// scheme, an rbook://unknown/ placeholder as none), and never derived, so an
+ * advertised root matches by what its store holds. No project id or address grammar is required: a
+ * sender whose own read passes is not refused by a stricter one here (critic round 1). Null for a
+ * store with no identity row; an error for one that cannot be read.
+ */
+export function readHeldAddress(
+  projectRoot: string
+): { readonly address: string | null } | { readonly error: string } {
+  let db: Database.Database | undefined;
+  try {
+    db = new Database(resolveRecordPaths(projectRoot).dbPath, {
+      readonly: true,
+      fileMustExist: true,
+      timeout: processBusyTimeout() ?? 5000,
+    });
+    const row = db.prepare("SELECT content FROM contexts WHERE id = 'project_identity'").get() as
+      | { content: unknown }
+      | undefined;
+    if (row === undefined) return { address: null };
+    if (typeof row.content !== 'string')
+      throw new Error('project_identity content is NULL or invalid');
+    const identity: unknown = JSON.parse(row.content);
+    if (!identity || typeof identity !== 'object' || Array.isArray(identity))
+      throw new Error('project_identity is not an object');
+    const raw = storedAddress(identity as Record<string, unknown>);
+    const held = typeof raw === 'string' ? normalizeAddressScheme(raw.trim()) : '';
+    return { address: held && !held.startsWith('rbook://unknown/') ? held : null };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  } finally {
+    db?.close();
+  }
+}
+
+/**
  * s110-m01: a store's earlier addresses as a rename records them (metadata.previous_rbook_addresses, a
  * JSON array of addresses), normalized to rbook://; or why they cannot be read.
  */
