@@ -583,6 +583,62 @@ describe('release-version class', () => {
       );
     });
 
+    test('keeps the sealed gate on this record and fleet aggregates out of its floors', () => {
+      const runbook = fs.readFileSync(PRIVATE.paths.releaseRunbook, 'utf8');
+      const gate = runbook.match(/^Run the sealed retrieval gate[^\n]*(?:\n[^\n]+)*/m)?.[0] ?? '';
+      const text = gate.replace(/\s+/g, ' ').toLowerCase();
+      expect(text).toContain("this project's own record only");
+      expect(text).toContain("no other project's decision text is copied into this repository");
+      expect(text).toContain('the four-store label set stays research');
+      expect(text).toContain(
+        "any new floor is set on this project's time-sliced fixture after its baseline and half-width are re-measured there"
+      );
+      expect(text).toContain(
+        "the close's measurement of every registered store is a separate report of aggregates and sets no floor"
+      );
+    });
+
+    test('checks installed versions and stale hooks between mirror verification and close', () => {
+      const runbook = fs.readFileSync(PRIVATE.paths.releaseRunbook, 'utf8');
+      const sections = runbook.split(/^## /m);
+      const mirror = sections.findIndex((section) => section.startsWith('6. Mirror'));
+      const install = sections.findIndex((section) =>
+        section.startsWith('6a. Install the release')
+      );
+      const close = sections.findIndex((section) => section.startsWith('7. Start a fresh'));
+      expect(mirror).toBeGreaterThanOrEqual(0);
+      expect(install).toBe(mirror + 1);
+      expect(close).toBe(install + 1);
+
+      const installation = sections[install].replace(/\s+/g, ' ');
+      for (const expected of [
+        'claude plugin update reasonbook@reasonbook',
+        '"$rbook_codex_cli" plugin add reasonbook@reasonbook',
+        'reasonbook --version',
+        '.claude-plugin/plugin.json',
+        '.codex-plugin/plugin.json',
+        'SELECT 1',
+        'quit and reopen',
+        'the ChatGPT app for Codex, and Claude Code',
+        'node scripts/close-leftovers.js --stale-hooks',
+      ]) {
+        expect(installation).toContain(expected);
+      }
+      expect(installation).toMatch(/before any `reasonbook migrate`/i);
+
+      const checks = sections[close]
+        .split('Before sprint completion, confirm:')[1]
+        ?.split('```')[0];
+      for (const expected of [
+        'scripts/close-leftovers.js',
+        'closing/leftovers-before.json',
+        'closing/leftovers-after.json',
+        'disposition for each item',
+      ]) {
+        expect(checks).toContain(expected);
+      }
+    });
+
     test('checks outgoing history against a freshly fetched boundary before expensive branch gates', () => {
       const runbook = fs.readFileSync(PRIVATE.paths.releaseRunbook, 'utf8');
       const gates = runbook.split('## 2. Run the branch gates')[1].split('## 2a.')[0];

@@ -65,7 +65,8 @@ function invoke(
   query,
   target,
   entry = path.join(repo, 'dist/bin.js'),
-  hookSource
+  hookSource,
+  harness
 ) {
   const start = performance.now();
   const child = spawnSync(
@@ -79,11 +80,17 @@ function invoke(
       '--project-root',
       root,
       ...(hookSource ? ['--hook-source', hookSource] : []),
+      ...(harness ? ['--harness', harness] : []),
     ],
     {
       env,
       cwd: root,
-      input: JSON.stringify({ session_id: session, cwd: root, prompt: query }),
+      input: JSON.stringify({
+        session_id: session,
+        cwd: root,
+        prompt: query,
+        ...(harness === 'codex' ? { turn_id: session + '-turn' } : {}),
+      }),
       encoding: 'utf8',
       timeout: 5000,
       maxBuffer: 256 * 1024,

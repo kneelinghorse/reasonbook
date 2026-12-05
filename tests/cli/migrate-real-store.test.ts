@@ -13,6 +13,8 @@ import { migrateProject } from '../../src/cli/migrate';
 import { cutoverSeams } from '../../src/cli/migrate-store';
 import { LEGACY, resolveConfigDirectory } from '../../src/intelligence/legacy-compat';
 import { getServerVersion } from '../../src/server-version';
+import { fixtureReadHome } from '../helpers/home-guard';
+import { fixtureKeepAlive } from '../helpers/fixture-keep-alive';
 import { requiresPrivateEvidence } from '../helpers/public-mirror';
 import { RawStdioServer } from '../helpers/raw-stdio-server';
 import {
@@ -78,7 +80,8 @@ PRIVATE.describe('s108-m05 real-store fire: two real stores move under a live 4.
     'keeps every row of both, and marks seen the registry rows naming them by exact and other spellings',
     async () => {
       // The real registry is read once, into a copy: never written, and never the whole folder.
-      const realConfig = resolveConfigDirectory({ HOME: os.homedir() }, os.homedir(), {
+      const fixtureHome = fixtureReadHome();
+      const realConfig = resolveConfigDirectory({ HOME: fixtureHome }, fixtureHome, {
         quiet: true,
       });
       const config = path.join(tmp, 'config');
@@ -317,10 +320,11 @@ PRIVATE.describe('s108-m05 real-store fire: two real stores move under a live 4.
             process.execPath,
             [
               '-e',
-              'const [file, signals, sqlite, brief] = process.argv.slice(1);const fs = require("fs");' +
+              fixtureKeepAlive(process.pid) +
+                'const [file, signals, sqlite, brief] = process.argv.slice(1);const fs = require("fs");' +
                 'const db = new (require(sqlite))(file, { timeout: 60000 });fs.writeFileSync(signals + "/ready", "");' +
                 'db.exec("BEGIN");db.prepare("SELECT count(*) FROM sqlite_master").get();fs.writeFileSync(signals + "/reading", "");' +
-                'if (brief === "1") setTimeout(() => db.exec("COMMIT"), 1500);setInterval(() => {}, 1000);',
+                'if (brief === "1") setTimeout(() => db.exec("COMMIT"), 1500);',
               copy.file,
               signals,
               require.resolve('better-sqlite3'),
@@ -423,7 +427,8 @@ PRIVATE.describe('s108-m05 real-store fire: two real stores move under a live 4.
 
 /** The largest registered store on this machine, copied by VACUUM INTO into a legacy project of its own. */
 function largestStoreCopy(name: string, mode: 'wal' | 'delete'): { root: string; file: string } {
-  const realConfig = resolveConfigDirectory({ HOME: os.homedir() }, os.homedir(), { quiet: true });
+  const home = fixtureReadHome();
+  const realConfig = resolveConfigDirectory({ HOME: home }, home, { quiet: true });
   const registry = new Database(path.join(realConfig, 'project-graph.sqlite'), {
     readonly: true,
     fileMustExist: true,

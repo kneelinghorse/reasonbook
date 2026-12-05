@@ -30,8 +30,9 @@ nodejs.org. Your AI client receives requested tool results under its own policy.
 It stores the selected project record, local snapshots and Reasonbook's own configuration, registry
 and usage files. Registry lookup can read path and identity/address metadata from registered stores;
 it does not aggregate their record content. The selected project's constraints are returned as data.
-Its MCP usage log contains timestamps, restricted tool/client/session tokens, outcomes and capped
-record identifiers, never argument/result prose; the three newest monthly files are retained. The
+Its MCP usage log contains timestamps, restricted tool/client/session tokens, outcomes, how long the
+project lookup took, the published parameter a refusal named and capped record identifiers, never
+argument/result prose; the three newest monthly files are retained. The
 legacy `telemetry_events` table can contain arbitrary imported JSON and is not this log. Existing
 records, backups and SQLite free-page contents have the retention limits described below.
 
@@ -49,10 +50,10 @@ separately as `reasonbook@reasonbook`. See the
 | Your shared record, to reasonbook.ai           | Only for a project you share through the dashboard, or join there. The project must be on the dashboard first: the whole-file uploads in the row above put it there, and they continue until the share hands the record over. The share sends a copy holding only the shared record, then its changes at each sync, at session start and end where hooks run, every five minutes while a server that opened it is running, and on demand                                                                                                  | `RBOOK_DASHBOARD_SHARING=off` refuses a new share or join there and stops recovery contributions; ordinary syncs still run. `RBOOK_SHARED_SYNC=off` stops automatic syncs and recovery contributions; explicit syncs still run. Removal stops new exchange but cannot retract a member's copy. See the recovery limits below |
 | The embedding model, from Hugging Face         | Only if you installed the optional `@xenova/transformers` package for semantic search: the first embedding downloads `Xenova/all-MiniLM-L6-v2` (about 25 MB) once, and installing that package also downloads native libraries for its `sharp` dependency                                                                                                                                                                                                                                                                                 | Leave the optional package out (the default), or set `RBOOK_OFFLINE_EMBEDDINGS=1`                                                                                                                                                                                                                                            |
 
-Reasonbook keeps a local log of tool and hook use in
-`~/.config/rbook/telemetry/`: tool names, ids, counts, error codes, which of Reasonbook's published prompt
-patterns a prompt matches and the slash command it starts with, never the text of your prompts or
-your record. It keeps the three newest months and is never uploaded.
+The local tool and hook log in `~/.config/rbook/telemetry/` includes tool names, ids, counts, error
+codes, which of Reasonbook's published prompt patterns a prompt matches and the slash command it
+starts with. It stores no prompt or record text. The log keeps the three newest months and is never
+uploaded. [Privacy](privacy.md) describes what it collects in full.
 
 Reasonbook also returns tool results to your AI client and adds hook digests, previews and operator
 profile text to its context. The client's and model provider's own data policies govern what they
@@ -203,7 +204,7 @@ tree and why.
 
 ## Turning parts off
 
-- **The hooks in one project:** `npx --prefer-offline -y @aquex/reasonbook@4.16.0 ambient off`, run in that project,
+- **The hooks in one project:** `npx --prefer-offline -y @aquex/reasonbook@4.17.0 ambient off`, run in that project,
   with the version the plugin installed if it differs. The hooks still start and log their use locally, but add
   nothing. The command also updates the Reasonbook line in that project's `AGENTS.md`. `ambient on` turns
   them back on.

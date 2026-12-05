@@ -19,6 +19,7 @@ import { migrateProject } from '../../src/cli/migrate';
 import { cutoverSeams, JOURNAL } from '../../src/cli/migrate-store';
 import type { CheckPoint } from '../../src/cli/migrate-state';
 import { LEGACY } from '../../src/intelligence/legacy-compat';
+import { fixtureKeepAlive } from '../helpers/fixture-keep-alive';
 import { buildShape, git, unlockShapes, type Shape } from '../helpers/migrate-shapes';
 import {
   prepareUploadServerSources,
@@ -212,7 +213,7 @@ describe('when the rename back or its phase write cannot be done (s114-m06)', ()
       process.execPath,
       [
         '-e',
-        'require("fs").openSync(process.argv[1], "r");require("fs").writeFileSync(process.argv[2], "");setInterval(() => {}, 1000);',
+        `${fixtureKeepAlive(process.pid)}require('fs').openSync(process.argv[1], 'r');require('fs').writeFileSync(process.argv[2], '');`,
         file,
         ready,
       ],

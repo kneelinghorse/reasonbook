@@ -2,6 +2,33 @@
 
 All notable changes to Reasonbook (published as `@aquex/cmos-mcp` before 4.0.0) are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.17.0] — 2026-12-05
+
+Prompt recall uses the text you sent and shows fewer decisions between turns.
+Mission start and promotion report the state that was saved even when decision lookup fails.
+
+### Changed
+
+- Prompt recall recognizes Claude Code’s stock browser instructions and background reminders. It
+  looks up decisions from the remaining prompt and keeps the original text for draft approval.
+- Recognized background command and monitor notices leave first-prompt recall available for the
+  next prompt. The first prompt skips decision IDs already shown by the startup digest. Later
+  prompts show up to two unseen decisions. Completed-agent notices look up decisions using their
+  summary and result.
+- Mission start and promotion use a 120-day recency decay time. General retrieval uses 60 days.
+  Both settings are e-folding times, the ages at which the decay factor reaches 1/e.
+- The recall report compares corrected citation labels and adds store guards for mission recall.
+  It also measures the compiled first- and later-prompt hooks, including which results reach the
+  output after the delivery cap.
+
+### Fixed
+
+- When a decision lookup throws after a mission start or promotion commits, the tool returns a
+  successful transition with a bounded search suggestion and logs the cause on the server.
+- Jest uses run-owned scratch homes. A run with a replaced ownership sentinel is ineligible for
+  automatic cleanup. The release leftovers check lists old scratch paths, stale hook processes
+  and npm credential directive counts for review.
+
 ## [4.16.0] — 2026-12-02
 
 Long searches no longer lose matches to words no record contains; migrate checks git's own answers.

@@ -8,6 +8,7 @@ const surfaces = [
   'searchR10',
   'searchMrr10',
   'searchR5',
+  'searchFullR5',
   'missionR5',
   'firstPromptR5',
   'laterPromptR3',
@@ -15,6 +16,7 @@ const surfaces = [
 const ageBands = ['under1Day', '1To29Days', '30To90Days', 'over90Days'];
 const halves = ['all', 'tune', 'test'];
 const answerNames = ['supersession', 'supersededShown', 'buildsOn', 'buildsOnEligible', 'mission'];
+const v2LabelSource = 'scripts/recall-quality-labels.js';
 
 function pairScores(before, after) {
   if (
@@ -70,6 +72,32 @@ function recallFor(stores) {
               ),
             },
           ];
+        })
+      ),
+    ])
+  );
+}
+
+function productionHooksFor(stores) {
+  return Object.fromEntries(
+    ['firstPrompt', 'laterPrompt'].map((surface) => [
+      surface,
+      Object.fromEntries(
+        ['selected', 'emitted'].map((metric) => {
+          const select = (run) =>
+            run.productionHooks.map(({ id, positives, [surface]: scores }) => ({
+              id,
+              positives,
+              ...scores[metric],
+            }));
+          const before = combine(stores, 'baseline', select);
+          const after = combine(stores, 'candidate', select);
+          const result = pairScores(before, after);
+          if (result.baseline)
+            result.baseline.items = before.reduce((n, unit) => n + unit.items, 0);
+          if (result.candidate)
+            result.candidate.items = after.reduce((n, unit) => n + unit.items, 0);
+          return [metric, result];
         })
       ),
     ])
@@ -139,7 +167,12 @@ function summarizeStores(stores) {
     pooled: summarize(stores),
     projects: stores.map((store) => ({ projectId: store.projectId, metrics: summarize([store]) })),
   });
-  return { recall: grouped(recallFor), answers: grouped(answersFor), timing: grouped(timingsFor) };
+  return {
+    recall: grouped(recallFor),
+    productionHooks: grouped(productionHooksFor),
+    answers: grouped(answersFor),
+    timing: grouped(timingsFor),
+  };
 }
 
 function commonStoreTrend(previous, current) {
@@ -169,6 +202,7 @@ const mapValues = (object, value) =>
   Object.fromEntries(Object.entries(object).map(([name, entry]) => [name, value(entry)]));
 /** The release build's level in each of `cells`. */
 const candidatePoints = (cells) => mapValues(cells, ({ candidate }) => scorePoint(candidate));
+const knownHash = (hash) => (typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash) ? hash : null);
 
 /**
  * One line of the trend ledger. The v1 fields stay as schema 1 wrote them; `v2` and `guards` are
@@ -188,7 +222,7 @@ function ledgerEntry(report, sprint, point) {
     projects: report.recall.projects.map(({ projectId, metrics }, index) => ({
       projectId,
       recall: Object.fromEntries(
-        surfaces.map((name) => [name, scorePoint(metrics.all[name].candidate)])
+        surfaces.map((name) => [name, scorePoint(metrics.all[name]?.candidate)])
       ),
       answers: Object.fromEntries(
         answerNames.map((name) => [
@@ -204,6 +238,7 @@ function ledgerEntry(report, sprint, point) {
     trend: report.trend,
     v2: {
       labelRule: v2.labelRule,
+      labelRuleHash: knownHash(report.labelRule?.v2Source?.[v2LabelSource]),
       cells: candidatePoints(v2.cells),
       oldBands: mapValues(v2.oldBands, (cells) =>
         mapValues(cells, ({ candidate, paired, power }) => ({
@@ -243,8 +278,15 @@ function measurementTrend(previous, current) {
         return [name, { before, after }];
       })
     );
-  // A series is compared only when both lines carry it: a schema 1 line has no v2 series.
-  const v2 = previous.v2 && current.v2;
+  const previousHash = knownHash(previous.v2?.labelRuleHash);
+  const currentHash = knownHash(current.v2?.labelRuleHash);
+  const v2UnavailableReason =
+    !previousHash || !currentHash
+      ? 'The v2 label rule hash is unknown for one or both ledger points.'
+      : previousHash !== currentHash
+        ? 'The v2 label rule changed between ledger points.'
+        : null;
+  const v2 = v2UnavailableReason ? null : current.v2;
   return {
     previousAt: previous.measuredAt,
     shared,
@@ -252,6 +294,7 @@ function measurementTrend(previous, current) {
     added,
     recall: summarize(({ recall }) => recall, surfaces),
     answers: summarize(({ answers }) => answers, answerNames),
+    v2UnavailableReason,
     cells: v2 ? summarize(({ cells }) => cells, Object.keys(v2.cells)) : null,
     oldBands: v2
       ? Object.fromEntries(
@@ -267,6 +310,7 @@ function measurementTrend(previous, current) {
 module.exports = {
   ageBands,
   surfaces,
+  v2LabelSource,
   pairScores,
   summarizeStores,
   commonStoreTrend,

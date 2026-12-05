@@ -4,14 +4,23 @@
 
 // Without an import or export, TypeScript would put this file's names in one scope with every
 // other such test file, and whichever compiled second would fail.
-export {};
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 
 const { ledgerEntry, measurementTrend, surfaces } = require('../../scripts/recall-quality-report');
+const {
+  readLedger,
+  recordMeasurement,
+  roadmapRow,
+} = require('../../scripts/recall-quality-record');
 
 const answerNames = ['supersession', 'supersededShown', 'buildsOn', 'buildsOnEligible', 'mission'];
 const cellNames = ['fullTop10', 'fullTop5', 'sentenceTop10', 'sentenceTop5', 'maskedSentenceTop5'];
 const headline = ['fullTop10', 'maskedSentenceTop5'];
 const bands = ['30To90Days', 'over90Days'];
+const rule = 'a'.repeat(64);
+const newRule = 'b'.repeat(64);
 
 const level = (mean: number, units: number) => ({ units, mean, low: mean, high: mean });
 // The baseline build scores a fifth lower throughout: a line keeps the release build's level.
@@ -32,7 +41,7 @@ interface Store {
 }
 
 /** A measurement report over `stores`, with only the fields a ledger line is made from. */
-function report(measuredAt: string, stores: Store[]) {
+function report(measuredAt: string, stores: Store[], labelRuleHash = rule) {
   const total = stores.reduce((sum, { units }) => sum + units, 0);
   return {
     measuredAt,
@@ -40,6 +49,9 @@ function report(measuredAt: string, stores: Store[]) {
     baseline: { commit: 'a', buildHash: 'b' },
     candidate: { commit: 'c', buildHash: 'd' },
     storeSetHash: 'hash',
+    registered: stores.length,
+    use: { pooled: null },
+    labelRule: { v2Source: { 'scripts/recall-quality-labels.js': labelRuleHash } },
     recall: {
       pooled: { all: each(surfaces, () => sides(0.8, total)) },
       projects: stores.map(({ projectId, units, v1 }) => ({
@@ -153,6 +165,7 @@ it('keeps every v1 field of a line where it was, and adds an object per new seri
 
   // Levels are the release build's. A band keeps its paired difference and what it could detect.
   expect(line.v2.labelRule).toBe('v2: fixture');
+  expect(line.v2.labelRuleHash).toBe(rule);
   expect(line.v2.cells).toEqual(each(cellNames, () => ({ units: 60, mean: 0.7 })));
   expect(line.v2.oldBands.over90Days.fullTop10).toEqual({
     units: 16,
@@ -193,6 +206,7 @@ it('compares the v2 series on the stores two lines share, weighted by units', ()
     '30To90Days': each(headline, () => ({ before: 0.8125, after: 0.5 })),
     over90Days: each(headline, () => ({ before: null, after: null })),
   });
+  expect(trend.v2UnavailableReason).toBeNull();
   expect(trend).not.toHaveProperty('replay');
 });
 
@@ -203,4 +217,101 @@ it('still reads a schema 1 line, and compares no series that line does not carry
   expect(trend.answers.mission).toEqual({ before: 0.6, after: 0.6 });
   expect(trend.cells).toBeNull();
   expect(trend.oldBands).toBeNull();
+  expect(trend.v2UnavailableReason).toMatch(/hash is unknown/i);
+});
+
+it('omits the v2 trend when the label hash changed even when the rule description matches', () => {
+  const previous = ledgerEntry(earlier, 'sprint-1', 'close');
+  const current = ledgerEntry(report('later', [shared], newRule), 'sprint-2', 'close');
+  expect(previous.v2.labelRule).toBe(current.v2.labelRule);
+  const trend = measurementTrend(previous, current);
+  expect(trend.cells).toBeNull();
+  expect(trend.oldBands).toBeNull();
+  expect(trend.v2UnavailableReason).toMatch(/label rule changed/i);
+  expect(trend.recall.searchR10).toEqual({ before: 0.5, after: 0.5 });
+});
+
+it.each([
+  [true, false],
+  [false, true],
+  [true, true],
+])(
+  'omits the v2 trend when either hash is unknown (previous %s, current %s)',
+  (omitPrevious, omitCurrent) => {
+    const previous = ledgerEntry(earlier, 'sprint-1', 'close');
+    const current = ledgerEntry(later, 'sprint-2', 'close');
+    if (omitPrevious) delete previous.v2.labelRuleHash;
+    if (omitCurrent) delete current.v2.labelRuleHash;
+    const trend = measurementTrend(previous, current);
+    expect(trend.cells).toBeNull();
+    expect(trend.oldBands).toBeNull();
+    expect(trend.v2UnavailableReason).toMatch(/hash is unknown/i);
+    expect(trend.recall.searchR10).toEqual({ before: 0.875, after: 0.5625 });
+  }
+);
+
+it('keeps the historical rows and uses one continued roadmap table per hash at publication', () => {
+  const checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'recall-rule-ledger-test-'));
+  try {
+    const research = path.join(checkout, 'rbook', 'research');
+    const planning = path.join(checkout, 'rbook', 'planning');
+    fs.mkdirSync(research, { recursive: true });
+    fs.mkdirSync(planning, { recursive: true });
+    const ledgerFile = path.join(research, 'recall-quality-ledger.jsonl');
+    const roadmapFile = path.join(planning, 'phase-3-master-plan.md');
+    const legacy = ledgerEntry(earlier, 'sprint-1', 'close');
+    delete legacy.v2.labelRuleHash;
+    // The writer retains even an existing line’s original JSON whitespace.
+    const legacyLine = ' ' + JSON.stringify(legacy) + '\n';
+    fs.writeFileSync(ledgerFile, legacyLine);
+    fs.writeFileSync(
+      roadmapFile,
+      roadmapRow(earlier, legacy, '## 10. Measurement\n\n## 11. Other work\n', 'old.json')
+    );
+    const read = () => fs.readFileSync(roadmapFile, 'utf8');
+    const legacyV2Table = read().match(/\| Sprint and point \| v2 units[^]*?(?=\n\n)/)?.[0];
+    expect(legacyV2Table).toContain('| sprint-1 close |');
+    const publish = (sprint: string, hash: string) =>
+      recordMeasurement(
+        report(sprint, [shared, large], hash),
+        checkout,
+        sprint,
+        'close',
+        path.join(research, `${sprint}.json`),
+        readLedger(checkout)
+      );
+    const v2Tables = () => read().split('| Sprint and point | v2 units').slice(1);
+
+    publish('sprint-2', rule);
+    expect(v2Tables()).toHaveLength(2);
+    expect(read()).toContain(legacyV2Table);
+    expect(read()).toMatch(new RegExp(`label rule changed[^\\n]+${rule}`, 'i'));
+    expect(v2Tables()[1]).toContain('| sprint-2 close | 40 |');
+
+    publish('sprint-3', rule);
+    expect(v2Tables()).toHaveLength(2);
+    expect(v2Tables()[1]).toMatch(/\| sprint-2 close \| 40 [^\n]+\n\| sprint-3 close \| 40 /);
+
+    publish('sprint-4', newRule);
+    publish('sprint-5', rule);
+    const [old, same, newer] = v2Tables();
+    expect(v2Tables()).toHaveLength(3);
+    expect(old).not.toContain('| sprint-2 close |');
+    expect(same).toMatch(/\| sprint-3 close \| 40 [^\n]+\n\| sprint-5 close \| 40 /);
+    expect(newer).toContain('| sprint-4 close | 40 |');
+    expect(fs.readFileSync(ledgerFile, 'utf8').startsWith(legacyLine)).toBe(true);
+    const published = readLedger(checkout).slice(1);
+    expect(published.map(({ v2 }: { v2: { labelRuleHash: string } }) => v2.labelRuleHash)).toEqual([
+      rule,
+      rule,
+      newRule,
+      rule,
+    ]);
+    expect(published[0].v2.labelRuleBoundary).toMatch(/new label rule hash/i);
+    expect(published[1].v2).not.toHaveProperty('labelRuleBoundary');
+    expect(published[2].v2.labelRuleBoundary).toMatch(/new label rule hash/i);
+    expect(published[3].v2).not.toHaveProperty('labelRuleBoundary');
+  } finally {
+    fs.rmSync(checkout, { recursive: true, force: true });
+  }
 });

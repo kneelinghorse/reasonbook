@@ -11,11 +11,7 @@ const { surfaces } = require('./recall-quality-report');
 const run = promisify(execFile);
 /** A store gets one shard per this many decision, learning and mission rows, up to the maximum. */
 const ROWS_PER_SHARD = 400;
-/**
- * A worker that hangs is stopped after an hour. In sprint 114 every worker of a full run on eight
- * shards finished within eleven minutes at a one-minute load of 2.7; a loaded machine makes a run
- * slower, not wrong.
- */
+// Ordinary reports give each worker an hour. A historical unsharded comparison can take longer.
 const WORKER_TIMEOUT_MS = 60 * 60_000;
 
 function shardCount({ corpus }, maximum) {
@@ -53,6 +49,7 @@ function mergeShards(parts) {
     queryTimes: Object.fromEntries(
       surfaces.map((surface) => [surface, parts.flatMap((part) => part[name].queryTimes[surface])])
     ),
+    productionHooks: inOrder(parts.flatMap((part) => part[name].productionHooks)),
     cells: inOrder(parts.flatMap((part) => part[name].cells)),
     hookTimes: first[name].hookTimes,
     answers: first[name].answers,
@@ -72,7 +69,12 @@ function mergeShards(parts) {
  * Score every store, splitting a large one across up to `shards` worker processes. One shard is
  * the unsharded run. At most `Math.max(4, shards)` processes run at once.
  */
-async function runWorkers(stores, scratch, inputs, { shards = 1 } = {}) {
+async function runWorkers(
+  stores,
+  scratch,
+  inputs,
+  { shards = 1, workerTimeoutMs = WORKER_TIMEOUT_MS } = {}
+) {
   const tasks = stores.flatMap((store, storeIndex) => {
     const count = shardCount(store, shards);
     return Array.from({ length: count }, (_, index) => ({ store, storeIndex, index, count }));
@@ -96,7 +98,7 @@ async function runWorkers(stores, scratch, inputs, { shards = 1 } = {}) {
           [path.join(__dirname, 'recall-quality-retrieval.js'), input, output],
           {
             cwd,
-            timeout: WORKER_TIMEOUT_MS,
+            timeout: workerTimeoutMs,
             env: {
               PATH: process.env.PATH,
               TMPDIR: cwd,

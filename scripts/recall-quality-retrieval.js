@@ -9,8 +9,12 @@ const { createSlice, sha, timeMs } = require('./retrieval-quality-fixture');
 const { buildLabels } = require('./build-retrieval-labels');
 const { ageBands, surfaces } = require('./recall-quality-report');
 const { measureAnswers } = require('./recall-quality-answers');
-const { measureCells, replayCaveats } = require('./recall-quality-cells');
+const { eligibleRows, measureCells, replayCaveats } = require('./recall-quality-cells');
 const { untilCutoff, v2Labels } = require('./recall-quality-labels');
+const {
+  measureProductionHookUnit,
+  measureHookDeadline,
+} = require('./recall-quality-production-hooks');
 
 const typedIds = (rows) => rows.map(({ type, id }) => `${type === 'learning' ? 'l' : 'd'}:${id}`);
 const decisionIds = (rows) => rows.map(({ id }) => `d:${id}`);
@@ -145,18 +149,10 @@ function observation(id, half, positives, retrieved, ageOf, reciprocal = false) 
   };
 }
 
-/** Rows of the target type a default search could return from a filled slice: the guards' size. */
-function eligibleRows(slice, type) {
-  const table = type === 'decision' ? 'strategic_decisions' : 'learnings';
-  return slice.db
-    .prepare(`SELECT COUNT(*) FROM ${table} WHERE status IS NULL OR status <> 'superseded'`)
-    .pluck()
-    .get();
-}
-
 async function measureRetrieval(source, corpus, labels, shard = { index: 0, count: 1 }) {
   const recall = Object.fromEntries(surfaces.map((key) => [key, []]));
   const queryTimes = Object.fromEntries(surfaces.map((key) => [key, []]));
+  const productionHooks = [];
   const times = new Map([
     ...corpus.decisions.map((row) => [`d:${row.id}`, timeMs(row.created_at)]),
     ...corpus.learnings.map((row) => [`l:${row.id}`, timeMs(row.created_at)]),
@@ -191,7 +187,7 @@ async function measureRetrieval(source, corpus, labels, shard = { index: 0, coun
       Date.now = () => query.cutoff;
       const half = labelHalf(corpus.projectId, query);
       const ageOf = (id) => ageBand((query.cutoff - times.get(id)) / dayMs);
-      const add = (surface, type, positives, retrieved, reciprocal) =>
+      const add = (surface, type, positives, retrieved, targetRows, reciprocal = false) =>
         recall[surface].push({
           ...observation(
             JSON.stringify([query.id, type]),
@@ -202,7 +198,7 @@ async function measureRetrieval(source, corpus, labels, shard = { index: 0, coun
             reciprocal
           ),
           order,
-          ...(surface.startsWith('search') ? { eligibleRows: eligibleRows(slice, type) } : {}),
+          ...(targetRows === undefined ? {} : { eligibleRows: targetRows }),
         });
       const decisions = query.positiveIds.filter((id) => id.startsWith('d:'));
       if (query.kind === 'mission') {
@@ -212,7 +208,13 @@ async function measureRetrieval(source, corpus, labels, shard = { index: 0, coun
           const results = await timed('missionR5', () =>
             read(() => source.findRelevantDecisions(slice.client, queryText))
           );
-          add('missionR5', 'decision', decisions, decisionIds(results).slice(0, 5));
+          add(
+            'missionR5',
+            'decision',
+            decisions,
+            decisionIds(results).slice(0, 5),
+            eligibleRows(slice, 'decision')
+          );
         }
         continue;
       }
@@ -222,12 +224,15 @@ async function measureRetrieval(source, corpus, labels, shard = { index: 0, coun
       ]) {
         const positives = query.positiveIds.filter((id) => id.startsWith(prefix));
         if (!positives.length) continue;
+        const targetRows = eligibleRows(slice, type);
         const full = await timed('searchR10', () => search(query.full, type, 10));
         const cite = await timed('searchR5', () => search(query.cite, type, 5));
-        add('searchR10', type, positives, full);
+        const fullTop5 = await timed('searchFullR5', () => search(query.full, type, 5));
+        add('searchR10', type, positives, full, targetRows);
         queryTimes.searchMrr10.push(queryTimes.searchR10.at(-1));
-        add('searchMrr10', type, positives, full, true);
-        add('searchR5', type, positives, cite);
+        add('searchMrr10', type, positives, full, targetRows, true);
+        add('searchR5', type, positives, cite, targetRows);
+        add('searchFullR5', type, positives, fullTop5, targetRows);
       }
       if (!decisions.length) continue;
       const options = { nowMs: query.cutoff, deadlineAtMs: query.cutoff + 60_000 };
@@ -245,61 +250,14 @@ async function measureRetrieval(source, corpus, labels, shard = { index: 0, coun
         if (!later.available) throw new Error('Later-prompt slice read failed');
         add('laterPromptR3', 'decision', decisions, decisionIds(later.items));
       }
+      productionHooks.push(await measureProductionHookUnit(source, slice, query, decisions, order));
       Date.now = now;
     }
   } finally {
     Date.now = now;
     slice.close();
   }
-  return { recall, queryTimes };
-}
-
-function measureHookDeadline(build, file, prompts) {
-  const results = { firstPrompt: [], laterPrompt: [] };
-  if (!prompts.first.length && !prompts.later.length) return results;
-  const root = path.resolve(file, '../../..');
-  const { invoke } = require(path.join(build.root, 'scripts/measure-m05-hook-latency'));
-  const { targetForStore } = require(path.join(build.root, 'dist/tools/rbook/local-telemetry'));
-  const target = targetForStore(file);
-  if (!target) throw new Error('Hook latency fixture has no project identity');
-  const entry = path.join(build.root, 'dist/bin.js');
-  const profile = path.join(__dirname, 'recall-quality-hook-profile.js');
-  const observed = path.join(root, 'hook-query.json');
-  const env = {
-    ...process.env,
-    RBOOK_CONFIG_DIR: root + '-config',
-    RBOOK_AMBIENT: 'on',
-    CLAUDE_PROJECT_DIR: root,
-    NODE_OPTIONS: `--require ${JSON.stringify(profile)}`,
-    RBOOK_MEASUREMENT_HOOK_SAMPLE: observed,
-  };
-  const sample = (session, prompt, expectedRecords) => {
-    fs.rmSync(observed, { force: true });
-    const result = invoke(root, env, session, prompt, target, entry);
-    const queries = fs.existsSync(observed) ? JSON.parse(fs.readFileSync(observed, 'utf8')) : [];
-    const expired = result.failOpen === 'deadline' || queries.some(({ deadline }) => deadline);
-    if (
-      result.exit !== 0 ||
-      result.spawnError ||
-      result.records !== expectedRecords ||
-      !fs.existsSync(observed) ||
-      queries.length > 1 ||
-      (!expired && (!result.telemetryOk || result.failOpen))
-    )
-      throw new Error(
-        `HOOK_SAMPLE exit=${result.exit} seen=${result.records}/${expectedRecords} profile=${fs.existsSync(observed)} queries=${queries.length} telemetry=${result.telemetryOk} failOpen=${result.failOpen ?? 'none'}`
-      );
-    return { wallMs: result.wallMs, deadline: expired, queryMs: queries[0]?.queryMs ?? null };
-  };
-  for (const [index, prompt] of prompts.first.entries()) {
-    results.firstPrompt.push(sample(`recall-first-${index}`, prompt, 1));
-  }
-  for (const [index, prompt] of prompts.later.entries()) {
-    const session = `recall-later-${index}`;
-    if (sample(session, 'the', 1).deadline) throw new Error('Later-prompt bootstrap timed out');
-    results.laterPrompt.push(sample(session, prompt, 2));
-  }
-  return results;
+  return { recall, queryTimes, productionHooks };
 }
 
 async function measureStore(input) {
@@ -318,8 +276,8 @@ async function measureStore(input) {
   const corpus = untilCutoff(store.corpus, cutoff ? Date.parse(cutoff) : NaN);
   const labels = fixedLabels(corpus, sources.baseline);
   const v2 = v2Labels(corpus, sources.baseline, labels, fixedLabels);
-  // The answer checks read the store as staged, so a cut-off does not cut what they are given.
-  const staged = cutoff ? fixedLabels(store.corpus, sources.baseline) : labels;
+  // Only shard zero runs the answer checks. Unlike ranking, they read the store as staged.
+  const staged = cutoff && shard.index === 0 ? fixedLabels(store.corpus, sources.baseline) : labels;
   // The close clock is the driver's: the measurement time, or the cut-off of a reproduction.
   const clockMs = Date.parse(clock);
   const { citationCandidates } = sources.baseline.moduleAt('tools/rbook/decision-citations');
@@ -389,4 +347,13 @@ if (require.main === module) {
     });
 }
 
-module.exports = { ageBand, eligibleRows, fixedLabels, labelHalf, loadBuild, observation };
+module.exports = {
+  ageBand,
+  eligibleRows,
+  fixedLabels,
+  labelHalf,
+  loadBuild,
+  measureRetrieval,
+  measureStore,
+  observation,
+};

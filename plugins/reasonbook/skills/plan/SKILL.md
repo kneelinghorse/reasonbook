@@ -55,7 +55,8 @@ task's planning session or open one with `rbook_session(action="start", type="pl
 `rbook_session(action="capture", category="next-step", content="<action and completion evidence>")`
 for planned next steps in the current planning session; each is a next step from the moment it
 is captured. Complete that session when planning is finished. Do not open one solely to record a
-decision.
+decision. In record text, cite another record in this project as "decision #N" or "learning #N"
+and say what it is.
 
 For Builder work, use `rbook_sprint(action="add")`, `rbook_mission(action="add")` and
 `rbook_mission(action="depends")` with the tools' current schemas, after scope and dependencies are

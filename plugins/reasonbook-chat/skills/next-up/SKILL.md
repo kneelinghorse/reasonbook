@@ -18,6 +18,8 @@ Write only after the user approves the specific change. Capture a new next step 
 For an existing next-step row, use the matching `rbook_context` next-step action and its returned
 id. Mark work complete only when the user says it is complete or the
 requested work has actually been verified. Preserve the exact selected project on every write.
+In record text, cite another record in this project as "decision #N" or "learning #N" and say
+what it is.
 
 Report the recorded change and any warnings in plain words. A failed or uncertain call is not a
 completed update; inspect the record before retrying.

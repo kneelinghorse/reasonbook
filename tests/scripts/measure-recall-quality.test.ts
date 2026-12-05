@@ -142,6 +142,7 @@ it('pairs scores within the exact same labelled units and uses only common store
 it('runs a compiled keyword measurement twice on the same SQLite backup without writing to checkout or config', async () => {
   const { buildCommit, measureSnapshot } = require('../../scripts/measure-recall-quality');
   const { ledgerEntry } = require('../../scripts/recall-quality-report');
+  const { loadBuild } = require('../../scripts/recall-quality-retrieval');
   const { recordMeasurement, readLedger } = require('../../scripts/recall-quality-record');
   const { captureStores } = require('../../scripts/recall-quality-snapshot');
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'recall-quality-test-'));
@@ -178,12 +179,16 @@ it('runs a compiled keyword measurement twice on the same SQLite backup without 
       measuredAt,
       'active'
     );
+    const longPreview = 'RENDER_WITNESS Tundra basins moonstone wildlife spring baskets. '.repeat(
+      30
+    );
+    for (let id = 84093; id <= 84097; id++) insert.run(id, longPreview, previous, 'active');
     db.close();
     const configBefore = fs.readFileSync(registry);
     const statusBefore = git('status', '--porcelain=v1');
     const digest = path.join(checkout, 'dist/.build-manifest.json');
     const digestBefore = fs.existsSync(digest) ? fs.readFileSync(digest, 'utf8') : null;
-    const build = await buildCommit(checkout, 'HEAD', path.join(scratch, 'build'));
+    const build = await buildCommit(checkout, 'v4.16.0', path.join(scratch, 'build'));
     const snapshotRoot = path.join(scratch, 'snapshot');
     fs.mkdirSync(snapshotRoot);
     const snapshot = await captureStores({ registry, scratch: snapshotRoot });
@@ -202,11 +207,85 @@ it('runs a compiled keyword measurement twice on the same SQLite backup without 
     const second = await measureSnapshot({ ...options, scratch: path.join(scratch, 'second') });
     for (const field of ['recall', 'answers', 'use']) expect(second[field]).toEqual(first[field]);
     expect(first.recall.pooled.all.searchR10).toMatchObject({ paired: { units: 1, mean: 0 } });
+    for (const surface of ['firstPrompt', 'laterPrompt']) {
+      expect(first.productionHooks.pooled[surface]).toMatchObject({
+        selected: { baseline: { units: 1, positives: 1 }, paired: { units: 1, mean: 0 } },
+        emitted: { baseline: { units: 1, positives: 1 }, paired: { units: 1, mean: 0 } },
+      });
+      expect(first.productionHooks.projects[0].metrics[surface]).toEqual(
+        first.productionHooks.pooled[surface]
+      );
+    }
+    expect(second.productionHooks).toEqual(first.productionHooks);
     expect(first.hybrid.available).toBe(false);
     expect(first.timing.pooled.baseline.deadline.firstPrompt.query.samples).toBe(1);
     expect(JSON.stringify([first, ledgerEntry(first, 'sprint-fixture', 'baseline')])).not.toMatch(
-      /PRIVATE_WITNESS|84091|84092|positiveIds|retrievedIds|decision_text|sourcePath/
+      /PRIVATE_WITNESS|RENDER_WITNESS|8409[1-7]|positiveIds|retrievedIds|decision_text|sourcePath/
     );
+
+    const { measureProductionPrompt } = require('../../scripts/recall-quality-production-hooks');
+    const source = loadBuild(build.root);
+    const core = source.moduleAt('cli/core');
+    const { HOOK_CAPS, capText } = core;
+    const { recallStatePath } = source.moduleAt('cli/recall-runtime');
+    const env = {
+      RBOOK_CONFIG_DIR: path.join(scratch, 'hook-config'),
+      RBOOK_PROJECT_ROOT: storeRoot,
+    };
+    const hold = { dbPath: file, root: storeRoot };
+    const query = 'Check how tundra basins affect moonstone wildlife spring baskets';
+    const firstPrompt = await measureProductionPrompt(source, hold, query, {
+      env,
+      deadlineAtMs: Date.now() + 60_000,
+      rawSessionId: 'fixture-first',
+    });
+    const laterOptions = {
+      env,
+      deadlineAtMs: Date.now() + 60_000,
+      rawSessionId: 'fixture-later',
+      later: true,
+    };
+    const laterPrompt = await measureProductionPrompt(source, hold, query, laterOptions);
+    expect(firstPrompt.selected).toEqual(['d:84093', 'd:84094', 'd:84095', 'd:84096', 'd:84097']);
+    expect(firstPrompt.emitted).toEqual(firstPrompt.selected);
+    expect(laterPrompt.selected).toEqual(['d:84093', 'd:84094', 'd:84095']);
+    expect(laterPrompt.emitted).toEqual(laterPrompt.selected);
+    for (const result of [firstPrompt, laterPrompt]) {
+      expect(result.emittedCharacters).toBeGreaterThan(0);
+      expect(result.emittedCharacters).toBeLessThanOrEqual(HOOK_CAPS.prompt);
+    }
+    // Simulate a tighter final output budget after the compiled verb has rendered its five items.
+    const finalCap = jest.spyOn(core, 'capText').mockImplementation((value) => {
+      const text = String(value);
+      const firstItemEnd = text.indexOf('\n', text.indexOf('\n') + 1);
+      return capText(text, firstItemEnd + 40);
+    });
+    try {
+      const clipped = await measureProductionPrompt(source, hold, query, {
+        env,
+        deadlineAtMs: Date.now() + 60_000,
+        rawSessionId: 'fixture-clipped',
+      });
+      expect(clipped.selected).toEqual(firstPrompt.selected);
+      expect(clipped.emitted).toEqual(['d:84093']);
+    } finally {
+      finalCap.mockRestore();
+    }
+    const laterState = new Database(recallStatePath(laterOptions.rawSessionId, env), {
+      readonly: true,
+      fileMustExist: true,
+    });
+    try {
+      // An unseeded first delivery of this query would persist its five nonempty IDs here.
+      expect(laterState.prepare('SELECT completed, ids FROM delivery').all()).toEqual([
+        { completed: 1, ids: '[]' },
+      ]);
+      expect(
+        laterState.prepare('SELECT typed_id FROM seen ORDER BY typed_id').pluck().all()
+      ).toEqual(laterPrompt.emitted);
+    } finally {
+      laterState.close();
+    }
     expect(fs.readdirSync(operatorConfig)).toEqual(['project-graph.sqlite']);
     expect(fs.readFileSync(registry)).toEqual(configBefore);
     expect(git('status', '--porcelain=v1')).toEqual(statusBefore);

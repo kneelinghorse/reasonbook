@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// ABOUTME: Pending drafts are offered and bound first (s93-m06); then the first eligible prompt recalls five
-// ABOUTME: decision previews and later prompts three unseen matches, all inside the hook's time and text budgets.
+// ABOUTME: Binds pending drafts against the original prompt, then queries recall with recognized harness context removed.
+// ABOUTME: First recall shows up to five decisions beyond the digest; later recall shows up to two unseen matches.
 
 import type { HookDelivery, HookVerbContext } from '../cli';
 import {
@@ -9,6 +9,7 @@ import {
   provenanceTag,
 } from '../intelligence/provenance-frame';
 import { recallFirstPrompt, type RecallResult } from '../tools/rbook/first-prompt-recall';
+import type { RecallDueOptions } from '../tools/rbook/prompt-recall-lifecycle';
 import type { RenderedContext } from '../tools/rbook/rendered-context';
 import { previewText } from '../tools/rbook/text-preview';
 import { conflictMark, CONFLICT_POINTER } from '../tools/rbook/record-conflict-marks';
@@ -17,10 +18,17 @@ import { captureToolCall } from '../tools/rbook/tool-call-context';
 import { deliverPromptRecall } from './recall-runtime';
 import { recallLaterPrompt, skipLaterPrompt } from './later-prompt-recall';
 import type { PreparedOffer } from './drafts-hook';
-import { harnessPrompt } from './prompt-origin';
+import { harnessPrompt, preparePromptRecallInput, type AgentNoticeQuery } from './prompt-origin';
 import { observeDrafts } from './telemetry';
 import { cliCommand } from '../utils/cli-remedy';
 import { preparePromptReviewThreshold } from './review-threshold';
+
+export { preparePromptRecallInput } from './prompt-origin';
+
+const PROMPT_RECALL_POLICY: { agentNoticeQuery: AgentNoticeQuery; excludeArchived: boolean } = {
+  agentNoticeQuery: 'summary-result',
+  excludeArchived: false,
+};
 
 /** Keep every recalled decision and its marks as room contracts. */
 export function renderFirstPrompt(
@@ -83,6 +91,30 @@ function renderRecall(
 /** Recall is skipped, and not consumed, when the offers leave it less room than this (B16). */
 export const MIN_RECALL_ROOM = 300;
 
+interface PromptRecallOptions extends RecallDueOptions {
+  readonly excludeArchived?: boolean;
+}
+
+/** The hook's retrieval and rendering options, applied against its current delivery state. */
+export function preparePromptRecallContext(
+  dbPath: string,
+  query: string | null,
+  first: boolean,
+  seen: readonly string[],
+  room: number,
+  options: PromptRecallOptions
+): RenderedContext | null {
+  if (!query || room < MIN_RECALL_ROOM || (!first && skipLaterPrompt(query))) return null;
+  const result = first
+    ? recallFirstPrompt(dbPath, query, { ...options, seenIds: seen })
+    : recallLaterPrompt(dbPath, query, seen, { ...options, maxItems: 2 });
+  if (!result.available)
+    throw new CliStoreError(result.warnings.join('; ') || 'first-prompt recall unavailable');
+  for (const warning of result.warnings)
+    if (warning.startsWith('recall_due_')) process.stderr.write(`${warning}\n`);
+  return renderFirstPrompt(result, room);
+}
+
 /** The offers, then the recall context, with the recall's spans moved past the offers. */
 function afterOffers(offers: string, context: RenderedContext): RenderedContext {
   const shift = offers.length + 2;
@@ -103,18 +135,21 @@ function afterOffers(offers: string, context: RenderedContext): RenderedContext 
  * prompt means no first-attempt claim.
  */
 export async function run(ctx: HookVerbContext): Promise<string | HookDelivery | null> {
-  const query = ctx.input.prompt?.trim();
+  const rawPrompt = ctx.input.prompt ?? '';
   const rawSessionId = ctx.input.session_id?.trim();
-  if (!query || !rawSessionId) return null;
+  if (!rawPrompt.trim() || !rawSessionId) return null;
   const store = hookStore(ctx.resolution);
   if (!store) return null;
   const deadlineAtMs = ctx.deadlineAtMs ?? Date.now() + 800;
-  const threshold = preparePromptReviewThreshold(ctx.io, deadlineAtMs);
+  const origin = harnessPrompt(rawPrompt, ctx.input.transcript_path);
+  const query = preparePromptRecallInput(rawPrompt, origin, PROMPT_RECALL_POLICY.agentNoticeQuery);
+  if (!query && origin) return null;
+  const threshold = query ? preparePromptReviewThreshold(ctx.io, deadlineAtMs) : undefined;
   const drafts = await import('./drafts-hook');
   let offer: PreparedOffer = drafts.NO_OFFER;
   // s97-m12: a prompt the harness sent itself binds no draft and takes no shown set; the operator's
   // next message finds the drafts still shown (decision #1511).
-  if (!harnessPrompt(ctx.input.prompt ?? '', ctx.input.transcript_path))
+  if (!origin)
     try {
       // The prompt hook runs as a read; its draft step writes (a decline, a first-offer time) to the
       // carve-out proposals table, so it is classified as the write it is (the plan critic, N8).
@@ -126,7 +161,7 @@ export async function run(ctx: HookVerbContext): Promise<string | HookDelivery |
             {
               dbPath: store.dbPath,
               rawSessionId,
-              message: ctx.input.prompt ?? '',
+              message: rawPrompt,
               env: ctx.io.env,
               deadlineAtMs,
               ...turn,
@@ -165,25 +200,17 @@ export async function run(ctx: HookVerbContext): Promise<string | HookDelivery |
       };
       try {
         try {
-          deliverPromptRecall(
-            { dbPath: store.dbPath, rawSessionId, env: ctx.io.env, deadlineAtMs },
-            (first, seen) => {
-              if (!first && skipLaterPrompt(query)) return null;
-              if (room < MIN_RECALL_ROOM) return null;
-              const options = { deadlineAtMs, reviewThreshold };
-              const result = first
-                ? recallFirstPrompt(store.dbPath, query, options)
-                : recallLaterPrompt(store.dbPath, query, seen, options);
-              if (!result.available)
-                throw new CliStoreError(
-                  result.warnings.join('; ') || 'first-prompt recall unavailable'
-                );
-              for (const warning of result.warnings)
-                if (warning.startsWith('recall_due_')) process.stderr.write(`${warning}\n`);
-              return renderFirstPrompt(result, room);
-            },
-            emitRecall
-          );
+          if (query)
+            deliverPromptRecall(
+              { dbPath: store.dbPath, rawSessionId, env: ctx.io.env, deadlineAtMs },
+              (first, seen) =>
+                preparePromptRecallContext(store.dbPath, query, first, seen, room, {
+                  deadlineAtMs,
+                  reviewThreshold,
+                  excludeArchived: PROMPT_RECALL_POLICY.excludeArchived,
+                }),
+              emitRecall
+            );
         } catch (error) {
           // A failed recall must not swallow the offer: the operator's answer depends on it.
           if (!offers || attempted) throw error;

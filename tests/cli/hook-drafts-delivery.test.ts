@@ -252,9 +252,10 @@ describe('a settle command stays with the decision reminders it applies to', () 
   const template = 'drafts settle --draft P<n> --decision N';
 
   function atRootLength(length: number): void {
-    const project = path.join(tmp, 'project-');
+    const project = tmp + path.sep;
     const tail = 'x'.repeat(length - project.length).replace(/(x{179})x(?=x)/g, '$1/');
     projectRoot = project + tail;
+    expect(projectRoot).toHaveLength(length);
     dbPath = seedRbookDb(projectRoot);
   }
 

@@ -33,6 +33,7 @@ import { getProjectId } from './project-id';
 
 const MAX_RELEVANT_DECISIONS = 5;
 const MIN_RELEVANCE_KEYWORDS = 2;
+export const MISSION_RECENCY_DECAY_DAYS = 120;
 
 export interface RelevantDecision {
   /** Decision ID */
@@ -98,6 +99,7 @@ export async function findRelevantDecisions(
   const results = await retriever.search(missionText, {
     types: ['decision'],
     limit: MAX_RELEVANT_DECISIONS,
+    recencyDecayDays: MISSION_RECENCY_DECAY_DAYS,
     // s92-m07 (R1): no statusFilter, so only superseded rows drop out. A decision archived at a
     // sprint close is still the record; on 276 mission -> decision citations, active-only surfacing
     // found 0.192 of what the mission text named (R@5), and dropping only superseded rows 0.320.

@@ -16,6 +16,8 @@ For each confirmed item call `rbook_session(action="capture")` with its text in 
 matching `category`: `learning`, `constraint`, or `next-step`. Omit `sessionId` to let Reasonbook use the
 caller's session. Keep separate items in separate calls and include only supported context; do
 not open or close an unrelated session merely to save a note.
+In record text, cite another record in this project as "decision #N" or "learning #N" and say
+what it is.
 
 Check each receipt and its materialization result. A next step is written as a row when it is
 captured, and its receipt gives that row's id. Report any failed write separately and avoid

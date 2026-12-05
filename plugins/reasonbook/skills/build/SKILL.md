@@ -32,6 +32,8 @@ If the digest is already in this session, refresh only what has changed.
    criteria. Keep significant choices in Reasonbook while their reasons are fresh: use
    `rbook_decisions(action="record", missionId="<id>", content="<choice and reason>")` and capture
    cross-cutting lessons with `rbook_session(action="capture", category="learning", content="<lesson>")`.
+   In record text, cite another record in this project as "decision #N" or "learning #N" and say
+   what it is.
    Set `evergreen: true` when a learning encodes a standing method, so it remains exempt from
    staleness archival even when a close opts into archival.
    Give delegated work a bounded scope and integrate its evidence before claiming it is done.

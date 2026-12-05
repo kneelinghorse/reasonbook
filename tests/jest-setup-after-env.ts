@@ -68,9 +68,9 @@ beforeEach(() => {
  * from a describe-scoped snapshot, or inline in a try/finally), and until this
  * mission one of them — the afterEach in tests/tools/rbook/rbook-agent-onboard.test.ts
  * — deleted it without ever restoring it. Once it is gone, both CredentialStore and
- * ProjectGraphRegistry fall back to the developer's real `~/.config/rbook`, so
- * the suite starts writing the machine's live registry. That file has been fixed;
- * this hook is the backstop that keeps the next one from silently re-opening it.
+ * ProjectGraphRegistry used to fall back to the developer's real `~/.config/rbook`.
+ * The home guard now directs this fallback to a monitored scratch folder; this
+ * hook still restores the isolated config selected for the file between cases.
  *
  * RE-ASSERT, NEVER THROW. Throwing would turn a single bad afterEach into ~178 red
  * suites and would collide head-on with the files that mutate this var on purpose.

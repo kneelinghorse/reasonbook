@@ -1489,6 +1489,18 @@ describePrivate(
         counts: { protectedNonemptyLines: number; retained: number; moved: number };
         migrationReceipt: { architectureAfterSha256: string };
       };
+    // s115-m01 moves this one plan-time gloss to the existing full rule in the prompt to make
+    // room for the ratified third-round rule in agents.md. Leave the frozen ledger intact.
+    const planCriticGloss =
+      ' — advisory notes are not enough; the load-bearing detail is the power to block';
+    const practice3Lines = (entries: ProtectedLine[]): ProtectedLine[] =>
+      entries.map((entry) =>
+        entry.home === PRIVATE.relativePaths.agents &&
+        createHash('sha256').update(entry.text).digest('hex') ===
+          '16bf3612db0613cfa4f0b715924fc605809d14d43d6799a0b77ab91a6f215ccb'
+          ? { ...entry, text: entry.text.replace(planCriticGloss, '') }
+          : entry
+      );
     // s94-m09 replaces only the old presence-only compliance claim. Preserve the frozen
     // ledger and the complete original rule/evidence prefix; the bounded replacement's
     // clauses and cross-document parity are checked below. No other protected line changes.
@@ -1569,7 +1581,7 @@ describePrivate(
       return current;
     };
     const currentPreservationLines = (entries: ProtectedLine[]): ProtectedLine[] =>
-      notesOnlyHome(localGateLines(practice8Lines(entries))).map((entry) => ({
+      practice3Lines(notesOnlyHome(localGateLines(practice8Lines(entries)))).map((entry) => ({
         ...entry,
         home:
           entry.home === `${LEGACY.recordDirectory}/docs/build-session-prompt.md`
@@ -1611,6 +1623,21 @@ describePrivate(
       // The already-moved architecture text was unchanged at this migration boundary. Keep
       // that receipt without freezing the entire architecture document against future edits.
       expect(ledger.migrationReceipt.architectureAfterSha256).toBe(architecture.sha256);
+    });
+
+    it('moves only the sealed practice-3 gloss and preserves its force in the prompt', () => {
+      const original = readLedger().protected;
+      const current = practice3Lines(original);
+      const changed = current.filter((entry, index) => entry !== original[index]);
+      expect(changed).toHaveLength(1);
+      const previous = original[current.indexOf(changed[0])];
+      expect(changed[0]).toEqual({ ...previous, text: previous.text.replace(planCriticGloss, '') });
+      const altered = { ...previous, text: `${previous.text} changed original` };
+      expect(practice3Lines([altered])).toEqual([altered]);
+      const prompt = fs.readFileSync(PRIVATE.paths.buildSessionPrompt, 'utf8');
+      expect(prompt).toMatch(
+        /Advisory notes are not enough[^\n]+power to block[^\n]+load-bearing/i
+      );
     });
 
     it('re-homes only the sealed notes-only paragraph and its four relative links', () => {
@@ -2011,6 +2038,19 @@ describePrivate('build-session-prompt ↔ agents.md process-hardening parity (s8
     expect(prompt).toMatch(/plan-time/i);
     expect(prompt).toMatch(/build-time/i);
     expect(prompt).toMatch(/blocking/i);
+  });
+
+  it('requires the operator after an open third verdict and replays evidence before another round', () => {
+    for (const file of [PRIVATE.paths.agents, promptPath]) {
+      const document = fs.readFileSync(file, 'utf8');
+      const practice = processHardeningPracticeBlocks(document).find(({ number }) => number === 3);
+      const text = practice?.body.replace(/\s+/g, ' ') ?? '';
+      expect(text).toContain('two blocking rounds');
+      expect(text).toMatch(/third round.*finding still open.*operator.*same reply/i);
+      expect(text).toContain('never replaces');
+      expect(text).toMatch(/before a fold.*replay.*census suites.*dispatch/i);
+      expect(text).toContain('learning #733');
+    }
   });
 
   it("says '5-path' in neither file", () => {

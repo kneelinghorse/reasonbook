@@ -38,6 +38,8 @@ import {
   type RelevantDecision,
 } from './relevance-surfacing';
 import { appendWarnings, attachWarnings } from './format-warnings';
+import { callText } from './answer-page';
+import { previewText } from './text-preview';
 import { checkWrite } from './write-guard';
 import { recordedExecute } from './record-changes';
 
@@ -417,9 +419,22 @@ export async function rbookMissionStart(
           missionDetail.data.success_criteria
         );
         if (searchText.length > 0) {
-          const found = await findRelevantDecisions(client, searchText);
-          if (found.length > 0) {
-            relevantDecisions = found;
+          try {
+            const found = await findRelevantDecisions(client, searchText);
+            if (found.length > 0) {
+              relevantDecisions = found;
+            }
+          } catch (error) {
+            const call = callText('rbook_context', {
+              action: 'search',
+              query: previewText(mission.name).preview || missionId,
+              searchLimit: 5,
+              searchTypes: ['decision'],
+              projectRoot: params.projectRoot,
+            });
+            const warning = `Relevant past decisions could not be surfaced. Search with ${call}.`;
+            warnings.push(warning);
+            console.error(warning, error);
           }
         }
       }

@@ -13,6 +13,7 @@ import * as path from 'path';
 import {
   findRelevantDecisions,
   buildMissionSearchText,
+  MISSION_RECENCY_DECAY_DAYS,
 } from '../../../src/tools/rbook/relevance-surfacing';
 import {
   rbookMissionStart,
@@ -21,6 +22,7 @@ import {
 import { RbookDetector } from '../../../src/intelligence/rbook-detector';
 import { withClient, type RbookDatabaseClient } from '../../../src/tools/rbook/client';
 import { createSuccess } from '../../../src/tools/rbook/errors';
+import { HybridRetriever } from '../../../src/tools/rbook/fts5-retriever';
 
 describe('relevance-surfacing', () => {
   let tempDir: string;
@@ -245,6 +247,35 @@ describe('relevance-surfacing', () => {
   });
 
   describe('integration with mission start', () => {
+    it.each(['In Progress', 'Current'] as const)(
+      'passes the mission decay to relevance search when moving a mission to %s',
+      async (targetStatus) => {
+        const query = 'Transactional database safety';
+        const db = new Database(dbPath);
+        db.prepare(
+          "INSERT INTO missions (id, sprint_id, name, status, objective) VALUES ('s1-decay', 'sprint-1', 'Decay', 'Queued', ?)"
+        ).run(query);
+        db.close();
+        const search = jest.spyOn(HybridRetriever.prototype, 'search');
+        try {
+          const result = await rbookMissionStart({
+            missionId: 's1-decay',
+            projectRoot: tempDir,
+            targetStatus,
+          });
+
+          expect(result.data?.currentStatus).toBe(targetStatus);
+          expect(search).toHaveBeenCalledTimes(1);
+          expect(search).toHaveBeenCalledWith(
+            query,
+            expect.objectContaining({ recencyDecayDays: MISSION_RECENCY_DECAY_DAYS })
+          );
+        } finally {
+          search.mockRestore();
+        }
+      }
+    );
+
     it('keeps legacy copied evidence visible as data without naming a colliding local decision as an ancestor', async () => {
       const query = 'Transactional database safety';
       const recent = new Date(Date.now() - 86_400_000).toISOString();

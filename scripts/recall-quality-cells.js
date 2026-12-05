@@ -17,12 +17,22 @@ const CELLS = [
   { name: 'sentenceTop5', text: 'cite', limit: 5 },
   { name: 'maskedSentenceTop5', text: 'masked', limit: 5 },
 ];
+const MISSION_OBJECTIVE_CELL = 'missionObjectiveR5';
 /** The cells searched again at the close clock, on the store as it stood then. */
 const REPLAY_CELLS = CELLS.filter(({ name }) => ['fullTop10', 'maskedSentenceTop5'].includes(name));
 const TYPES = [
   ['decision', 'd:'],
   ['learning', 'l:'],
 ];
+
+/** Rows of the target type a default search could return from a filled slice. */
+function eligibleRows(slice, type) {
+  const table = type === 'decision' ? 'strategic_decisions' : 'learnings';
+  return slice.db
+    .prepare(`SELECT COUNT(*) FROM ${table} WHERE status IS NULL OR status <> 'superseded'`)
+    .pluck()
+    .get();
+}
 
 /**
  * What the close-clock replay has that the citing time did not, counted so the report can name it
@@ -117,6 +127,7 @@ async function measureCells(
     'l:': new Map(corpus.learnings.map((row) => [row.id, row])),
   };
   const sprints = new Map(corpus.sprints.map((row) => [row.id, row]));
+  const missions = new Map(corpus.missions.map((row) => [row.id, row]));
   const rowOf = (typed) => rows[typed.slice(0, 2)].get(Number(typed.slice(2)));
   const supersededAt = (typed, clock) =>
     stateAt(rowOf(typed), clock, rows['d:'], sprints).status === 'superseded';
@@ -171,6 +182,17 @@ async function measureCells(
       slice.fill(query);
       Date.now = () => query.cutoff;
       for (const unit of mine) await score(unit, CELLS, unit.cells);
+      if (query.kind === 'mission') {
+        const unit = mine.find(({ type }) => type === 'decision');
+        if (unit) {
+          const { objective, success_criteria } = missions.get(query.rowId);
+          const text = source.buildMissionSearchText(objective, success_criteria);
+          const rows = await read(() => source.findRelevantDecisions(slice.client, text));
+          const retrieved = new Set(rows.map(({ id }) => `d:${id}`));
+          unit.cells[MISSION_OBJECTIVE_CELL] = unit.positives.map((id) => retrieved.has(id));
+          unit.eligibleRows = eligibleRows(slice, 'decision');
+        }
+      }
       // The same question on the store as it stood at the close clock, the citing row removed.
       slice.fill({ ...query, cutoff: clockMs });
       inspect?.({ query, slice });
@@ -188,4 +210,11 @@ async function measureCells(
   return units;
 }
 
-module.exports = { CELLS, REPLAY_CELLS, measureCells, replayCaveats };
+module.exports = {
+  CELLS,
+  MISSION_OBJECTIVE_CELL,
+  REPLAY_CELLS,
+  eligibleRows,
+  measureCells,
+  replayCaveats,
+};

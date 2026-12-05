@@ -17,6 +17,7 @@ import {
 } from '../../src/cli/migrate-guard';
 import { cutoverSeams, JOURNAL, PENDING, recoverMigration } from '../../src/cli/migrate-store';
 import { LEGACY, resolveRecordPaths } from '../../src/intelligence/legacy-compat';
+import { fixtureKeepAlive } from '../helpers/fixture-keep-alive';
 import { seedLegacyMigrationStore } from '../helpers/legacyMigrationStore';
 
 let tmp: string;
@@ -188,7 +189,7 @@ function lateOpener(
         process.execPath,
         [
           '-e',
-          `const [file, ready, reading, sqlite] = process.argv.slice(1);${body}setInterval(() => {}, 1000);`,
+          `${fixtureKeepAlive(process.pid)}const [file, ready, reading, sqlite] = process.argv.slice(1);${body}`,
           file,
           path.join(signals, 'ready'),
           path.join(signals, 'reading'),

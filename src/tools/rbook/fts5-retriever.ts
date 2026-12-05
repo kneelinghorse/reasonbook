@@ -106,6 +106,9 @@ export interface RetrievalOptions {
   /** Weight given to recency decay: 0 = none, 1 = full decay (default: DEFAULT_RECENCY_WEIGHT, 0.5) */
   recencyWeight?: number;
 
+  /** Internal recency decay time in days (default: 60). */
+  recencyDecayDays?: number;
+
   /** Minimum combined score to include in results (default: 0) */
   minScore?: number;
 
@@ -172,8 +175,8 @@ export interface IAsyncRetriever {
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-/** Recency decay half-life in days. After this many days, score is halved. */
-const RECENCY_HALF_LIFE_DAYS = 60;
+/** Default e-folding time for recency in days. At this age, the decay factor is 1/e. */
+const DEFAULT_RECENCY_DECAY_DAYS = 60;
 
 /** Default recency blend. Sprint94's frozen natural-citation gate retains the research
  *  starting weight .5: primary recall and actual mission emissions improve over the
@@ -270,12 +273,15 @@ const MISSION_GRAPH_EXCLUDED_STATUSES = ['Dropped', 'Deferred', 'Archived'] as c
 // ─── Scoring helpers ──────────────────────────────────────────────────────────
 
 /**
- * Compute the recency decay factor for an item created at the given ISO timestamp.
- * Formula: exp(-ageDays / RECENCY_HALF_LIFE_DAYS)
+ * Compute the recency decay factor for an item of the given age.
+ * Formula: exp(-ageDays / decayDays)
  * Range: 0–1 (1 = just created, approaches 0 for very old items).
  */
-export function computeRecencyFactor(ageDays: number): number {
-  return Math.exp(-ageDays / RECENCY_HALF_LIFE_DAYS);
+export function computeRecencyFactor(
+  ageDays: number,
+  decayDays = DEFAULT_RECENCY_DECAY_DAYS
+): number {
+  return Math.exp(-ageDays / decayDays);
 }
 
 /**
@@ -357,6 +363,7 @@ export class HybridRetriever implements IAsyncRetriever {
       limit = DEFAULT_LIMIT,
       types = ['decision'],
       recencyWeight = DEFAULT_RECENCY_WEIGHT,
+      recencyDecayDays = DEFAULT_RECENCY_DECAY_DAYS,
       minScore = 0,
       statusFilter,
       rrfK = DEFAULT_RRF_K,
@@ -394,6 +401,7 @@ export class HybridRetriever implements IAsyncRetriever {
               queryVec,
               candidateLimits.vector,
               recencyWeight,
+              recencyDecayDays,
               statusFilter
             )
           : this.searchHybridForType(
@@ -402,6 +410,7 @@ export class HybridRetriever implements IAsyncRetriever {
               queryVec,
               candidateLimits,
               recencyWeight,
+              recencyDecayDays,
               statusFilter,
               rrfK,
               expandGraph,
@@ -471,6 +480,7 @@ export class HybridRetriever implements IAsyncRetriever {
     queryVec: Float32Array | null,
     candidateLimit: number,
     recencyWeight: number,
+    recencyDecayDays: number,
     statusFilter: string[] | undefined
   ): RankedResult[] {
     if (queryVec === null) return [];
@@ -492,7 +502,7 @@ export class HybridRetriever implements IAsyncRetriever {
       if (!row) continue; // candidate filtered out by status filter (e.g. superseded decision)
       const similarity = distanceToCosineSimilarity(candidate.distance);
       const ageDays = computeAgeDays(row.createdAt);
-      const recencyFactor = computeRecencyFactor(ageDays);
+      const recencyFactor = computeRecencyFactor(ageDays, recencyDecayDays);
       const score = similarity * (1 - recencyWeight + recencyWeight * recencyFactor);
       results.push({
         id: row.id,
@@ -523,6 +533,7 @@ export class HybridRetriever implements IAsyncRetriever {
     queryVec: Float32Array | null,
     candidateLimits: { keyword: number; vector: number },
     recencyWeight: number,
+    recencyDecayDays: number,
     statusFilter: string[] | undefined,
     rrfK: number,
     expandGraph: boolean,
@@ -685,7 +696,7 @@ export class HybridRetriever implements IAsyncRetriever {
         (gr !== undefined ? graphWeight * (1 / (rrfK + gr)) : 0) +
         (citation !== undefined ? citationWeight / (rrfK + citation) : 0);
       const ageDays = computeAgeDays(row.createdAt);
-      const recencyFactor = computeRecencyFactor(ageDays);
+      const recencyFactor = computeRecencyFactor(ageDays, recencyDecayDays);
       const finalScore = rrf * (1 - recencyWeight + recencyWeight * recencyFactor);
       // Payload context-append: surface this seed's fetched 1-hop neighbors (abandoned excluded).
       const nIds = seedNeighbors.get(key);

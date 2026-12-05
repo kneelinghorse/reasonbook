@@ -140,6 +140,13 @@ const draft = (id: number) =>
 
 describe('a taught settle answers the draft at Stop (#1810)', () => {
   it('settles the draft, after which a "yes" binds nothing to it, the digest, reminders and list agree, and fromDraft is refused', async () => {
+    // A scratch path can contain the same token as a draft without referring to that draft.
+    const fixturePath = path.join(tmp, 'P1', 'project');
+    fs.mkdirSync(path.dirname(fixturePath));
+    fs.renameSync(projectRoot, fixturePath);
+    dbPath = path.join(fixturePath, path.relative(projectRoot, dbPath));
+    projectRoot = fixturePath;
+    const withoutProjectPath = (text: string) => text.split(projectRoot).join(' ');
     await start('s-one');
     await stop('s-one', PROPOSAL);
     await prompt('s-one', 'yes');
@@ -155,9 +162,12 @@ describe('a taught settle answers the draft at Stop (#1810)', () => {
     const next = context(await prompt('s-one', 'yes'));
     // Decision 1901: the yes approves the new draft the settling reply showed, never the settled one.
     expect(next).toContain('plain approval of P2: record it now');
-    expect(next).not.toContain('P1');
+    expect(withoutProjectPath(next)).not.toMatch(/\bP1\b/);
     expect(context(await start('s-later'))).not.toContain('P1 [');
-    expect(context(await prompt('s-later', 'continue with the parser'))).not.toContain('P1');
+    const reminders = context(await prompt('s-later', 'continue with the parser'));
+    expect(reminders).toContain(projectRoot);
+    expect(reminders).toContain('awaiting the operator: P2 (decision)');
+    expect(withoutProjectPath(reminders)).not.toMatch(/\bP1\b/);
     expect(await cli(['drafts', 'list', '--all'])).toContain(`answered as d:${d} (settled)`);
     setExternalSessionOwner('s-one');
     const again = await rbookDecisions({ action: 'record', fromDraft: 'P1', projectRoot });

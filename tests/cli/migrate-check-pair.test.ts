@@ -11,6 +11,7 @@ import { migrateProject } from '../../src/cli/migrate';
 import { acquireMigrationExclusion } from '../../src/cli/migrate-exclusion';
 import { cutoverSeams, JOURNAL } from '../../src/cli/migrate-store';
 import { assertNoRecordMigration, LEGACY } from '../../src/intelligence/legacy-compat';
+import { fixtureKeepAlive } from '../helpers/fixture-keep-alive';
 import { buildShape, git, shapeEnv, unlockShapes, type Shape } from '../helpers/migrate-shapes';
 
 const OLD = LEGACY.recordDirectory;
@@ -72,7 +73,7 @@ function holdOpen(file: string): void {
     process.execPath,
     [
       '-e',
-      'require("fs").openSync(process.argv[1], "r");require("fs").writeFileSync(process.argv[2], "");setInterval(() => {}, 1000);',
+      `${fixtureKeepAlive(process.pid)}require('fs').openSync(process.argv[1], 'r');require('fs').writeFileSync(process.argv[2], '');`,
       file,
       ready,
     ],

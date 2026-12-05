@@ -21,11 +21,11 @@ describe('computeRecencyFactor', () => {
     expect(computeRecencyFactor(0)).toBeCloseTo(1.0, 5);
   });
 
-  it('returns ~0.368 at 60 days (half-life)', () => {
+  it('returns ~0.368 at one default decay time of 60 days', () => {
     expect(computeRecencyFactor(60)).toBeCloseTo(Math.exp(-1), 3);
   });
 
-  it('returns ~0.135 at 120 days (2× half-life)', () => {
+  it('returns ~0.135 at twice the default decay time', () => {
     expect(computeRecencyFactor(120)).toBeCloseTo(Math.exp(-2), 3);
   });
 

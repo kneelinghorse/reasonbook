@@ -304,32 +304,37 @@ it('retains the child failure if its cache disappears before diagnostics are col
 
 it('owns an independent cache with explicit config and tears down its handle even if the env changes', async () => {
   const savedEnv = { ...process.env };
-  const globals = globalThis as unknown as { __RBOOK_JEST_SOURCE_CACHE__?: string };
-  const previousHandle = globals.__RBOOK_JEST_SOURCE_CACHE__;
   const inherited = path.join(directory, 'inherited');
-  const owned = path.join(directory, 'owned');
   const config = path.join(directory, 'operator-config');
-  for (const dir of [inherited, owned, config]) {
+  for (const dir of [inherited, config]) {
     fs.mkdirSync(dir);
     fs.writeFileSync(path.join(dir, 'keep'), dir);
   }
   jest
     .spyOn(require('./upload-server-source'), 'prepareUploadServerRunCache')
-    .mockReturnValue(owned);
+    .mockImplementation((_, run) => fs.mkdtempSync(path.join(String(run), 'owned-')));
   try {
     process.env.RBOOK_CONFIG_DIR = config;
     process.env[cacheEnv] = inherited;
     await globalSetup();
-    expect(process.env[cacheEnv]).toBe(owned);
+    const run = process.env.JEST_RECORD_RUN_DIR!;
+    const owned = process.env[cacheEnv]!;
+    expect(process.env.TMPDIR).toBe(run);
+    expect(process.env.HOME).toBe(path.join(run, `home-${process.pid}`));
+    expect(path.dirname(owned)).toBe(run);
+    expect(fs.existsSync(owned)).toBe(true);
     expect(process.env.RBOOK_CONFIG_DIR).toBe(config);
     process.env[cacheEnv] = inherited;
     await globalTeardown();
     expect(fs.existsSync(owned)).toBe(false);
+    expect(fs.existsSync(run)).toBe(false);
+    for (const key of ['HOME', 'USERPROFILE', 'TMPDIR', 'JEST_RECORD_RUN_DIR']) {
+      expect(process.env[key]).toBe(savedEnv[key]);
+    }
     expect(fs.readFileSync(path.join(inherited, 'keep'), 'utf8')).toBe(inherited);
     expect(fs.readFileSync(path.join(config, 'keep'), 'utf8')).toBe(config);
   } finally {
     process.env = savedEnv;
-    globals.__RBOOK_JEST_SOURCE_CACHE__ = previousHandle;
   }
 });
 
@@ -343,16 +348,19 @@ it('preserves the Jest-owned cache pointer through product environment isolation
 
 it('removes the owned source cache when a later global setup step fails', async () => {
   const savedEnv = { ...process.env };
-  const owned = path.join(directory, 'owned');
-  fs.mkdirSync(owned);
+  let owned: string | undefined;
   jest
     .spyOn(require('./upload-server-source'), 'prepareUploadServerRunCache')
-    .mockReturnValue(owned);
+    .mockImplementation((_, run) => {
+      owned = fs.mkdtempSync(path.join(String(run), 'owned-'));
+      return owned;
+    });
   jest.spyOn(fs.promises, 'mkdtemp').mockRejectedValue(new Error('config setup failed'));
   try {
     clearProductSettings(process.env);
     await expect(globalSetup()).rejects.toThrow('config setup failed');
-    expect(fs.existsSync(owned)).toBe(false);
+    expect(owned).toBeDefined();
+    expect(fs.existsSync(owned!)).toBe(false);
   } finally {
     process.env = savedEnv;
   }

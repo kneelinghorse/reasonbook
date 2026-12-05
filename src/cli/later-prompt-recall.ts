@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// ABOUTME: Later prompts recall at most three unseen local decisions using bounded keyword search.
+// ABOUTME: Selects unseen local decisions for later prompts using bounded keyword search.
 // ABOUTME: Retrieval opens SQLite readonly, applies an explicit match floor and never expands citations.
 
 import { prepareSpinOutRead, spinOutSqliteReader } from '../tools/rbook/spin-out-read';
@@ -22,9 +22,11 @@ import { markDueRecall, type RecallDueOptions } from '../tools/rbook/prompt-reca
 export const LATER_MIN_KEYWORD_MATCHES = 3;
 export interface LaterRecallOptions extends RecallDueOptions {
   readonly minKeywordMatches?: number;
+  readonly maxItems?: 2 | 3;
+  readonly excludeArchived?: boolean;
 }
 
-/** Called after telemetry and, when implemented, m06 draft handling. First prompts never skip. */
+/** Plain later-prompt query skips. Draft handling and notice recognition happen earlier. */
 export function skipLaterPrompt(query: string): boolean {
   const text = query.trim();
   return (
@@ -86,6 +88,8 @@ export function recallLaterPrompt(
       visible.sql,
       columns.has('status') ? "(d.status IS NULL OR d.status <> 'superseded')" : '1',
     ];
+    if (options.excludeArchived && columns.has('status'))
+      where.push("(d.status IS NULL OR d.status <> 'archived')");
     if (columns.has('superseded_by')) where.push('d.superseded_by IS NULL');
     if (columns.has('project_id')) where.push('(d.project_id IS NULL OR d.project_id = ?)');
     const rows = db
@@ -100,6 +104,7 @@ export function recallLaterPrompt(
     const seen = new Set(seenIds);
     const items: RecallItem[] = [];
     const floor = Math.max(1, options.minKeywordMatches ?? LATER_MIN_KEYWORD_MATCHES);
+    const cap = options.maxItems ?? 3;
     for (const entry of rows) {
       check();
       const row = entry as {
@@ -124,7 +129,7 @@ export function recallLaterPrompt(
         retrievalSource: 'keyword',
         via: [],
       });
-      if (items.length === 3) break;
+      if (items.length === cap) break;
     }
     check();
     const read = rawQuery(db);

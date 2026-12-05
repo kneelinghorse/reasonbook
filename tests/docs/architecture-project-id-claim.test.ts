@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// ABOUTME: s110-m01 — architecture.md says RBOOK_PROJECT_ID guards nothing, and that stays true only while no
-// ABOUTME: runtime path calls validateProjectId; at 7d7a3c28 the doc claimed a guard the code never ran.
+// ABOUTME: Checks the architecture's declared project ID guard and frozen dashboard payload.
+// ABOUTME: The RBOOK_PROJECT_ID claim holds only while no runtime path calls validateProjectId.
 
 import { describe, expect, it } from '@jest/globals';
 import * as fs from 'fs';
@@ -23,7 +23,7 @@ function sources(folder: string): string[] {
   });
 }
 
-PRIVATE.describe("architecture.md's RBOOK_PROJECT_ID line", () => {
+PRIVATE.describe("architecture.md's project ID and status contracts", () => {
   it('claims no runtime guard, and the code calls validateProjectId nowhere', () => {
     const doc = fs.readFileSync(PRIVATE.paths.architecture, 'utf8');
     const line = doc.split('\n').findIndex((text) => text.startsWith('RBOOK_PROJECT_ID='));
@@ -43,5 +43,22 @@ PRIVATE.describe("architecture.md's RBOOK_PROJECT_ID line", () => {
         .map((text) => `${path.relative(SRC, file)}: ${text.trim()}`)
     );
     expect(callers).toEqual([]);
+  });
+
+  it('names the five frozen rbook_status fields and the warning path for additions', () => {
+    const doc = fs.readFileSync(PRIVATE.paths.architecture, 'utf8');
+    const section = doc.split(/^### rbook_status$/m)[1]?.split(/^### /m)[0] ?? '';
+    const opening = section.trim().split('.')[0];
+    // The local-only exact-key assertion in tests/tools/rbook/rbook-status.test.ts pins the wire.
+    expect([...opening.matchAll(/`([^`]+)`/g)].map((match) => match[1]).sort()).toEqual([
+      'auth_tier',
+      'dashboard_url',
+      'last_delivery_observed_at',
+      'last_sync_at',
+      'rbook_address',
+    ]);
+    expect(section).toMatch(/frozen until its\s+maintainers agree/);
+    expect(section).toMatch(/warnings or text instead/);
+    expect(section).toContain('decision #1274');
   });
 });

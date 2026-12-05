@@ -16,7 +16,7 @@ async function run(argv: readonly string[], cwd = '/tmp') {
   let stderr = '';
   try {
     const code = await runCli(argv, {
-      env: { RBOOK_TELEMETRY: 'off' },
+      env: { RBOOK_CONFIG_DIR: process.env.RBOOK_CONFIG_DIR },
       cwd,
       readStdin: async () => '',
       stdout: (text) => {

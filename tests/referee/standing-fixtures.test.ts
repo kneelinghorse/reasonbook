@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import { execFileSync, spawn } from 'child_process';
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { invite, members } from '../../src/referee';
 import { buildFreshCopy } from '../../src/tools/rbook/record-fresh-copy';
@@ -122,11 +123,9 @@ describe("the referee's standing fixture paths (s97-m09)", () => {
   }, 240000);
 
   it('keeps its bindings under configDir alone, with the environment naming no folder or another one', async () => {
-    const saved = { config: process.env.RBOOK_CONFIG_DIR, home: process.env.HOME };
-    const home = path.join(fixture.tmp, 'empty-home');
-    fs.mkdirSync(home);
+    const config = process.env.RBOOK_CONFIG_DIR;
+    const fallback = path.join(os.homedir(), '.config');
     try {
-      process.env.HOME = home;
       const hosted = await hostProject(fixture.tmp);
       delete process.env.RBOOK_CONFIG_DIR;
       expect(
@@ -136,6 +135,7 @@ describe("the referee's standing fixture paths (s97-m09)", () => {
           )
         ).error
       ).toBeUndefined();
+      expect(fs.existsSync(fallback)).toBe(false);
       process.env.RBOOK_CONFIG_DIR = path.join(fixture.tmp, 'elsewhere');
       expect(
         (
@@ -147,7 +147,7 @@ describe("the referee's standing fixture paths (s97-m09)", () => {
       expect(fs.existsSync(path.join(fixture.tmp, 'elsewhere', 'project-graph.sqlite'))).toBe(
         false
       );
-      expect(fs.readdirSync(home)).toEqual([]);
+      expect(fs.existsSync(fallback)).toBe(false);
       const [folder] = fs.readdirSync(path.join(hosted.referee.configDir, 'referees'));
       const registry = new Database(
         path.join(hosted.referee.configDir, 'referees', folder, 'project-graph.sqlite'),
@@ -161,9 +161,8 @@ describe("the referee's standing fixture paths (s97-m09)", () => {
         registry.close();
       }
     } finally {
-      if (saved.config === undefined) delete process.env.RBOOK_CONFIG_DIR;
-      else process.env.RBOOK_CONFIG_DIR = saved.config;
-      process.env.HOME = saved.home;
+      if (config === undefined) delete process.env.RBOOK_CONFIG_DIR;
+      else process.env.RBOOK_CONFIG_DIR = config;
     }
   }, 240000);
 

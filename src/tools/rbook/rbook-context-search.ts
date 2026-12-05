@@ -84,7 +84,7 @@ export interface ContextSearchParams {
   /** Content types to search (default: ['decision']) */
   types?: RankedResultType[];
 
-  /** Recency weight 0–1 (default: DEFAULT_RECENCY_WEIGHT, 0.2) */
+  /** Recency weight 0–1 (default: DEFAULT_RECENCY_WEIGHT, 0.5) */
   recencyWeight?: number;
 
   /** Statuses to include. Absent: every status except superseded (s92-m07). `[]`: no filter. */

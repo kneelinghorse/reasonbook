@@ -311,8 +311,8 @@ const SITES_BY_MISSION = {
   's94-m05': [
     'src/tools/rbook/rbook-mission-add.ts:299',
     'src/tools/rbook/rbook-mission-add.ts:315',
-    'src/tools/rbook/rbook-mission-start.ts:301',
-    'src/tools/rbook/rbook-mission-start.ts:315',
+    'src/tools/rbook/rbook-mission-start.ts:303',
+    'src/tools/rbook/rbook-mission-start.ts:317',
     'src/tools/rbook/rbook-mission-status.ts:280',
     'src/tools/rbook/rbook-mission-update.ts:327',
     'src/tools/rbook/rbook-mission-update.ts:535',
@@ -6674,9 +6674,9 @@ const RESIDUAL_REASONS: Readonly<Record<string, string>> = {
   'src/tools/rbook/rbook-mission-add.ts:315':
     'Database read/write/transaction failure branch; the healthy-store axis cannot cause it. Fault cases live in lifecycle-decoupling.test.ts and the integration failure suites.',
   // s102-m03: session-link setup moves start's two database-fault branches; status is unchanged.
-  'src/tools/rbook/rbook-mission-start.ts:301':
+  'src/tools/rbook/rbook-mission-start.ts:303':
     'Database read/write/transaction failure branch; the healthy-store axis cannot cause it. Fault cases live in lifecycle-decoupling.test.ts and the integration failure suites.',
-  'src/tools/rbook/rbook-mission-start.ts:315':
+  'src/tools/rbook/rbook-mission-start.ts:317':
     'Database read/write/transaction failure branch; the healthy-store axis cannot cause it. Fault cases live in lifecycle-decoupling.test.ts and the integration failure suites.',
   'src/tools/rbook/mission-status-parked.ts:73':
     'Database read failure while checking parked work; the healthy-store axis cannot cause it. status-advisory-truth.test.ts covers the failure boundary.',
@@ -7002,8 +7002,8 @@ const FAULT_SHAPED_DRIVEABLE_RESIDUALS = new Set([
   'src/tools/rbook/rbook-mission-drop.ts:260',
   'src/tools/rbook/rbook-mission-add.ts:299',
   'src/tools/rbook/rbook-mission-add.ts:315',
-  'src/tools/rbook/rbook-mission-start.ts:301',
-  'src/tools/rbook/rbook-mission-start.ts:315',
+  'src/tools/rbook/rbook-mission-start.ts:303',
+  'src/tools/rbook/rbook-mission-start.ts:317',
   'src/tools/rbook/rbook-mission-status.ts:280',
   'src/tools/rbook/mission-status-parked.ts:35',
   'src/tools/rbook/mission-status-parked.ts:73',

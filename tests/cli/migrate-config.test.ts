@@ -21,6 +21,7 @@ import {
   resolveConfigDirectory,
   resolveRecordPaths,
 } from '../../src/intelligence/legacy-compat';
+import { fixtureKeepAlive } from '../helpers/fixture-keep-alive';
 import { seedLegacyMigrationStore } from '../helpers/legacyMigrationStore';
 
 let tmp: string;
@@ -110,7 +111,7 @@ describe('shared config cutover', () => {
       process.execPath,
       [
         '-e',
-        'require("fs").openSync(process.argv[1], "r");require("fs").writeFileSync(process.argv[2], "");setInterval(() => {}, 1000);',
+        `${fixtureKeepAlive(process.pid)}require('fs').openSync(process.argv[1], 'r');require('fs').writeFileSync(process.argv[2], '');`,
         file,
         ready,
       ],

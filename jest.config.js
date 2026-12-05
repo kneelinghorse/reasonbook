@@ -34,7 +34,7 @@ const baselineThresholds = {
 
 module.exports = {
   preset: 'ts-jest',
-  testEnvironment: 'node',
+  testEnvironment: '<rootDir>/tests/jest-home-environment.ts',
   // DB-heavy integration suites (bdd/rbook-session-start.steps, sprint-status-sync,
   // tier-config, sync-locks, …) occasionally exceed the 5s default under 220+-suite
   // parallel CPU contention, producing rotating timeout flakes. 30s gave headroom
@@ -59,6 +59,7 @@ module.exports = {
   // s92-m10 (feedback #44): no test may open a connection to a non-loopback host unless it opts
   // in; tests/jest-setup-network-deny.ts fails the test that tries.
   setupFilesAfterEnv: [
+    '<rootDir>/tests/jest-setup-home-guard.ts',
     '<rootDir>/tests/jest-setup-after-env.ts',
     '<rootDir>/tests/jest-setup-network-deny.ts',
   ],

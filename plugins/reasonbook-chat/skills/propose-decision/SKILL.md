@@ -20,6 +20,8 @@ After approval, call `rbook_decisions(action="record")` with the agreed sentence
 This is a direct record: omit `fromDraft` and do not invent a draft id or approval mode. Put the
 reasons and relevant alternatives in `context`, and state that the user approved it in this conversation.
 Do not copy conversation excerpts or quotations into the record.
+In record text, cite another record in this project as "decision #N" or "learning #N" and say
+what it is.
 
 Read the receipt, including `decisionId`, `materialization`, warnings and `writeFailures`. Report
 the saved id only when persistence succeeded. If a call's outcome is uncertain, search for the

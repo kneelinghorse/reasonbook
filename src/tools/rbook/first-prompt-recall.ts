@@ -52,6 +52,8 @@ interface Row extends Omit<DecisionTextRow, 'decision_text'> {
 }
 interface Options extends RecallDueOptions {
   readonly minimumKeywordMatches?: number;
+  readonly seenIds?: readonly string[];
+  readonly excludeArchived?: boolean;
 }
 // Sprint94: floor2 costs .02469 recall on162 queries while control emissions fall39 to9.
 // Filter the final union, leave seeds unchanged, and refill only within that existing pool.
@@ -102,6 +104,8 @@ export function recallFirstPrompt(
     };
     localProjectId = getProjectId(identityReader);
     const where = [cols.has('status') ? "(d.status IS NULL OR d.status <> 'superseded')" : '1'];
+    if (options.excludeArchived && cols.has('status'))
+      where.push("(d.status IS NULL OR d.status <> 'archived')");
     const params: (string | null)[] = [];
     const spinOut = prepareSpinOutRead(identityReader);
     const visible = spinOut.predicate('decision', 'd.id');
@@ -144,8 +148,9 @@ export function recallFirstPrompt(
     if (!Number.isInteger(floor) || floor < 0) throw new Error('recall_floor_invalid');
     const keywordRank = new Map(candidates.map((row, index) => [row.id, index + 1]));
     const now = options.nowMs ?? Date.now();
+    const seen = options.seenIds?.length ? new Set(options.seenIds) : undefined;
     const ranked = rows
-      .filter((row) => keywordRank.has(row.id) || graph.has(row.id))
+      .filter((row) => (keywordRank.has(row.id) || graph.has(row.id)) && !seen?.has(`d:${row.id}`))
       // Filter the unchanged bounded union before taking five; never fetch replacements.
       .filter((row) => {
         const words = new Set(

@@ -11,6 +11,7 @@ import * as path from 'path';
 import { runCli } from '../../src/cli';
 import { type CliIo } from '../../src/cli/core';
 import { onSessionStart, onStop, prepareOffer } from '../../src/cli/drafts-hook';
+import { preparePromptRecallInput } from '../../src/cli/prompt-origin';
 import { buildMissionProtocolContext, executeMissionProtocolTool } from '../../src/index';
 import { RbookDetector } from '../../src/intelligence/rbook-detector';
 import { openDraftRuntime, readExcerpt } from '../../src/tools/rbook/draft-runtime';
@@ -131,6 +132,16 @@ describe('a plain yes approves the draft just shown (decision 1901)', () => {
     expect(excerpt(1)).toMatchObject({ reply: 'approval', message: 'yes', windowSize: 1 });
     expect((await dispatch('P1')).isError).not.toBe(true);
     expect(recorded('P1')).toEqual({ approval_mode: 'approved', approval_words: 'yes' });
+  });
+
+  it('keeps the original draft-binding words when recall removes a stock system reminder', async () => {
+    await start();
+    await stop(proposing(DRAFT));
+    const message =
+      '<system-reminder>\nThe user asked you to go on with your last reply. If it is already complete, say so in one line and do nothing more. Otherwise, continue from where you left off.\n</system-reminder>\nyes';
+    expect(preparePromptRecallInput(message, null)).toBe('yes');
+    await say(message);
+    expect(excerpt(1)).toMatchObject({ reply: 'other', message, windowSize: 1 });
   });
 });
 

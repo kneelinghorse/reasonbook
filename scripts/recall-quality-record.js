@@ -10,18 +10,23 @@ const { assertOutsideConfig, canonical } = require('./recall-quality-paths');
 const ledgerPath = 'rbook/research/recall-quality-ledger.jsonl';
 const roadmapPath = 'rbook/planning/phase-3-master-plan.md';
 
+function readLedgerText(file) {
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+}
+
+function parseLedger(text) {
+  return text
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
 function readLedger(checkout) {
-  const file = path.join(checkout, ledgerPath);
-  return fs.existsSync(file)
-    ? fs
-        .readFileSync(file, 'utf8')
-        .split('\n')
-        .filter(Boolean)
-        .map((line) => JSON.parse(line))
-    : [];
+  return parseLedger(readLedgerText(path.join(checkout, ledgerPath)));
 }
 
 const heading = '### Paired recall quality at close';
+const continuation = 'The v2 label rule changed. This table continues the series under SHA-256';
 const tables = {
   v1: {
     intro:
@@ -38,27 +43,33 @@ const tables = {
 };
 
 /**
- * Add a row to the table whose header is `header`, after that table's last row. Each series
- * writes to its own table: appending at the end of the section would put a row of one series
- * under the other's columns. A table is its header line followed by its rule line, inside §10:
- * the header's words quoted in prose, or the same table in another section, are not it. A missing
- * table is added at the end of §10 with its introduction; with no row, only that is done.
+ * Append to the table identified by its header and rule inside §10. Continued tables also have
+ * an exact label immediately before the header. The original tables precede any continuations.
+ * Add a missing table with its introduction, even when no row is supplied.
  */
-function insertRow(content, { intro, header }, row) {
+function insertRow(content, { intro, header, continuedUnder }, row) {
   const start = content.search(/^## 10\. Measurement$/m);
   const end = content.search(/^## 11\. /m);
   if (start < 0 || end < start) throw new Error('Phase 3 §10 could not be located');
   const rule = `|${' --- |'.repeat(header.split('|').length - 2)}`;
-  const found = content.indexOf(`\n${header}\n${rule}\n`, start);
-  if (found === -1 || found > end) {
-    const section = content.slice(0, end).trimEnd();
+  const prefix = continuedUnder ? `\n${continuation} \`${continuedUnder}\`.\n\n` : '\n';
+  const firstContinuation = content.indexOf(`\n${continuation} \``, start);
+  const boundary =
+    !continuedUnder && firstContinuation >= start && firstContinuation < end
+      ? firstContinuation
+      : end;
+  const found = content.indexOf(`${prefix}${header}\n${rule}\n`, start);
+  if (found === -1 || found >= boundary) {
+    const section = content.slice(0, boundary).trimEnd();
     const title = section.indexOf(heading, start) === -1 ? `${heading}\n\n` : '';
     const first = row ? `${row}\n` : '';
-    return `${section}\n\n${title}${intro}\n\n${header}\n${rule}\n${first}\n${content.slice(end)}`;
+    const introduction = continuedUnder ? prefix.trim() : intro;
+    const remainder = content.slice(boundary).trimStart();
+    return `${section}\n\n${title}${introduction}\n\n${header}\n${rule}\n${first}\n${remainder}`;
   }
   if (!row) return content;
   // The table is the run of lines that start with "|" from its header on.
-  let last = found + 1;
+  let last = found + prefix.length;
   for (;;) {
     const next = content.indexOf('\n', last) + 1;
     if (next === 0 || next >= content.length || content[next] !== '|') break;
@@ -95,7 +106,8 @@ function roadmapRow(report, entry, content, reportLink) {
       ? 'None failed'
       : 'None applied';
   const v2 = `| ${label} | ${cells.fullTop10.candidate?.units ?? 0} | ${level(cells.maskedSentenceTop5.candidate)} | ${level(oldBands['30To90Days'].fullTop10.candidate)} | ${level(oldBands.over90Days.fullTop10.candidate)} | ${replayCell('30To90Days')} / ${replayCell('over90Days')} | ${guards} |`;
-  return insertRow(insertRow(content, tables.v1, v1), tables.v2, v2);
+  const v2Table = { ...tables.v2, continuedUnder: entry.v2?.labelRuleHash };
+  return insertRow(insertRow(content, tables.v1, v1), v2Table, v2);
 }
 
 function recordMeasurement(report, checkout, sprint, point, output, expectedLedger) {
@@ -117,7 +129,8 @@ function recordMeasurement(report, checkout, sprint, point, output, expectedLedg
   let roadmapWritten = false;
   let restoreRoadmap;
   try {
-    const ledger = readLedger(checkout);
+    const ledgerText = readLedgerText(ledgerFile);
+    const ledger = parseLedger(ledgerText);
     if (ledger.some((row) => row.sprint === sprint && row.point === point))
       throw new Error(`The ${point} for ${sprint} is already recorded`);
     if (JSON.stringify(ledger) !== JSON.stringify(expectedLedger))
@@ -125,6 +138,14 @@ function recordMeasurement(report, checkout, sprint, point, output, expectedLedg
         'The recall-quality ledger changed while measuring; rerun on the new baseline'
       );
     const entry = ledgerEntry(report, sprint, point);
+    const hash = entry.v2.labelRuleHash;
+    if (
+      hash &&
+      ledger.some((line) => line.v2) &&
+      !ledger.some((line) => line.v2?.labelRuleHash === hash)
+    )
+      entry.v2.labelRuleBoundary =
+        'This point starts a continued v2 table for a new label rule hash.';
     const original = fs.readFileSync(roadmapFile, 'utf8');
     const link = path
       .relative(path.dirname(roadmapFile), output)
@@ -141,10 +162,11 @@ function recordMeasurement(report, checkout, sprint, point, output, expectedLedg
     };
     const roadmapStage = stage(roadmapFile, 'roadmap', newRoadmap);
     restoreRoadmap = stage(roadmapFile, 'original', original);
+    const separator = !ledgerText || ledgerText.endsWith('\n') ? '' : '\n';
     const ledgerStage = stage(
       ledgerFile,
       'ledger',
-      [...ledger, entry].map((line) => JSON.stringify(line)).join('\n') + '\n'
+      `${ledgerText}${separator}${JSON.stringify(entry)}\n`
     );
     fs.mkdirSync(path.dirname(output), { recursive: true });
     const outputStage = stage(output, 'report', JSON.stringify(report, null, 2) + '\n');

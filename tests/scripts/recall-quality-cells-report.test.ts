@@ -17,6 +17,7 @@ const {
 type Flags = boolean[] | null;
 interface Unit {
   id: string;
+  eligibleRows?: number;
   sentence: boolean;
   labelled: number;
   ageDays: number[];
@@ -290,10 +291,12 @@ describe('the store guards and the line a close quotes', () => {
     const recall = (found: (delta: number) => number) => ({
       searchR10: side(top10, found),
       searchR5: side(top5, found),
+      searchFullR5: side([], found),
+      missionR5: side([], found),
     });
     return {
-      baseline: { recall: recall((delta) => Number(delta <= 0)) },
-      candidate: { recall: recall((delta) => Number(delta >= 0)) },
+      baseline: { recall: recall((delta) => Number(delta <= 0)), cells: [] as Unit[] },
+      candidate: { recall: recall((delta) => Number(delta >= 0)), cells: [] as Unit[] },
     };
   };
   const repeat = (count: number, value: number): number[] => Array<number>(count).fill(value);
@@ -366,6 +369,48 @@ describe('the store guards and the line a close quotes', () => {
     });
     expect(line).toMatch(/^No store or stratum guard failed\. /);
     expect(line).toContain('(v1 labels): unavailable.');
+  });
+
+  it('guards each added surface with its own units and reports a stratum below threshold', () => {
+    const search = v1(repeat(0, 0), repeat(0, 0), 45);
+    const full = v1(repeat(20, -1), repeat(0, 0), 100);
+    const mission = v1(repeat(20, 0), repeat(0, 0), 45);
+    for (const side of ['baseline', 'candidate'] as const) {
+      search[side].recall.searchFullR5 = full[side].recall.searchR10;
+      search[side].recall.missionR5 = mission[side].recall.searchR10;
+      search[side].cells = Array.from({ length: 25 }, (_, index) => {
+        const scored = unit(`mission-${index}`, [45], true, {
+          eligibleRows: index < 15 ? 45 : 55,
+          superseded: [index === 24],
+        });
+        scored.cells.missionObjectiveR5 = [side === 'baseline'];
+        return scored;
+      });
+      // A regular v2 search unit has no mission score and cannot change this denominator.
+      search[side].cells.push(unit('decision-search', [45], true));
+    }
+    const guards = guardsReport([{ ...search, projectId: 'one' }], ['One']);
+    expect(guards.searchFullR5.stores).toMatchObject([{ units: 20, guard: 'fail' }]);
+    expect(guards.missionR5.stores).toMatchObject([{ units: 20, guard: 'pass' }]);
+    expect(guards.missionR5.smallTables).toMatchObject({ units: 20, guard: 'pass' });
+    expect(guards.missionObjectiveR5).toMatchObject({
+      stores: [{ units: 24, guard: 'fail' }],
+      smallStores: { units: 24, guard: 'fail' },
+      smallTables: { units: 15, guard: 'unavailable' },
+      notGuarded: ['tables under 50 eligible rows'],
+    });
+    expect(guards.failed).toContain('missionObjectiveR5: store One');
+    expect(guards.guarded).toBe(7);
+
+    const report = cellsReport(
+      [store('one', search.baseline.cells, search.candidate.cells)],
+      clock
+    );
+    expect(report.cells.missionObjectiveR5).toMatchObject({
+      baseline: { units: 24, hits: 24 },
+      candidate: { units: 24, hits: 0 },
+    });
+    expect(report.replay.withinUnit).not.toHaveProperty('missionObjectiveR5');
   });
 
   it('does not report a pass when nothing was large enough to guard', () => {

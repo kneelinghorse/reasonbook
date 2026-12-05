@@ -9,6 +9,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
+import { fixtureReadHome } from '../helpers/home-guard';
 import { reidentifyRbookTestStore, seedRbookDb } from '../helpers/seedRbookDb';
 
 /**
@@ -19,7 +20,7 @@ import { reidentifyRbookTestStore, seedRbookDb } from '../helpers/seedRbookDb';
  * there. The release runs from npx's cache; a machine without it skips, saying so.
  */
 function cachedRelease(version: string): string | null {
-  const root = path.join(os.homedir(), '.npm', '_npx');
+  const root = path.join(fixtureReadHome(), '.npm', '_npx');
   let entries: string[];
   try {
     entries = fs.readdirSync(root);

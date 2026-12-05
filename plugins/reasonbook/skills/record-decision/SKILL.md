@@ -94,6 +94,9 @@ or decline.
   `nevermind`.
 - Courtesies: `please`, `thanks`, `thank you`, `thx`, `ty`.
 
+In record text, cite another record in this project as "decision #N" or "learning #N" and say
+what it is.
+
 **When the operator answers:**
 
 - When the hook binds the operator’s approval to the choice, record it with

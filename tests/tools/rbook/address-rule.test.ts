@@ -546,7 +546,11 @@ describe('s114-m08 (next step 952): a dispatched send keeps why the address was 
   it("keeps the cause in the cut preview when the holder's own path is long", async () => {
     // The fixed clause comes before any path: a holder path of 400 characters pushes the message
     // past the bound, and the dispatch's preview keeps only its opening.
-    const deep = path.join('h'.repeat(130), 'h'.repeat(130), 'h'.repeat(130), 'holder');
+    // Size the fixture from the absolute path. The extra run directory must not push the
+    // database filename beyond SQLite's VFS limit before the message path is exercised.
+    const width = Math.max(1, Math.ceil((420 - tmp.length - '/holder'.length - 3) / 3));
+    const component = 'h'.repeat(width);
+    const deep = path.join(component, component, component, 'holder');
     const holderRoot = await store(deep, {
       address: 'rbook://derek/widget',
       projectName: 'Holder',

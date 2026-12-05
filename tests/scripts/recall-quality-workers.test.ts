@@ -36,6 +36,7 @@ function part(orders: number[], first: boolean, scoreOf: (order: number) => numb
     queryTimes: Object.fromEntries(
       surfaces.map((surface: string) => [surface, orders.map(() => 1)])
     ),
+    productionHooks: orders.map((order) => ({ id: `production-${order}`, order })),
     cells: orders.map((order) => ({ id: `cell-${order}`, order })),
     hookTimes: first ? { firstPrompt: [], laterPrompt: [] } : null,
     answers: first ? { populations: {}, integrity: {} } : null,
@@ -52,6 +53,7 @@ it('restores the unsharded order, so the seeded intervals do not depend on the s
     part([2, 5], false, scoreOf),
   ]);
   expect(sharded.baseline.recall).toEqual(whole.baseline.recall);
+  expect(sharded.baseline.productionHooks).toEqual(whole.baseline.productionHooks);
   expect(sharded.candidate.cells.map(({ id }: { id: string }) => id)).toEqual(
     [0, 1, 2, 3, 4, 5].map((order) => `cell-${order}`)
   );

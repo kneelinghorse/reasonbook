@@ -15,9 +15,19 @@
 
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { spawn, type ChildProcess } from 'child_process';
+import { once } from 'events';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { createInterface } from 'readline';
+import { setTimeout as sleep } from 'timers/promises';
+import {
+  FIXTURE_PARENT_PID_ENV,
+  fixtureKeepAlive,
+  hasFixtureCommand,
+  waitForFixtureExit,
+  type FixtureProcess,
+} from '../helpers/fixture-keep-alive';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const SCRIPT = path.join(REPO_ROOT, 'scripts', 'restart-session-server.sh');
@@ -28,21 +38,25 @@ const SCRIPT = path.join(REPO_ROOT, 'scripts', 'restart-session-server.sh');
  * either holds (another session) or runs the script as its own child and reports what happened.
  * The paths travel in the environment, not argv, so the host's own command line never matches.
  */
-const HOST = `
+const HOST = `${fixtureKeepAlive()}
 const { spawn, spawnSync } = require('child_process');
+const fixtureOptions = {
+  stdio: 'ignore',
+  env: { ...process.env, ${FIXTURE_PARENT_PID_ENV}: String(process.pid) },
+};
 const entry = process.env.SERVER_ENTRY;
 const args = JSON.parse(process.env.SERVER_ARGS || '[]');
-const server = entry ? spawn(process.execPath, [entry, ...args], { stdio: 'ignore' }) : null;
+const server = entry ? spawn(process.execPath, [entry, ...args], fixtureOptions) : null;
 const sibling = entry && process.env.SHARED_HOST === '1'
-  ? spawn(process.execPath, [entry, ...args], { stdio: 'ignore' }) : null;
+  ? spawn(process.execPath, [entry, ...args], fixtureOptions) : null;
 const hookArgs = process.env.HOOK_ARGS ? JSON.parse(process.env.HOOK_ARGS) : null;
-const hook = hookArgs ? spawn(process.execPath, hookArgs, { stdio: 'ignore' }) : null;
+const hook = hookArgs ? spawn(process.execPath, hookArgs, fixtureOptions) : null;
 const exited = server
   ? new Promise((resolve) => server.on('exit', (code, signal) => resolve({ code, signal })))
   : Promise.resolve(null);
 setTimeout(async () => {
   if (process.env.MODE === 'hold') {
-    process.stdout.write(JSON.stringify({ serverPid: server.pid }) + '\\n');
+    process.stdout.write(JSON.stringify({ serverPid: server.pid, hookPid: hook?.pid }) + '\\n');
     return;
   }
   const scriptArgs = process.env.OMIT_PID === '1' ? [] : ['--pid',
@@ -71,6 +85,15 @@ setTimeout(async () => {
 }, 300);
 `;
 
+const STAND_IN_PARENT = `
+const { spawn } = require('child_process');
+const host = spawn(process.execPath, JSON.parse(process.env.FIXTURE_HOST_ARGS), {
+  stdio: ['ignore', 'inherit', 'inherit'],
+  env: { ...process.env, ${FIXTURE_PARENT_PID_ENV}: String(process.pid) },
+});
+process.stdout.write(JSON.stringify({ hostPid: host.pid }) + '\\n');
+`;
+
 interface HostReport {
   status: number;
   stdout: string;
@@ -86,7 +109,7 @@ let checkout: string;
 let entry: string;
 let script: string;
 const held: ChildProcess[] = [];
-const heldServers: number[] = [];
+const ownedFixtures: FixtureProcess[] = [];
 
 beforeEach(() => {
   checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'restart-session-server-'));
@@ -97,20 +120,21 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  for (const pid of heldServers.splice(0)) {
+  for (const target of ownedFixtures.splice(0)) {
+    if (!hasFixtureCommand(target)) continue;
     try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      // already gone
+      process.kill(target.pid, 'SIGKILL');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
     }
   }
   for (const host of held.splice(0)) host.kill('SIGKILL');
   fs.rmSync(checkout, { recursive: true, force: true });
 });
 
-function writeServer(file: string = entry): void {
+function writeServer(file: string = entry, before = '', after = ''): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, 'setInterval(() => {}, 1000);\n');
+  fs.writeFileSync(file, `${before}${fixtureKeepAlive()}${after}`);
 }
 
 function runHost(
@@ -129,6 +153,7 @@ function runHost(
     const host = spawn(process.execPath, ['-e', HOST], {
       env: {
         ...process.env,
+        [FIXTURE_PARENT_PID_ENV]: String(process.pid),
         SCRIPT: script,
         ...(withServer ? { SERVER_ENTRY: options.entry ?? entry } : {}),
         ...(options.args ? { SERVER_ARGS: JSON.stringify(options.args) } : {}),
@@ -148,31 +173,115 @@ function runHost(
 }
 
 /** Another session: a host that keeps its own server from the same checkout running. */
-function holdOtherSession(): Promise<number> {
+function holdOtherSession(): Promise<FixtureProcess> {
   return new Promise((resolve, reject) => {
     const host = spawn(process.execPath, ['-e', HOST], {
-      env: { ...process.env, SERVER_ENTRY: entry, MODE: 'hold' },
+      env: {
+        ...process.env,
+        [FIXTURE_PARENT_PID_ENV]: String(process.pid),
+        SERVER_ENTRY: entry,
+        MODE: 'hold',
+      },
     });
     held.push(host);
     host.on('error', reject);
     host.stdout.on('data', (chunk) => {
       const { serverPid } = JSON.parse(String(chunk)) as { serverPid: number };
-      heldServers.push(serverPid);
-      resolve(serverPid);
+      const server = { pid: serverPid, commandEnd: entry };
+      ownedFixtures.push(server);
+      resolve(server);
     });
   });
 }
 
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 describe('scripts/restart-session-server.sh', () => {
+  it.each(['after', 'before'])(
+    'ends its orphaned fixtures %s the holder watchers start',
+    async (timing) => {
+      const gate = path.join(checkout, 'release-holders');
+      const bin = path.join(checkout, 'dist', 'bin.js');
+      const hookArgs = [bin, 'hook', 'prompt'];
+      // Gate entry to the watchers until their parent is gone.
+      const delayStartup =
+        timing === 'before'
+          ? `
+        const fs = require('fs');
+        const clock = new Int32Array(new SharedArrayBuffer(4));
+        const deadline = Date.now() + 15_000;
+        while (!fs.existsSync(${JSON.stringify(gate)})) {
+          if (Date.now() >= deadline) throw new Error('startup probe was never released');
+          Atomics.wait(clock, 0, 0, 20);
+        }
+      `
+          : '';
+      const readyPaths = [entry, bin].map((file) => {
+        const ready = `${file}.ready`;
+        writeServer(
+          file,
+          delayStartup,
+          `require('fs').writeFileSync(${JSON.stringify(ready)}, '');`
+        );
+        return ready;
+      });
+      const hostTag = path.join(checkout, 'orphan-host');
+      const parent = spawn(process.execPath, ['-e', STAND_IN_PARENT], {
+        env: {
+          ...process.env,
+          MODE: 'hold',
+          FIXTURE_HOST_ARGS: JSON.stringify(['-e', HOST, hostTag]),
+          SERVER_ENTRY: entry,
+          HOOK_ARGS: JSON.stringify(hookArgs),
+        },
+      });
+      held.push(parent);
+      const lines = createInterface({ input: parent.stdout });
+      const reports = lines[Symbol.asyncIterator]();
+      try {
+        const hostReport = await reports.next();
+        expect(hostReport.done).toBe(false);
+        const { hostPid } = JSON.parse(hostReport.value as string) as { hostPid: number };
+        const host = { pid: hostPid, commandEnd: hostTag };
+        ownedFixtures.push(host);
+
+        const holdReport = await reports.next();
+        expect(holdReport.done).toBe(false);
+        const { serverPid, hookPid } = JSON.parse(holdReport.value as string) as {
+          serverPid: number;
+          hookPid: number;
+        };
+        const children = [
+          { pid: serverPid, commandEnd: entry },
+          { pid: hookPid, commandEnd: hookArgs.join(' ') },
+        ];
+        ownedFixtures.push(...children);
+        const fixtureTree = [host, ...children];
+        expect(fixtureTree.map(hasFixtureCommand)).toEqual([true, true, true]);
+        if (timing === 'after') {
+          const deadline = Date.now() + 3_000;
+          while (readyPaths.some((ready) => !fs.existsSync(ready)) && Date.now() < deadline) {
+            await sleep(25);
+          }
+          expect(readyPaths.map((ready) => fs.existsSync(ready))).toEqual([true, true]);
+        }
+
+        const parentExit = once(parent, 'exit');
+        expect(parent.kill('SIGKILL')).toBe(true);
+        await parentExit;
+        if (timing === 'before') {
+          expect(await waitForFixtureExit([host])).toEqual([]);
+          fs.writeFileSync(gate, '');
+        }
+        expect(await waitForFixtureExit(fixtureTree)).toEqual([]);
+        if (timing === 'before') {
+          expect(readyPaths.map((ready) => fs.existsSync(ready))).toEqual([false, false]);
+        }
+      } finally {
+        lines.close();
+      }
+    },
+    20_000
+  );
+
   it('refuses an ambiguous shared host without stopping either chat server', async () => {
     writeServer();
     const report = await runHost(true, { sharedHost: true, omitPid: true });
@@ -202,10 +311,10 @@ describe('scripts/restart-session-server.sh', () => {
   it('refuses the PID of a matching server owned by an unrelated host', async () => {
     writeServer();
     const otherServer = await holdOtherSession();
-    const report = await runHost(true, { targetPid: otherServer });
+    const report = await runHost(true, { targetPid: otherServer.pid });
     expect(report.status).toBe(1);
     expect(report.serverExit).toBe('alive');
-    expect(isAlive(otherServer)).toBe(true);
+    expect(hasFixtureCommand(otherServer)).toBe(true);
   });
 
   it('refuses a hook PID even when it belongs to the same host and checkout', async () => {
@@ -213,7 +322,9 @@ describe('scripts/restart-session-server.sh', () => {
     const bin = path.join(checkout, 'dist', 'bin.js');
     writeServer(bin);
     const report = await runHost(true, { hookArgs: [bin, 'hook', 'prompt'], targetHook: true });
-    if (report.hookPid) heldServers.push(report.hookPid);
+    if (report.hookPid) {
+      ownedFixtures.push({ pid: report.hookPid, commandEnd: `${bin} hook prompt` });
+    }
     expect(report.status).toBe(1);
     expect(report.serverExit).toBe('alive');
     expect(report.hookAlive).toBe(true);
@@ -228,7 +339,7 @@ describe('scripts/restart-session-server.sh', () => {
     expect(report.status).toBe(0);
     expect(report.stdout).toContain(`Stopped Reasonbook server ${report.serverPid} `);
     expect(report.serverExit).toEqual({ code: null, signal: 'SIGTERM' });
-    expect(isAlive(otherServer)).toBe(true);
+    expect(hasFixtureCommand(otherServer)).toBe(true);
   });
 
   it('refuses when the checkout has no build to restart onto', async () => {
@@ -248,7 +359,7 @@ describe('scripts/restart-session-server.sh', () => {
     expect(report.stderr).toContain(
       `not a Reasonbook server running ${path.join(checkout, 'dist')} under this session.`
     );
-    expect(isAlive(otherServer)).toBe(true);
+    expect(hasFixtureCommand(otherServer)).toBe(true);
   });
 
   // s93-m01: the bin moved to dist/bin.js, which also runs the hook verbs. A server started through
@@ -269,7 +380,9 @@ describe('scripts/restart-session-server.sh', () => {
         args: [...args],
         hookArgs: [bin, 'hook', 'session-start'],
       });
-      if (report.hookPid) heldServers.push(report.hookPid);
+      if (report.hookPid) {
+        ownedFixtures.push({ pid: report.hookPid, commandEnd: `${bin} hook session-start` });
+      }
 
       expect(report.status).toBe(0);
       expect(report.stdout).toContain(`Stopped Reasonbook server ${report.serverPid} `);

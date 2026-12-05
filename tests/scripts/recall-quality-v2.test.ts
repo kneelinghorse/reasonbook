@@ -11,7 +11,12 @@ import { resolveConfigDirectory } from '../../src/intelligence/legacy-compat';
 
 const checkout = path.resolve(__dirname, '../..');
 const { buildCommit, measureSnapshot } = require('../../scripts/measure-recall-quality');
-const { fixedLabels, loadBuild } = require('../../scripts/recall-quality-retrieval');
+const {
+  fixedLabels,
+  loadBuild,
+  measureRetrieval,
+  measureStore,
+} = require('../../scripts/recall-quality-retrieval');
 const { measureCells, replayCaveats } = require('../../scripts/recall-quality-cells');
 const { v2Labels } = require('../../scripts/recall-quality-labels');
 const { ledgerEntry, measurementTrend } = require('../../scripts/recall-quality-report');
@@ -57,6 +62,103 @@ interface CellUnit {
   cells: Record<string, boolean[] | null>;
   replay: Record<string, boolean[] | null>;
 }
+
+it('queries v1 full-text top five independently and scores v2 missions through mission start', async () => {
+  const decisions = [
+    decision(11, 'Backup checksum retention policy', at(30)),
+    decision(12, 'Replaced backup retention policy', at(29), {
+      status: 'superseded',
+      superseded_by: 13,
+    }),
+    decision(13, 'Archived topic remains returnable', at(28), { status: 'archived' }),
+    decision(21, 'Plan overview. Backup retention follows decision #11.', at(3)),
+  ];
+  const learnings = [
+    {
+      id: 31,
+      content: 'A useful backup lesson',
+      created_at: at(10),
+      status: 'active',
+      project_id: 'fixture',
+    },
+  ];
+  const mission = {
+    id: 'fixture-m01',
+    objective: 'Backup checksum work applies decision #11.',
+    success_criteria: JSON.stringify(['Retention follows learning #31.', 42]),
+    started_at: at(2),
+    created_at: at(4),
+    project_id: 'fixture',
+  };
+  const corpus = {
+    projectId: 'fixture',
+    decisions,
+    learnings,
+    missions: [mission],
+    sprints: [],
+    collisionInventory: {
+      strategic_decisions: decisions,
+      learnings,
+      constraints: [],
+      next_steps: [],
+      agent_feedback: [],
+    },
+  };
+  const source = loadBuild(build.root);
+  const v1 = fixedLabels(corpus, source);
+  const citing = v1.queries.find(({ kind }: { kind: string }) => kind === 'decision');
+  expect(citing.full).not.toBe(citing.cite);
+  const search = jest.spyOn(source.HybridRetriever.prototype, 'search');
+  try {
+    // Give the positive only to the independent call at top five on the full text.
+    search.mockImplementation((...args: unknown[]) => {
+      const [text, { limit }] = args as [string, { limit: number }];
+      return Promise.resolve(
+        text === citing.full && limit === 5 ? [{ type: 'decision', id: 11 }] : []
+      );
+    });
+    const { recall, queryTimes } = await measureRetrieval(source, corpus, v1);
+    expect(recall.searchR10).toMatchObject([{ hits: 0 }]);
+    expect(recall.searchR5).toMatchObject([{ hits: 0 }]);
+    expect(recall.searchFullR5).toMatchObject([{ hits: 1, eligibleRows: 2 }]);
+    expect(queryTimes.searchFullR5).toHaveLength(1);
+    // The archived row is eligible, the superseded row is excluded, and the citing decision
+    // is in the mission's slice (but not in its own slice).
+    expect(recall.missionR5).toMatchObject([{ eligibleRows: 3 }]);
+  } finally {
+    search.mockRestore();
+  }
+
+  const v2 = v2Labels(corpus, source, v1, fixedLabels);
+  const text = 'Backup checksum work applies decision #11. Retention follows learning #31.';
+  const productionSearch = jest.spyOn(source.HybridRetriever.prototype, 'search');
+  const missionSearchText = jest.spyOn(source, 'buildMissionSearchText');
+  const relevant = jest.spyOn(source, 'findRelevantDecisions');
+  try {
+    const scored = await measureCells(source, corpus, v2.queries, { clockMs: now });
+    expect(missionSearchText).toHaveBeenCalledTimes(1);
+    expect(missionSearchText).toHaveBeenCalledWith(mission.objective, mission.success_criteria);
+    expect(relevant).toHaveBeenCalledTimes(1);
+    expect(relevant).toHaveBeenCalledWith(expect.anything(), text);
+    expect(productionSearch).toHaveBeenCalledWith(text, {
+      types: ['decision'],
+      limit: 5,
+      recencyDecayDays: 120,
+      citationRecall: true,
+    });
+    const missionUnit = (type: string) =>
+      scored.find(({ id }: CellUnit) => id === JSON.stringify(['mission:fixture-m01', type]));
+    const decisionUnit = missionUnit('decision');
+    const learningUnit = missionUnit('learning');
+    expect(decisionUnit).toMatchObject({ eligibleRows: 3, cells: { missionObjectiveR5: [true] } });
+    expect(decisionUnit.replay).not.toHaveProperty('missionObjectiveR5');
+    expect(learningUnit.cells).not.toHaveProperty('missionObjectiveR5');
+  } finally {
+    productionSearch.mockRestore();
+    missionSearchText.mockRestore();
+    relevant.mockRestore();
+  }
+}, 120_000);
 
 it('searches again at the close clock on a store without the citing row, and counts what changed', async () => {
   const decisions = [
@@ -409,6 +511,7 @@ describe('a whole measurement on a store large enough to shard', () => {
     ]);
     for (const side of ['baseline', 'candidate']) {
       expect(two[side].recall).toEqual(one[side].recall);
+      expect(two[side].productionHooks).toEqual(one[side].productionHooks);
       expect(two[side].cells).toEqual(one[side].cells);
       expect(two[side].answers).toEqual(one[side].answers);
     }
@@ -425,10 +528,21 @@ describe('a whole measurement on a store large enough to shard', () => {
     const sharded = await report({ shards: 2 });
     expect(unsharded.run.shards).toBe(1);
     expect(sharded.run.shards).toBe(2);
-    for (const block of ['recall', 'answers', 'v2', 'guards', 'stores', 'summary'])
+    for (const block of [
+      'recall',
+      'productionHooks',
+      'answers',
+      'v2',
+      'guards',
+      'stores',
+      'summary',
+    ])
       expect(sharded[block]).toEqual(unsharded[block]);
     // v1: the ten rows that cite with "#". v2 adds nine plain mentions and one evidence link.
     expect(unsharded.recall.pooled.all.searchR10.candidate).toMatchObject({ units: 10 });
+    expect(unsharded.productionHooks.pooled.laterPrompt.emitted.candidate).toMatchObject({
+      units: 10,
+    });
     expect(unsharded.v2.cells.fullTop10.candidate).toMatchObject({ units: 20 });
     expect(unsharded.v2.cells.maskedSentenceTop5.candidate).toMatchObject({ units: 19 });
     expect(unsharded.v2.labels.sources).toMatchObject({
@@ -591,8 +705,9 @@ it('refuses stores that would be reported under one name before any worker runs'
 
 describe('a store whose decision table is small', () => {
   let report: Measure;
+  let snapshot: Staged['snapshot'];
   beforeAll(async () => {
-    ({ measure: report } = await stagedStore('small', (db) => {
+    ({ measure: report, snapshot } = await stagedStore('small', (db) => {
       const insert = insertDecision(db);
       // 45 decisions that were current when the citing rows were written, and 5 superseded long
       // before: 50 rows, of which a search returned 45. The second was replaced five hours ago.
@@ -640,9 +755,38 @@ describe('a store whose decision table is small', () => {
     // stratum's 50. Counting the superseded rows as well would give 50, 51 and 52, and no unit in
     // the stratum. The row that cites a learning saw 60 learnings: counted in the decisions table
     // it would be a fourth unit.
-    for (const depth of ['searchR10', 'searchR5'])
+    for (const depth of ['searchR10', 'searchR5', 'searchFullR5'])
       expect(measured.guards[depth].smallTables).toEqual({ units: 3, guard: 'unavailable' });
+    for (const depth of ['missionR5', 'missionObjectiveR5'])
+      expect(measured.guards[depth].smallTables).toEqual({ units: 2, guard: 'unavailable' });
   }, 300_000);
+
+  it('skips extraction over the staged store on a nonzero shard under a cut-off', async () => {
+    const source = loadBuild(build.root);
+    const extractor = source.moduleAt('tools/rbook/record-link-extractor');
+    const extract = jest.spyOn(extractor, 'extractRecordLinkCandidates');
+    const cutoff = at(1);
+    try {
+      const scored = await measureStore({
+        store: snapshot.stores[0],
+        builds: { baseline: build, candidate: build },
+        measuredAt: new Date(now).toISOString(),
+        hookSamples: 0,
+        cutoff,
+        clock: cutoff,
+        shard: { index: 1, count: 2 },
+      });
+      expect(extract).toHaveBeenCalled();
+      const examined = extract.mock.calls.flatMap(([fields]) => fields as string[]);
+      // This mission's creation time is after the cutoff. Only the full staged-label pass,
+      // which is needed for shard zero's answer checks, could hand its fields to the extractor.
+      expect(examined.some((field) => field.includes('topic3 work applies'))).toBe(false);
+      expect(scored.baseline.answers).toBeNull();
+      expect(scored.candidate.answers).toBeNull();
+    } finally {
+      extract.mockRestore();
+    }
+  }, 120_000);
 
   it('reads the answer checks from the store as staged, whatever the cut-off', async () => {
     const staged = await report({ shards: 1 });

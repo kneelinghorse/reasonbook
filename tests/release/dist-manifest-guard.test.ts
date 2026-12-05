@@ -55,7 +55,8 @@ function runGuard(initial: string | null, final: string | null, removeGuard = fa
     fs.mkdirSync(path.dirname(helper.DIST_MANIFEST_PATH), { recursive: true });
     if (initial !== null) fs.writeFileSync(helper.DIST_MANIFEST_PATH, initial);
     process.env[helper.DIST_MANIFEST_FINGERPRINT_ENV] = helper.distManifestFingerprint();
-    globalThis.__RBOOK_JEST_CONFIG_DIR__ = ${JSON.stringify(configDir)};
+    globalThis.__RBOOK_JEST_RUN_CLEANUP__ = () =>
+      fs.promises.rm(${JSON.stringify(configDir)}, { recursive: true, force: true });
     if (final === null) fs.rmSync(helper.DIST_MANIFEST_PATH, { force: true });
     else fs.writeFileSync(helper.DIST_MANIFEST_PATH, final);
     teardown().catch(error => { console.error(error.message); process.exitCode = 1; });

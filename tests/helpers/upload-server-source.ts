@@ -73,8 +73,8 @@ export function prepareUploadServerSources(
 }
 
 /** Runs inside Jest globalSetup, before workers and inside the load gate's existing clock. */
-export function prepareUploadServerRunCache(repo: string): string {
-  const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'rbook-jest-source-cache-'));
+export function prepareUploadServerRunCache(repo: string, temp = os.tmpdir()): string {
+  const cache = fs.mkdtempSync(path.join(temp, 'rbook-jest-source-cache-'));
   try {
     warmSources(
       repo,

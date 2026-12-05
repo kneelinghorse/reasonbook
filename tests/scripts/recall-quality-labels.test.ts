@@ -16,7 +16,8 @@ const {
 const source = {
   moduleAt: (name: string) => (name.endsWith('decision-citations') ? citations : extractor),
 };
-const marked = (text: string): string => markPlainMentions(text).split(MARK).join('');
+const marked = (text: string): string =>
+  markPlainMentions(text).split(`${MARK}—${MARK}`).join('').split(MARK).join('');
 
 describe('what counts as a plain mention', () => {
   it('accepts a singular type noun before a number of two to five digits', () => {
@@ -52,6 +53,15 @@ describe('what counts as a plain mention', () => {
     expect(marked('learnings 501 or 502')).toBe('learnings #501 or #502');
   });
 
+  it('retains every explicit member of a list with multiple conjunctions', () => {
+    expect(marked('See decisions 501 and 502 and 503 for the rule.')).toBe(
+      'See decisions #501 and #502 and #503 for the rule.'
+    );
+    expect(marked('See decisions 501 and 502, 503 as well.')).toBe(
+      'See decisions #501 and #502, #503 as well.'
+    );
+  });
+
   it.each([
     ['a single digit', 'see decision 7 for the reason'],
     ['a percentage', 'a decision 45% of runs reach'],
@@ -70,7 +80,6 @@ describe('what counts as a plain mention', () => {
     ['a quantity of anything, some time ago', 'we took that decision 30 commits ago'],
     ['a ratio', 'decision 12 of 40'],
     ['a number on the next line', 'this follows decision\n1234 as written'],
-    ['a list on the line after its noun', 'these are decisions\n1917, 1918 and 1919'],
     ['a list of quantities', 'decisions 501, 502 and 503 units'],
     ['an arrow', 'decision 12 -> 14 was renumbered'],
     ['an arrow sign', 'decision 12 → 14 was renumbered'],
@@ -94,6 +103,101 @@ describe('what counts as a plain mention', () => {
     expect(markPlainMentions(odd)).toBe(odd);
     expect(markPlainMentions(null)).toBeNull();
   });
+});
+
+// The positive IDs in these examples were adjudicated before changing the rule for next step 1007.
+// The neighboring cases separate each intended reference from its lookalike quantity or attribution.
+it.each<[string, string, number[]]>([
+  ['commits earlier', 'We made that decision 30 commits earlier.', []],
+  ['commits apart', 'We made each decision 40 commits apart.', []],
+  [
+    'reference before adjacent commit prose',
+    'We cited decision 1234. Commits earlier had omitted it.',
+    [1234],
+  ],
+  ['possessive typo', "The other project published it's decision 1234.", []],
+  ['curly possessive typo', 'The other project changed it’s decision 1234 again.', []],
+  ['clause-initial contraction', "It's decision 1234 that holds.", [1234]],
+  ['embedded contraction', 'I think it’s decision 1234 that holds.', [1234]],
+  ['points as a verb', 'Decision 1234 points to the archive.', [1234]],
+  ['points as a unit', 'That cost the decision 30 points.', []],
+  ['times as a verb', 'Decision 1234 times each lookup.', [1234]],
+  ['times as a unit', 'We overturned the decision 30 times before release.', []],
+  ['numeric argument to a cited decision', 'Apply decision 1234 to 14 stores.', [1234]],
+  ['range after to', 'Decision 12 to 14 were reviewed.', []],
+  ['range with a unit', 'We deferred the decision 12 to 14 days.', []],
+  ['calendar year after of', 'See decision 1234 of 2026 for the rule.', [1234]],
+  ['calendar date after of', 'Learning 712 of 2 May gives the reason.', [712]],
+  ['ratio after of', 'We kept decision 12 of 40 candidates.', []],
+  [
+    'repeated noun list',
+    'Decision 1541, decision 1582 and decision 1613 apply.',
+    [1541, 1582, 1613],
+  ],
+  [
+    'repeated mixed list',
+    'See decision 1541, learning 712, and decision 1613 for the reason.',
+    [1541, 712, 1613],
+  ],
+  ['same-noun count list', 'Counts at close: decision 66, decision 12 and decision 40.', []],
+  ['mixed count list', 'Counts at close: decision 66, learning 12 and decision 40.', []],
+  ['example of a count list', 'Reject entries of a count list ("decision 66, learning 12").', []],
+  [
+    'record cited in a quote',
+    'We saved the note “decision 1541, learning 712 and decision 1613 still apply”.',
+    [1541, 712, 1613],
+  ],
+  ['local project possessive', 'This project’s decision 1234 stands.', [1234]],
+  ['local sprint possessive', "See sprint 115's decision 1234 for the rule.", [1234]],
+  ['foreign possessive', 'The other project’s decision 1234 differs.', []],
+  [
+    'foreign plural possessive',
+    'Both maintainers cited the other projects’ decisions 1541 and 1582.',
+    [],
+  ],
+  ['multiline list', 'See decisions 1541, 1582 and\n1613 for the reasons.', [1541, 1582, 1613]],
+  [
+    'multiline list after noun',
+    'See decisions\n1541, 1582 and 1613 for the reasons.',
+    [1541, 1582, 1613],
+  ],
+  ['multiline quantity list', 'We enlarged decisions 501, 502 and\n503 units.', []],
+  ['unclosed list across paragraphs', 'Decisions 1541, 1582 and\n\n1613 units were counted.', []],
+  ['trailing comma year', 'See decisions 1541, 1582 and 1613, 2026.', [1541, 1582, 1613]],
+  ['explicit year-like decision ID', 'See decisions 1541, 1582, and 2026.', [1541, 1582, 2026]],
+  [
+    'comma-only year-like decision ID',
+    'See decisions 1541, 1582, 2026 for the rules.',
+    [1541, 1582, 2026],
+  ],
+])('adjudicates %s', (_name, input, ids) => {
+  const actual = [...markPlainMentions(input).matchAll(new RegExp(`${MARK}#(\\d+)`, 'g'))].map(
+    (match) => Number(match[1])
+  );
+  expect(actual).toEqual(ids);
+});
+
+it.each(['See decision 12 of 2026 candidates.', 'Apply decision 12 to 14 in the set.'])(
+  'keeps a numeric connector as a count when its suffix resolves the reading: %s',
+  (input) => {
+    expect(markPlainMentions(input)).toBe(input);
+  }
+);
+
+it.each([
+  'The note gives the decision 30 points to get through review.',
+  'The note says the decision 30 points to spare had the higher total.',
+  'This project’s decision 30 points short lost the vote.',
+  'The note says the decision 30 times each day.',
+  'This project’s decision 30 times each day was reversed.',
+  'We reached this project’s decision 30 commits earlier that week.',
+  'We made the decision 40 commits apart from the release.',
+  'Counts at close: decision 1234, learnings 712 and 713.',
+  'Counts at close: “decision 1234, learnings 712 and 713.”',
+  'Reject entries of a count list ("decision 66, learning 12").',
+  'Reject entries of a count list (“decision 1234, learnings 712 and 713”).',
+])('excludes a quantity even in citation-like prose: %s', (input) => {
+  expect(markPlainMentions(input)).toBe(input);
 });
 
 const before = new Date(Date.now() - 7_200_000).toISOString();
@@ -236,19 +340,58 @@ it('labels every number of a long plural list', () => {
   );
 });
 
-it('marks only the numbers on the noun’s line of a hard-wrapped list, and leaves no "#" behind', () => {
-  // A marker at the start of a line would be trimmed away with the white space the label builder
-  // trims, and the "#" it stood before would stay in the query.
+it('labels and masks every number of a hard-wrapped list while restoring its own text', () => {
+  // A continuation line must inherit the type of the list, even with a colliding learning ID.
   const ids = [1917, 1918, 1919];
-  const text = 'This follows decisions 1917, 1918 and\n1919 as ratified.';
-  const corpus = corpusOf([
-    ...ids.map((id) => decision(id, `Choice ${id}`, before)),
-    decision(2000, text, after),
-  ]);
+  const text = 'This follows decisions 1917, 1918 and\r\n  1919 as ratified.';
+  const corpus = corpusOf(
+    [...ids.map((id) => decision(id, `Choice ${id}`, before)), decision(2000, text, after)],
+    [learning(1919, 'A colliding learning', before)]
+  );
   const query = byId(build(corpus).v2.queries, 'decision:2000');
-  expect(query.positiveIds).toEqual(['d:1917', 'd:1918']);
+  expect(query.positiveIds).toEqual(ids.map((id) => `d:${id}`));
   expect(query).toMatchObject({ full: text, cite: text });
-  expect(query.masked).toBe('This follows decisions     ,      and\n1919 as ratified.');
+  expect(query.masked).toBe('This follows decisions     ,      and\r\n       as ratified.');
+});
+
+it('carries local possessives, contractions and repeated types through the production reader', () => {
+  const text =
+    'It’s decision 1541. This project’s decision 1582, learning 712 and decision 1613 apply.';
+  const corpus = corpusOf(
+    [1541, 1582, 1613]
+      .map((id) => decision(id, `Choice ${id}`, before))
+      .concat(decision(2000, text, after)),
+    [learning(712, 'A different target type', before)]
+  );
+  const query = byId(build(corpus).v2.queries, 'decision:2000');
+  expect(query.textCited).toEqual(['d:1541', 'd:1582', 'd:1613', 'l:712']);
+  expect(query).toMatchObject({ full: text, cite: text.replace('. ', '.  ') });
+  expect(query.masked).toBe(
+    'It’s decision     .  This project’s decision     , learning     and decision      apply.'
+  );
+});
+
+it.each<[string, string[]]>([
+  ['This project’s decision 1234 points to the appendix.', ['d:1234']],
+  ['The note says decision 1234 points to the appendix.', ['d:1234']],
+  ['The note says the decision 1234 times each lookup.', ['d:1234']],
+  ['This project’s decision 1234 times the run.', ['d:1234']],
+  ['Decision 1234 supersedes earlier work.', ['d:1234']],
+  ['Decision 1234 takes apart the old argument.', ['d:1234']],
+  ['Decision 1234, learnings 712 and 713 informed the rule.', ['d:1234', 'l:712', 'l:713']],
+  ['Learnings 712 and 713,\r\n decision 1234 informed the rule.', ['d:1234', 'l:712', 'l:713']],
+  ['We followed this project’s\n decision 1234 as a model.', ['d:1234']],
+  ['We followed Harbor’s\n decision 1234 as a model.', []],
+  ['Harbor’s decision 1234,\n learnings 712 and 713 informed it.', []],
+  ['We followed Harbor’s\n\nDecision 1234 stands here.', ['d:1234']],
+])('labels the intended subject or group through the production reader: %s', (text, ids) => {
+  const corpus = corpusOf(
+    [decision(1234, 'Choice 1234', before), decision(2000, text, after)],
+    [learning(712, 'First learning', before), learning(713, 'Second learning', before)]
+  );
+  const query = build(corpus).v2.queries.find(({ id }: Query) => id === 'decision:2000');
+  expect(query?.textCited ?? []).toEqual(ids);
+  if (query) expect(query.full).toBe(text);
 });
 
 it('blanks a citation on a line that ends without a full stop', () => {

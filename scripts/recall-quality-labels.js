@@ -10,10 +10,7 @@ const { timeMs } = require('./retrieval-quality-fixture');
  * - a decision's evidence links to earlier local decisions and learnings;
  * - supersedes links: the later decision is the citing row, the one it replaced is the positive;
  * - mission objectives, scored on search as well as at mission start.
- * The plain-mention rule as built was audited on one project's rows by one reader, on a seeded
- * sample: 20 of 20 labels at any age and 8 of 8 with a positive 30 or more days old name the
- * record. The planning probe's earlier form had 15 of 20 and 5 of 8. Next steps, mission notes and
- * session summaries audited at 36% to 53% and are left out.
+ * Next steps, mission notes and session summaries audited at 36% to 53% and are left out.
  */
 const LABEL_RULE =
   'v2: v1 citations, strict plain mentions, evidence links, supersedes links, mission objectives';
@@ -22,54 +19,156 @@ const LABEL_RULE =
 // exactly: the production parser reads "#N" and never the plain form. It is U+FEFF, which the
 // parser reads as white space: a marked list then still reads as one chain of ids.
 const MARK = '\uFEFF';
-// A plain number is not a reference when it is a percentage, a decimal, a range ("12 to 14"), a
-// ratio ("12 of 40"), a quantity with a unit of time or size, a quantity of anything "later" or
-// "ago" ("30 commits later"), or an entry of a count list ("decision 5, learning 5").
+// These two markers also restore exact text. FOLD keeps one wrapped list together for the sealed
+// sentence reader. LOCAL gives its typed parser a boundary after an explicitly local qualifier.
+const FOLD = MARK.repeat(2);
+const LOCAL = `${MARK}—${MARK}`;
 const UNIT =
-  'ms|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?|times|percent|' +
-  'rows?|units?|points?|pts?|bytes?|kb|mb|gb';
+  'ms|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?|percent|' +
+  'rows?|units?|pts?|bytes?|kb|mb|gb';
 const KINDS = 'learnings?|decisions?|rulings?|lessons?|next[_ -]steps?|missions?|constraints?';
 const COUNTED = `(?:${KINDS}|sessions?)`;
-const NOT_AFTER = String.raw`(?!\d|\s*%|\.\d|\s*[-–]\s*#?\d|\s*(?:→|->|(?:of|to)\s+#?\d|(?:${UNIT})\b|[a-z]{3,}s\s+(?:later|ago)\b|,\s*${COUNTED}\s+\d))`;
-// A reference qualified as another project's ("its decision 12", "Harbor's decision 12") is not
-// ours; "it's decision 12" is. Neither is the entry after a counted one ("decision 66, learning 12").
-const NOT_BEFORE = String.raw`(?<!\b(?:its|their|his|her|whose)\s+)(?<!(?<!\b(?:it|that|there|here|what))['’]s\s+)(?<!\b${COUNTED}\s+\d+\s*,\s*)`;
-// The number follows its noun on the same line: after a line break the parser reads a bare id.
-const SINGULAR = new RegExp(
-  NOT_BEFORE + String.raw`\b(decision|ruling|learning|lesson)([ \t]+)([1-9]\d{1,4})\b` + NOT_AFTER,
-  'gi'
+const COUNT_BEFORE = new RegExp(String.raw`\b${COUNTED}[ \t]+\d+[ \t]*,[ \t]*$`, 'i');
+const COUNT_AFTER = new RegExp(String.raw`^\s*,\s*${COUNTED}\s+\d`, 'i');
+const COUNT_HEADING = /\b(?:counts?|totals?|tally)\b[^.!?;\r\n]*:[ \t]*["“‘']?[ \t]*$/i;
+const COUNT_EXAMPLE = /\b(?:count|tally) list[ \t]*\([ \t]*["“']?[ \t]*$/i;
+const QUANTITY = new RegExp(String.raw`^(?:\.\d|\s*(?:%|[-–]\s*#?\d|→|->|(?:${UNIT})\b))`, 'i');
+const UNIT_OR_VERB = /^\s*(?:points?\b|times\b|[a-z]{3,}s\s+(?:later|ago|earlier|apart)\b)/i;
+const POINTS_AS_VERB = /^\s*points\s+(?:to(?!\s+spare\b)|towards?|at|out)\b/i;
+const TIMES_AS_VERB =
+  /^\s*times\s+(?:(?:the|this|that|our|all)\s+[a-z]|(?:each|every)\s+(?!(?:second|minute|hour|day|night|week|month|year)\b)[a-z])/i;
+const EARLIER_OBJECT =
+  /^\s*[a-z]{3,}s\s+earlier\s+(?!(?:than|that|this|the|in|on|at|from|during|before|today|yesterday)\b)[a-z]/i;
+const APART_OBJECT = /^\s*[a-z]{3,}s\s+apart\s+(?:a|an|the|this|that|its|their)\s+[a-z]/i;
+const CALENDAR_YEAR = '(?:19|20)\\d{2}';
+const MONTH =
+  'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|' +
+  'aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?';
+const YEAR_QUALIFIER = String.raw`${CALENDAR_YEAR}\b(?!\.\d)(?=[ \t]*(?:[.,;!?)\n]|$)|[ \t]+(?:for|as|that|which|under|is|was|applies|holds|governs)\b)`;
+const DATE_OF = new RegExp(
+  String.raw`^\s*of\s+(?:${YEAR_QUALIFIER}|[1-9]\d?\s+(?:${MONTH})\b)`,
+  'i'
 );
-const NUMBER = String.raw`[1-9]\d{2,4}`;
-// A list stays on its noun's line: a marker at the start of a line would be trimmed away by the
-// label builder, leaving its "#" in the query. The lookahead takes the whole list or none of it,
-// so a list that ends as a quantity ("501, 502 and 503 units") is not marked in part.
-const LIST = String.raw`${NUMBER}(?:(?:[ \t]*,[ \t]*(?:and[ \t]+|or[ \t]+)?|[ \t]+(?:and|or)[ \t]+)${NUMBER})+`;
-const PLURAL = new RegExp(
-  NOT_BEFORE +
-    String.raw`\b(decisions|rulings|learnings|lessons)([ \t]+)(?=(${LIST}))\3\b` +
-    NOT_AFTER,
+const GAP = String.raw`[ \t]*(?:\r?\n[ \t]*)?`;
+const POSSESSIVE = new RegExp(
+  String.raw`\b(?:[\w-]+(?:['’]s|s['’])|its|their|his|her|whose)${GAP}$`,
+  'i'
+);
+const LOCAL_POSSESSIVE = new RegExp(
+  String.raw`\b(?:(?:(?:this|our|my)(?:\s+(?:own|local))?|the local)\s+(?:project|repo(?:sitory)?|store|sprint)|(?:last|current)\s+sprint|sprint[- ]?\d+|s\d+(?:-m\d+)?)['’]s${GAP}$`,
+  'i'
+);
+const CONTRACTION = /\b(?:(it)|that|there|here|what)['’]s[ \t]*$/i;
+const CLAUSE =
+  /(?:^|[.!?;:,(\n][ \t]*|\b(?:that|because|whether|if|and|or|think|know|say|says|said)\s+)$/i;
+const APPLICATION =
+  /\b(?:appl(?:y|ies|ied|ying)|extend(?:s|ed|ing)?|adapt(?:s|ed|ing)?)\s+(?:(?:the|this|our|that)\s+)?$/i;
+const APPLICATION_TARGET = /^\s*to\s+\d+\s+(?!(?:in|of|for|at|on|were|are|and|or)\b)[a-z]/i;
+const SUBJECT_START = /(?:^|[.!?;:\n])[ \t]*$/;
+const SUBJECT_DETERMINERS = /(?:\b(?:the|this|our|that|active|local|earlier)[ \t]+)*$/i;
+const REPORTED_SUBJECT =
+  /\b(?:the|this|our|that)\s+(?:note|text|report|plan|draft|document)\s+(?:says?|said|states?|stated|notes?|noted)(?:\s+that)?[ \t]+$/i;
+const ONE_LINE = '[ \\t]+';
+// Each separator can wrap once, without crossing a paragraph break.
+const SPACE = String.raw`(?:${ONE_LINE}|[ \t]*\r?\n[ \t]*)`;
+const COMMA = `${GAP},${GAP}`;
+const JOIN = `(?:${COMMA}|${SPACE})(?:and|or)${SPACE}`;
+const SEPARATOR = `(?:${JOIN}|${COMMA})`;
+const SINGULAR = String.raw`(?:decision|ruling|learning|lesson)${ONE_LINE}[1-9]\d{1,4}\b`;
+const NUMBER = String.raw`[1-9]\d{2,4}\b`;
+const LIST = `${NUMBER}(?:${SEPARATOR}${NUMBER})+`;
+const PLURAL = `(?:decisions|rulings|learnings|lessons)${SPACE}${LIST}`;
+const MEMBER = `(?:${PLURAL}|${SINGULAR})`;
+const FINAL_PLURAL = new RegExp(String.raw`\b${PLURAL}$`, 'i');
+const YEAR_AFTER_LIST = new RegExp(`${JOIN}${NUMBER}(${COMMA}${CALENDAR_YEAR})$`, 'i');
+const UNMATCHED_LIST_NUMBER = /^\s*(?:,\s*(?:(?:and|or)\s+)?|(?:and|or)\s+)#?\d/i;
+const PLAIN = new RegExp(
+  String.raw`\b(?=(?<group>${MEMBER}(?:${SEPARATOR}${MEMBER})*))\k<group>`,
   'gi'
 );
 
+// A named or pronominal possessive can name another project. The plain rule only overrides the
+// production parser for an explicitly local possessive or a contraction introducing a reference.
+function qualifier(before) {
+  if (!POSSESSIVE.test(before)) return '';
+  const local = LOCAL_POSSESSIVE.exec(before);
+  if (local && !POSSESSIVE.test(before.slice(0, local.index))) return LOCAL;
+  const contraction = CONTRACTION.exec(before);
+  if (contraction && (!contraction[1] || CLAUSE.test(before.slice(0, contraction.index))))
+    return LOCAL;
+  return null;
+}
+
+// Words like "points" can be predicates of a local record or units after a quantity.
+function unitBoundary(before, after) {
+  if (!UNIT_OR_VERB.test(after)) return '';
+  if (
+    ![POINTS_AS_VERB, TIMES_AS_VERB, EARLIER_OBJECT, APART_OBJECT].some((verb) => verb.test(after))
+  )
+    return null;
+  const head = before.replace(SUBJECT_DETERMINERS, '');
+  const local = LOCAL_POSSESSIVE.exec(head);
+  const clause = local ? head.slice(0, local.index) : head;
+  if (REPORTED_SUBJECT.test(clause)) return LOCAL;
+  return SUBJECT_START.test(clause) ? '' : null;
+}
+
+function endsInQuantity(before, after) {
+  if (QUANTITY.test(after)) return true;
+  if (/^\s*to\s+#?\d/i.test(after))
+    return !APPLICATION.test(before) || !APPLICATION_TARGET.test(after);
+  return /^\s*of\s+#?\d/i.test(after) && !DATE_OF.test(after);
+}
+
 /**
  * Give accepted plain mentions the "#" the production parser needs. Accepted: a singular type noun
- * before a number of two to five digits, or a plural noun before a list of numbers of three to
- * five digits. A text that already holds the marker is left alone.
+ * before a number of two to five digits (with or without a repeated noun), or a plural noun
+ * before a list of numbers of three to five digits. The whole list must read as references.
+ * A text that already holds the marker is left alone.
  */
 function markPlainMentions(text) {
   if (typeof text !== 'string' || text.includes(MARK)) return text;
-  return text
-    .replace(
-      PLURAL,
-      (_, noun, gap, list) => noun + gap + list.replace(new RegExp(NUMBER, 'g'), `${MARK}#$&`)
+  return text.replace(PLAIN, (span, _group, start) => {
+    const before = text.slice(Math.max(0, start - 160), start);
+    const after = text.slice(start + span.length);
+    const boundary = qualifier(before);
+    if (
+      boundary === null ||
+      COUNT_HEADING.test(before) ||
+      COUNT_EXAMPLE.test(before) ||
+      COUNT_BEFORE.test(before) ||
+      COUNT_AFTER.test(after)
     )
-    .replace(SINGULAR, (_, noun, gap, id) => `${noun}${gap}${MARK}#${id}`);
+      return span;
+    const finalPlural = FINAL_PLURAL.test(span);
+    if (finalPlural && UNMATCHED_LIST_NUMBER.test(after)) return span;
+    const verbBoundary = unitBoundary(before, after);
+    if (verbBoundary === null || endsInQuantity(before, after)) return span;
+    // A final comma and year after a full conjunction belong to the surrounding prose.
+    const year = (finalPlural && YEAR_AFTER_LIST.exec(span)?.[1]) || '';
+    const cited = year ? span.slice(0, -year.length) : span;
+    return (
+      (boundary || verbBoundary) +
+      cited.replace(/\b[1-9]\d{1,4}\b/g, `${MARK}#$&`).replaceAll('\n', FOLD) +
+      year
+    );
+  });
 }
 
 // Every marker in a marked row is this module's. Its "#" goes with it, and so does the space that
 // stands where a blanked "#" was, so that a masked text is as long as the row's own.
 const unmark = (text) =>
-  text.split(`${MARK}#`).join('').split(`${MARK} `).join('').split(MARK).join('');
+  text
+    .split(LOCAL)
+    .join('')
+    .split(FOLD)
+    .join('\n')
+    .split(`${MARK}#`)
+    .join('')
+    .split(`${MARK} `)
+    .join('')
+    .split(MARK)
+    .join('');
 const typed = (kind, id) => `${kind === 'learning' ? 'l' : 'd'}:${id}`;
 const TEXT_FIELDS = {
   decisions: ['decision_text', 'context_text', 'alternatives', 'consequences', 'deciders'],
@@ -146,8 +245,8 @@ function v2Labels(corpus, source, v1, fixedLabels) {
   );
   const restore = (text, id) => (untouched.has(id) ? text : unmark(text));
   // The label builder read each citing sentence by itself, and the mask reads them so as well as
-  // whole: joined by a space, two sentences can pair their backticks and hide a citation. Not
-  // covered: two citing sentences that both end without a full stop cannot be told apart again.
+  // whole: joined by a space, two sentences can pair their backticks and hide a citation. A citing
+  // sentence without a full stop followed by another can still lose its boundary in that join.
   const blank = (text, id) => {
     const sentences = [...text.matchAll(/[^.!?\n]+(?:[.!?]|$)/g)].flatMap((sentence) =>
       citationSpans(sentence[0]).map(({ start, end }) => ({

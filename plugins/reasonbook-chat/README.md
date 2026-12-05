@@ -52,10 +52,11 @@ provides fictional data, reset instructions and five positive and three negative
   runtime/usage files. Project selection can inspect registered paths and identity/address metadata;
   it does not aggregate their decisions, missions, drafts or attention counts. Explicitly choose
   another project to read its record. The selected project's constraints are returned as record data.
-- The local MCP usage log stores timestamps, restricted tool/client/session tokens, outcomes and
-  capped record identifiers, without argument or result prose. It retains the three newest monthly
-  files and is never uploaded. Imported legacy `telemetry_events` rows in a project store can hold
-  arbitrary historical JSON; they are not the current usage log.
+- The local MCP usage log stores timestamps, restricted tool/client/session tokens, outcomes, how
+  long the project lookup took, the published parameter a refusal named and capped record
+  identifiers, without argument or result prose. It retains the three newest monthly files and is
+  never uploaded. Imported legacy `telemetry_events` rows in a project store can hold arbitrary
+  historical JSON; they are not the current usage log.
 - This edition never reads Claude transcripts/history, the approval runtime or operator profile,
   and never reads or writes `CLAUDE.md`, `AGENTS.md` or `.claude`. Init creates only the store and
   its database directory, plus the normal Reasonbook registry/configuration state. It does not load

@@ -10,9 +10,9 @@
  * onboard.authState.authTier exactly so support can read both sides the same
  * way), and last-sync / last-delivery timestamps.
  *
- * Field contract is FROZEN per dashboard team msg 416315a7. Any shape change
- * to the 5 required fields requires coordination with the dashboard maintainers
- * before shipping (see rbook_decisions #642).
+ * Field contract is FROZEN per dashboard team msg 416315a7. The contract lives in
+ * rbook/docs/architecture.md (rbook_status), from decision #1274. Changing any of
+ * the 5 required fields requires the dashboard maintainers' agreement before shipping.
  *
  * @module tools/rbook/rbook-status
  */

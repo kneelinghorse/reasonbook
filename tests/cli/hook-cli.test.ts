@@ -35,6 +35,7 @@ import {
 } from '../../src/tools/rbook/harness-session';
 import { closeOwnImplicitSessions } from '../../src/tools/rbook/implicit-session-lifecycle';
 import { currentSessionOwner, setExternalSessionOwner } from '../../src/tools/rbook/session-owner';
+import { fixtureKeepAlive } from '../helpers/fixture-keep-alive';
 import { reidentifyRbookTestStore, seedRbookDb } from '../helpers/seedRbookDb';
 
 // Live pids, as a harness's own pid is while its session runs (session start prunes dead ones).
@@ -836,12 +837,11 @@ describe('s93-m01 — failing open', () => {
       process.execPath,
       [
         '-e',
-        `const D = require(${JSON.stringify(require.resolve('better-sqlite3'))});
+        `${fixtureKeepAlive(process.pid)}const D = require(${JSON.stringify(require.resolve('better-sqlite3'))});
          const db = new D(${JSON.stringify(dbPath)});
          db.pragma('locking_mode = EXCLUSIVE');
          db.exec('BEGIN EXCLUSIVE; CREATE TABLE IF NOT EXISTS lock_probe (x); COMMIT');
-         process.stdout.write('held\\n');
-         setInterval(() => {}, 1000);`,
+         process.stdout.write('held\\n');`,
       ],
       { stdio: ['ignore', 'pipe', 'inherit'] }
     );

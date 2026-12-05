@@ -556,6 +556,54 @@ describe('HybridRetriever', () => {
   // ─── Recency orthogonality ────────────────────────────────────────────────
 
   describe('recency decay applies after fusion (orthogonal to scoring)', () => {
+    it.each(['hybrid', 'vector'] as const)(
+      'uses the selected decay time for %s search while reads keep the default',
+      async (backend) => {
+        const sixtyDayId = findExpectedId(fixtures, 'decision', 'auth-rotation');
+        const hundredTwentyDayId = findExpectedId(fixtures, 'decision', 'sqlite-truth');
+        for (const [id, days] of [
+          [sixtyDayId, 60],
+          [hundredTwentyDayId, 120],
+        ] as const) {
+          expect(
+            client.execute('UPDATE strategic_decisions SET created_at = ? WHERE id = ?', [
+              daysAgoIso(days),
+              id,
+            ]).success
+          ).toBe(true);
+        }
+
+        const retriever = new HybridRetriever(client, { backend, embedder: mockEmbedder });
+        const query = 'auth token rotation SQLite';
+        const control = { limit: 5, recencyDecayDays: 60 };
+        const candidate = { limit: 5, recencyDecayDays: 120 };
+        const resultFactors = (rows: RankedResult[]) =>
+          [sixtyDayId, hundredTwentyDayId].map(
+            (id) => rows.find((row) => row.id === id)?.recencyFactor
+          );
+        const defaults = resultFactors(await retriever.search(query));
+        const baseline = resultFactors(await retriever.search(query, control));
+        const changed = resultFactors(await retriever.search(query, candidate));
+
+        expect(defaults).toEqual([
+          expect.closeTo(Math.exp(-1), 5),
+          expect.closeTo(Math.exp(-2), 5),
+        ]);
+        expect(baseline).toEqual([
+          expect.closeTo(Math.exp(-1), 5),
+          expect.closeTo(Math.exp(-2), 5),
+        ]);
+        expect(changed).toEqual([
+          expect.closeTo(Math.exp(-0.5), 5),
+          expect.closeTo(Math.exp(-1), 5),
+        ]);
+        expect(retriever.get(hundredTwentyDayId!, 'decision')?.recencyFactor).toBeCloseTo(
+          Math.exp(-2),
+          5
+        );
+      }
+    );
+
     it('older items get a smaller recencyFactor while keeping rrfScore unchanged', async () => {
       // Re-seed: same concept, two decisions of different ages.
       client.execute(`DELETE FROM strategic_decisions`);

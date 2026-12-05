@@ -247,7 +247,7 @@ it('uses the synchronous hook writer before recording delivery, leaving async st
   expect((await hook()).stdout).toContain('d:1');
 });
 
-it('later prompts emit three unseen keyword decisions and skip short approvals after telemetry', async () => {
+it('later prompts emit two unseen keyword decisions and skip short approvals after telemetry', async () => {
   const db = new Database(dbPath);
   for (let id = 1; id <= 9; id++)
     db.prepare(
@@ -259,13 +259,17 @@ it('later prompts emit three unseen keyword decisions and skip short approvals a
   const later = await hook({
     prompt: 'Explain transactional database safety receipts for this change',
   });
-  expect(later.stdout.match(/ {2}• d:/g)).toHaveLength(3);
+  expect(later.stdout.match(/ {2}• d:/g)).toHaveLength(2);
   for (const id of [1, 2, 3, 4, 5]) expect(later.stdout).not.toContain(`  • d:${id} `);
   expect(later.stdout.length).toBeLessThanOrEqual(1501);
   const rest = await hook({
     prompt: 'Explain transactional database safety receipts for this change',
   });
-  expect(rest.stdout.match(/ {2}• d:/g)).toHaveLength(1);
+  expect(rest.stdout.match(/ {2}• d:/g)).toHaveLength(2);
+  const ids = (output: string) => [...output.matchAll(/ {2}• (d:\d+) /g)].map((match) => match[1]);
+  expect(new Set([...ids(later.stdout), ...ids(rest.stdout)])).toEqual(
+    new Set(['d:6', 'd:7', 'd:8', 'd:9'])
+  );
   const approved = await hook({ prompt: 'approved' });
   expect(approved.stdout).toBe('');
   expect(readTelemetry({ projectId: 'prompt-test', dbPath }, env)).toHaveLength(4);

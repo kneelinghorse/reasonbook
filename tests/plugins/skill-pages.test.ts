@@ -8,6 +8,7 @@ import * as path from 'path';
 import { RBOOK_ACTION_PARAMS } from '../../src/tools/rbook/action-params';
 import { RBOOK_FEEDBACK_ACTIONS } from '../../src/tools/rbook/rbook-feedback';
 import { NEXT_STEP_ACTIONS } from '../../src/tools/rbook/rbook-next-steps';
+import { inspectNpmPack } from '../docs/npm-pack-inspection';
 import { requiresPrivateEvidence } from '../helpers/public-mirror';
 
 const ROOT = path.resolve(__dirname, '../..');
@@ -155,6 +156,37 @@ describe('plan-time review stops at the ratified five-round cap (s110-m05)', () 
       expect(agents).toContain('(rbook/docs/build-session-prompt.md)');
     });
   });
+});
+
+describe('shipped direct record writers teach typed local citations (s115-m02)', () => {
+  const directWrite = /action="record"|action="capture"|category="(learning|next-step|decision)"/;
+  const expected = [
+    'plugins/reasonbook-chat/skills/capture-notes/SKILL.md',
+    'plugins/reasonbook-chat/skills/next-up/SKILL.md',
+    'plugins/reasonbook-chat/skills/propose-decision/SKILL.md',
+    'plugins/reasonbook/skills/build/SKILL.md',
+    'plugins/reasonbook/skills/plan/SKILL.md',
+    'plugins/reasonbook/skills/record-decision/SKILL.md',
+  ];
+
+  it('publishes guidance on naming the local record and describing it in all six skills', () => {
+    const sources = execFileSync('git', ['ls-files', 'plugins'], { cwd: ROOT, encoding: 'utf8' })
+      .split('\n')
+      .filter((rel) => /^plugins\/reasonbook(?:-chat)?\/skills\/[^/]+\/SKILL\.md$/.test(rel));
+    const writers = sources.filter((rel) => directWrite.test(readSkill(rel)));
+    expect(writers).toEqual(expected);
+    const packed = inspectNpmPack(ROOT).files;
+    const missing = writers.filter(
+      (rel) =>
+        !packed.has(rel) ||
+        !/cite another record in this project as "decision #n" or "learning #n" and say what it is/.test(
+          normalized(readSkill(rel))
+        )
+    );
+    expect(missing).toEqual([]);
+  });
+
+  const readSkill = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 });
 
 describe('shipped decision review at ratification and close (s113-m05)', () => {

@@ -2,7 +2,7 @@
 // ABOUTME: Reduces the v2 cells, old-record bands and close-clock replay to publishable figures.
 // ABOUTME: Adds the store guards and the one-line summary; unit keys never leave this module.
 
-const { CELLS, REPLAY_CELLS } = require('./recall-quality-cells');
+const { CELLS, MISSION_OBJECTIVE_CELL, REPLAY_CELLS } = require('./recall-quality-cells');
 const { pairScores } = require('./recall-quality-report');
 const { storeGuards } = require('./tune-recall-quality-report');
 
@@ -17,6 +17,8 @@ const OLD_BANDS = Object.keys(PLANNING_SPREAD);
 /** 80% power at a two-sided 95% level. */
 const POWER_Z = 2.8;
 const bandOf = (days) => (days < 30 ? null : days < 91 ? '30To90Days' : 'over90Days');
+const eligible = (unit, index) => !unit.superseded[index];
+const citingCells = [...CELLS.map(({ name }) => name), MISSION_OBJECTIVE_CELL];
 
 /** One side's units for a cell, restricted to the positives `keep` selects. */
 function scored(store, side, cell, when, keep) {
@@ -32,6 +34,7 @@ function scored(store, side, cell, when, keep) {
         positives: picked.length,
         hits,
         score: hits / picked.length,
+        eligibleRows: unit.eligibleRows,
       },
     ];
   });
@@ -83,7 +86,6 @@ function withPower(stores, cell, when, keep, band) {
  * denominator and counted apart: default search drops them, so no setting could find them.
  */
 function cellsReport(stores, clock) {
-  const eligible = (unit, index) => !unit.superseded[index];
   const replayEligible = (unit, index) => !unit.replaySuperseded[index];
   const inBand = (ages, band) => (unit, index) => bandOf(unit[ages][index]) === band;
   const both =
@@ -153,7 +155,7 @@ function cellsReport(stores, clock) {
       sources,
     },
     cells: Object.fromEntries(
-      CELLS.map(({ name }) => [name, paired(stores, name, 'cells', eligible)])
+      citingCells.map((name) => [name, paired(stores, name, 'cells', eligible)])
     ),
     oldBands: Object.fromEntries(
       OLD_BANDS.map((band) => [
@@ -194,7 +196,7 @@ function cellsReport(stores, clock) {
     },
     projects: stores.map((store) => ({
       projectId: store.projectId,
-      cells: Object.fromEntries(CELLS.map(({ name }) => [name, levels(store, name, eligible)])),
+      cells: Object.fromEntries(citingCells.map((name) => [name, levels(store, name, eligible)])),
       oldBands: Object.fromEntries(
         OLD_BANDS.map((band) => [
           band,
@@ -210,25 +212,34 @@ function cellsReport(stores, clock) {
   };
 }
 
-/** m01's store and stratum guards on v1 labels, release against baseline, at both depths. */
+/** Store and stratum guards on v1 search and mission start, and its v2 mission-objective cell. */
 function guardsReport(stores, names) {
-  const at = (surface) =>
+  const at = (select) =>
     storeGuards(
       stores.map((store, index) => ({
         name: names[index],
-        baseline: store.baseline.recall[surface],
-        candidate: store.candidate.recall[surface],
+        baseline: select(store, 'baseline'),
+        candidate: select(store, 'candidate'),
       }))
     );
-  const guards = { searchR10: at('searchR10'), searchR5: at('searchR5') };
+  const guards = Object.fromEntries(
+    ['searchR10', 'searchR5', 'searchFullR5', 'missionR5'].map((surface) => [
+      surface,
+      at((store, side) => store[side].recall[surface]),
+    ])
+  );
+  guards[MISSION_OBJECTIVE_CELL] = at((store, side) =>
+    scored(store, side, MISSION_OBJECTIVE_CELL, 'cells', eligible)
+  );
   const failed = Object.entries(guards).flatMap(([surface, { failed: names }]) =>
     names.map((name) => `${surface}: ${name}`)
   );
-  // Guards that had enough units to say anything, over both depths. With none, nothing passed.
+  // Count only the guards with enough units to make a comparison.
   const applied = ({ stores, smallStores, smallTables }) =>
     stores.filter(({ guard }) => guard !== 'none').length +
     [smallStores, smallTables].filter(({ guard }) => guard !== 'unavailable').length;
-  return { ...guards, failed, guarded: applied(guards.searchR10) + applied(guards.searchR5) };
+  const guarded = Object.values(guards).reduce((total, guard) => total + applied(guard), 0);
+  return { ...guards, failed, guarded };
 }
 
 const figure = (summary) =>
