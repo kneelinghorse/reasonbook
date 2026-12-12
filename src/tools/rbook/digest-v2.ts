@@ -4,7 +4,7 @@
 
 import { formatCliRemedy, remedyCommand, type CliRemedyTarget } from '../../utils/cli-remedy';
 import { frameInlineIfForeign } from '../../intelligence/provenance-frame';
-import { DRAFT_QUESTIONS } from './draft-question';
+import { DRAFT_QUESTIONS, EXACT_LINE } from './draft-question';
 import type { OperatorProfile } from './operator-profile';
 import {
   cut,
@@ -79,7 +79,7 @@ export const DIGEST_POINTER =
 export const DRAFTS_SECTION_CAP = 450;
 /** s96-m12: the shared record's section, which takes its room before the drafts do. */
 export const SHARED_SECTION_CAP = 600;
-export const DRAFTS_ASK = `For a decision draft, read drafts list. If open, send its full text, a blank line and "${DRAFT_QUESTIONS.decision}"; a yes approves it. If a recorded decision answers it, settle with the command a reminder or a refusal prints. Leave refusals pending. Unbound: record an approved decision without fromDraft; never ask for a retyped choice.`;
+export const DRAFTS_ASK = `Use drafts list privately for decisions. If recorded, settle per reminder or refusal. Leave refusals pending. If approved but unbound, record without fromDraft. If open, send only full text, a blank line and "${DRAFT_QUESTIONS.decision}" For technical text, ${EXACT_LINE} A yes approves.`;
 
 function projectSection(model: DigestV2Model): Section {
   const step =
@@ -240,9 +240,17 @@ function sharedShortForm(review: SharedRecordReview | null | undefined): string 
 }
 
 /** The drafts' short form, which also sets the room the shared section leaves them (s96-m12). */
-function draftsShortForm(drafts: readonly DigestDraft[], target: CliRemedyTarget): string {
-  const short = `Pending drafts: ${drafts.length}. Read them: ${formatCliRemedy('drafts list', target)}.`;
-  return short;
+function draftsShortForm(
+  drafts: readonly DigestDraft[],
+  target: CliRemedyTarget,
+  cap = DRAFTS_SECTION_CAP
+): string {
+  const count = `Pending drafts: ${drafts.length}.`;
+  const short = `${count} Read them: ${formatCliRemedy('drafts list', target)}.`;
+  if (short.length <= cap) return short;
+  // Never truncate or strip the selected project from a runnable command.
+  const lookup = `${count} Use drafts list privately with the exact project root.`;
+  return lookup.length <= cap ? lookup : count;
 }
 
 /**
@@ -267,8 +275,9 @@ function draftsSection(
     if (roomForText < 16) break;
     lines.push({ text: prefix + cut(digestHeadline(draft.text) || draft.text, roomForText) });
   }
-  if (lines.length) return section([{ text: heading }, ...lines, { text: DRAFTS_ASK }]);
-  const short = draftsShortForm(drafts, target);
+  if (lines.length === shown.length)
+    return section([{ text: heading }, ...lines, { text: DRAFTS_ASK }]);
+  const short = draftsShortForm(drafts, target, cap);
   return short.length <= cap ? section([{ text: short }]) : null;
 }
 

@@ -169,31 +169,42 @@ describe('how the approval is known', () => {
     ['approval', 'yes', 'approved'],
     ['other', 'yes', 'agent-judged'],
     ['other', 'Yes. Separately, what time is the design review?', 'agent-judged'],
-  ])(
-    'records the decision on %s words a previous release kept (%j), as %s',
-    async (replyClass, words, mode) => {
-      // Decision 1901: kept words are the operator's reply like any other; only a timely plain
-      // yes to this draft alone reads approved.
+  ])('records %s words from the answering turn (%j) as %s', async (replyClass, words, mode) => {
+    await proposeAndAnswer(words);
+    // Retain the real prompt history, including for an older classifier's ambiguous yes.
+    const runtime = openDraftRuntime(dbPath, process.env)!;
+    try {
+      expect(runtime.db.prepare('UPDATE excerpts SET reply = ?').run(replyClass).changes).toBe(1);
+    } finally {
+      runtime.close();
+    }
+    const result = await record({ fromDraft: 'P1' });
+    expect(result.success).toBe(true);
+    expect(decision(idOf(result))).toEqual({
+      approval_mode: mode,
+      approval_draft: 'P1',
+      approval_words: words,
+    });
+    expect(proposal()).toEqual({
+      outcome: 'approved',
+      record_id: `d:${idOf(result)}`,
+      approval_mode: mode,
+    });
+  });
+
+  it.each(['yes', 'Yes. Separately, what time is the design review?'])(
+    'an older writer’s window without prompt history cannot vouch for ambiguous words (%j)',
+    async (words) => {
       await start('s-one');
       await stop('s-one', reply(DRAFT));
       const runtime = openDraftRuntime(dbPath, process.env)!;
       try {
-        bindWindow(runtime, harnessSessionHash('s-one'), [1], words, replyClass, Date.now());
+        bindWindow(runtime, harnessSessionHash('s-one'), [1], words, 'other', Date.now());
       } finally {
         runtime.close();
       }
-      const result = await record({ fromDraft: 'P1' });
-      expect(result.success).toBe(true);
-      expect(decision(idOf(result))).toEqual({
-        approval_mode: mode,
-        approval_draft: 'P1',
-        approval_words: words,
-      });
-      expect(proposal()).toEqual({
-        outcome: 'approved',
-        record_id: `d:${idOf(result)}`,
-        approval_mode: mode,
-      });
+      expect((await record({ fromDraft: 'P1' })).error?.code).toBe('APPROVAL_REQUIRED');
+      expect(proposal().outcome).toBe('pending');
     }
   );
 
@@ -451,9 +462,9 @@ describe('how the approval is known', () => {
     const before = recordState();
     const result = await record({ content: DRAFT, fromDraft: 'P1' });
     expect(result.error?.code).toBe('APPROVAL_REQUIRED');
-    expect(result.error?.message).toContain('has not answered it in this conversation');
-    // Decision 1901: the remedy asks in plain words and never has the operator retype the choice.
-    expect(result.error?.message).toContain('ask once in plain words');
+    // The reader cannot tell an absent answer from one that expired.
+    expect(result.error?.message).toContain('no usable reply');
+    expect(result.error?.message).toMatch(/drafts list.*ask once.*Would record:/);
     expect(JSON.stringify(result.error)).not.toContain('I approve this');
     expect(proposal()).toEqual({ outcome: 'pending', approval_mode: null, record_id: null });
     expect(recordState()).toEqual(before);

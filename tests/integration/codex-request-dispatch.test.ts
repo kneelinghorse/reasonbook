@@ -706,52 +706,100 @@ it('approves on a Codex yes only in the conversation just shown the question', a
   ).toEqual([{ decision_text: DRAFT, approval_mode: 'approved', approval_words: 'yes' }]);
 });
 
-it.each([
+describe.each([
   [120, true],
   [120, false],
   [145, true],
   [145, false],
-] as const)(
-  'keeps both refusal fields complete at a %i-character project root (Codex %s)',
-  async (length, codex) => {
+  [158, true],
+  [159, true],
+  [159, false],
+] as const)('a %i-character project root (Codex %s)', (length, codex) => {
+  it.each([
+    ['missing', /no usable reply/i],
+    ['question', /answer the question/i],
+    ['stale', /(?:this|current) turn/i],
+  ] as const)('keeps both refusal fields complete for %s evidence', async (kind, reason) => {
     // Each control character is six characters in JSON; the suggestion quotes them as spaces, so it
     // stays within error-bounds.ts's limit and is never cut to a preview (the budget verifier, B1).
     const text = `${'\u0001'.repeat(9)}aaaaaaaaaaa Keep the project record in SQLite because every agent needs the same decisions.`;
     project = path.join(temp, 'p'.repeat(length - temp.length - 1));
     dbPath = seedRbookDb(project, { projectName: 'Long root project' });
     reidentifyRbookTestStore(project);
-    await hook('session-start', 'codex-one', { source: 'startup' });
-    await hook('stop', 'codex-one', { last_assistant_message: `Would record: ${text}` });
-    await hook('session-end', 'codex-one');
-    await hook('session-start', 'codex-one', { source: 'resume' });
-    await hook('prompt', 'codex-one', { prompt: 'yes' });
+    const send = (event: string, fields: Record<string, unknown> = {}) =>
+      hook(event, 'codex-one', fields, codex ? 'codex' : 'claude');
+    await send('session-start', { source: 'startup' });
+    await send('stop', { last_assistant_message: `Would record: ${text}` });
+    let fromDraft = 'P1';
+    if (kind === 'missing') {
+      await send('session-end');
+      // The root reminder and a full-width draft ID must still leave room for the exact line.
+      if (length > 120) {
+        const db = new Database(dbPath);
+        try {
+          db.prepare('UPDATE proposals SET id=? WHERE id=1').run(Number.MAX_SAFE_INTEGER);
+          fromDraft = `P${Number.MAX_SAFE_INTEGER}`;
+        } finally {
+          db.close();
+        }
+      }
+      await send('session-start', { source: 'resume' });
+      await send('prompt', { prompt: 'yes' });
+    } else if (kind === 'question') {
+      await send('prompt', { prompt: 'Why keep the project record in SQLite?' });
+    } else {
+      await send('prompt', { prompt: 'Keep it for this project alone.' });
+      await send('stop', { last_assistant_message: 'Which report should I open?' });
+    }
     const refused = await invoke(
       'rbook_decisions',
-      { action: 'record', fromDraft: 'P1', projectRoot: project },
+      { action: 'record', fromDraft, projectRoot: project },
       codex ? meta() : undefined
     );
     const suggestion = refused.structuredContent.error?.suggestion ?? '';
     const message = refused.structuredContent.error?.message ?? '';
+    const rendered = refused.content.map((part) => part.text).join('\n');
     expect(refused.structuredContent.error?.code).toBe('APPROVAL_REQUIRED');
     for (const field of [message, suggestion]) {
       expect(field).not.toContain('[truncated');
       expect(JSON.stringify(field).length).toBeLessThanOrEqual(512);
+      expect(rendered).toContain(field);
     }
-    const rootArg = length === 120 ? `'${project}'` : `"<the root on this answer's Project: line>"`;
+    const rootArg =
+      length === 120
+        ? `'${project}'`
+        : length === 159
+          ? '"<the project root>"'
+          : `"<the root on this answer's Project: line>"`;
     expect(suggestion).toContain(
-      `${remedyCommand()} drafts settle --draft P1 --decision N --project-root ${rootArg}`
+      `${remedyCommand()} drafts settle --draft ${fromDraft} --decision N --project-root ${rootArg}`
     );
     expect(suggestion.match(/--project-root/g)).toHaveLength(1);
-    // Decision 1901: the refusal never asks the operator to name or retype the choice.
-    expect(message).not.toContain('I approve this decision:');
-    expect(message).toContain('if it is still open, ask once in plain words');
     expect(suggestion.includes('one Codex conversation running')).toBe(codex);
-    expect(message).toContain('Never ask them to name or retype it.');
-    expect(message).toContain('without fromDraft');
-    if (length > 120) expect(message).toContain('exact root on this answer’s Project: line');
+    if (length === 159) {
+      expect(rendered.split('\n')[0]).toContain('[truncated');
+      expect(message).toContain('exact project root, shell-quoted');
+      expect(message).not.toContain('Project: line');
+    } else if (length > 120) {
+      expect(rendered.split('\n')[0]).toContain(project);
+      expect(message).toContain('exact root on this answer’s Project: line');
+    }
     expect(suggestion).toContain('Keep the project record');
-  }
-);
+    expect(rows('SELECT id FROM strategic_decisions')).toEqual([]);
+    expect(rows('SELECT outcome,record_id FROM proposals')).toEqual([
+      { outcome: 'pending', record_id: null },
+    ]);
+    // Read the complete draft privately. The preview is never the text to show or ask someone to type.
+    expect(message).toMatch(reason);
+    expect(message).toContain('drafts list');
+    expect(message).toContain('Would record:');
+    expect(message).toContain('Preserve URL queries, backticks and spaces.');
+    if (kind === 'missing') expect(message).toMatch(/timely plain approvals.*up to two hours/);
+    expect(message).toContain('without fromDraft');
+    expect(message).toMatch(/never ask .*retype/i);
+    expect(rendered).not.toContain('I approve this decision:');
+  });
+});
 
 it('names a live-conversation remedy after exec ends the approval window, and binds after reproposing there', async () => {
   await offer('codex-one');

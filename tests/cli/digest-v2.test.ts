@@ -407,11 +407,14 @@ describe('pending drafts in the digest', () => {
       expect(text).toContain(`${heading}\n  • P9998 [decision]`);
       expect(text).toContain('P9999 [constraint]');
       expect(text).not.toContain('P10000');
-      expect(text).toContain('\nFor a decision draft, read drafts list.');
-      expect(text).toContain('If a recorded decision answers it');
-      expect(text).toContain('settle with the command a reminder or a refusal prints');
+      const section = text.slice(text.indexOf(heading)).split('\n\n')[0];
+      expect(section.length).toBeLessThanOrEqual(450);
+      expect(text.length).toBeLessThanOrEqual(4000);
+      expect(section).toMatch(/drafts list.*blank line.*Should I record this decision\?/);
+      expect(section).toMatch(/technical.*end with one "Would record: <exact text>" line/i);
+      expect(section).toMatch(/recorded.*settle.*reminder.*refusal/i);
       // Decision 1901: an approval the hook could not link is recorded directly, never re-asked.
-      expect(text).toContain('Unbound: record an approved decision without fromDraft');
+      expect(section).toMatch(/approved.*without fromDraft/i);
       expect(text).not.toContain('named choice');
     }
   );
@@ -442,6 +445,40 @@ describe('pending drafts in the digest', () => {
       drafts,
     });
 
+  it.each([
+    [9999, 3],
+    [9998, 10],
+    [99_999_999, 3],
+    [Number.MAX_SAFE_INTEGER - 2, 3],
+  ])(
+    'a wider second label cannot leave a false two-draft heading after P%i (%i drafts)',
+    (id, count) => {
+      const drafts = Array.from({ length: count }, (_, i) => ({
+        id: id + i,
+        kind: i === 1 ? 'constraint' : 'decision',
+        text: 'Keep a copy of the project export for reviewers.',
+      }));
+      const { text } = renderDigestV2({
+        project: { name: 'Drafts', level: 'builder' },
+        localProjectId: null,
+        sprint: null,
+        profile: null,
+        stepUp: null,
+        decisions: { rows: [], total: 0 },
+        learnings: { rows: [], total: 0 },
+        rules: [],
+        work: [],
+        drafts,
+      });
+      const heading = `Pending drafts: (2 of ${count})`;
+      if (id < 10000) expect(text).toContain(heading);
+      if (text.includes(heading)) {
+        expect(text).toContain(`P${id} [decision]`);
+        expect(text).toContain(`P${id + 1} [constraint]`);
+      } else expect(text).toContain(`Pending drafts: ${count}. Read them:`);
+    }
+  );
+
   it('lists draft ids and kinds privately and asks the underlying choice, inside 4,000 characters', () => {
     const text = full([
       {
@@ -455,7 +492,8 @@ describe('pending drafts in the digest', () => {
     expect(text).toMatch(/Pending drafts:[\s\S]*P3 \[decision\]/);
     expect(text).toContain('P4 [constraint]');
     // Decision 1901: the digest asks the plain question; the operator never retypes the choice.
-    expect(text).toContain('"Should I record this decision?"; a yes approves it.');
+    expect(text).toContain('"Should I record this decision?"');
+    expect(text).toContain('Would record: <exact text>');
     expect(text).not.toContain('I approve this decision:');
     expect(text).not.toContain('Name each as "draft P<n>"');
     expect(text.endsWith('end with Would record: <decision>.')).toBe(true);
@@ -479,6 +517,34 @@ describe('pending drafts in the digest', () => {
 });
 
 describe('s94-m11 — a compact draft remedy carries its selected project', () => {
+  it.each([0, 1, 85])(
+    'keeps the pending count when the scoped command is %i units over budget',
+    async (extra) => {
+      const empty = `Pending drafts: 3. Read them: \`${NPX} drafts list --project-root ''\` (POSIX shell).`;
+      const projectRoot = '/'.padEnd(450 - empty.length + extra, 'p');
+      const model = await readDigestV2(root, env);
+      const drafts = ['rule', 'constraint', 'decision'].map((kind, i) => ({
+        id: 9_999_999 + i,
+        kind,
+        text: 'Keep a copy of the project export for reviewers.',
+      }));
+      const { text } = renderDigestV2(
+        { ...model, drafts },
+        { projectRoot, resolvedBy: 'explicit' }
+      );
+      const section = text.split('\n\n').find((part) => part.startsWith('Pending drafts: 3.'));
+      expect(section).toBeDefined();
+      expect(section!.length).toBeLessThanOrEqual(450);
+      expect(text.length).toBeLessThanOrEqual(4000);
+      if (extra === 0)
+        expect(section).toContain(`${NPX} drafts list --project-root '${projectRoot}'`);
+      else {
+        expect(section).toMatch(/drafts list.*privately.*project root/i);
+        expect(section).not.toContain('npx');
+      }
+    }
+  );
+
   it.each(['explicit', 'mcp-roots', 'cwd', 'server-project-root', 'registry-default'] as const)(
     'formats the %s root on the fallback without growing past the digest cap',
     async (resolvedBy) => {

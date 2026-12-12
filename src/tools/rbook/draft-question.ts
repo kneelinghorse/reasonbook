@@ -13,6 +13,9 @@ export const DRAFT_QUESTIONS: Readonly<Record<DraftKind, string>> = {
   profile: 'Should I add this to your operator profile?',
 };
 
+/** A URL query or a backticked filename is outside the plain question grammar. */
+export const EXACT_LINE = 'ask once and end with one "Would record: <exact text>" line.';
+
 /** 4.13.0 and 4.14.0 told agents to ask the operator to retype the choice; agents may still send it. */
 function legacyNamedQuestion(kind: DraftKind): string {
   return `Reply “I approve this ${kind}:” followed by the full choice. ${DRAFT_QUESTIONS[kind]}`;

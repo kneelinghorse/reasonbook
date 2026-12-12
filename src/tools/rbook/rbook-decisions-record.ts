@@ -35,7 +35,8 @@ import {
   type RbookDraftRecordResult,
   type DraftEvaluation,
 } from './draft-approval';
-import { clientRunner, draftLabel, markAnswered, markApproved } from './proposals';
+import { approvalRequired } from './draft-evaluation';
+import { clientRunner, draftLabel, markAnswered, markApproved, markDeclined } from './proposals';
 import { ANSWER_COVERAGE } from './draft-grammar';
 import { insertDecisionRow, followDecisionInsert } from './decision-write';
 import { validateDecisionEvidence } from './decision-evidence-write';
@@ -132,6 +133,11 @@ export interface RbookDecisionsRecordResult {
 
 /** Thrown inside the transaction so better-sqlite3 rolls the INSERT back with the UPDATEs. */
 class RecordRollback extends Error {}
+
+function isLocked(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === 'SQLITE_BUSY' || code === 'SQLITE_LOCKED';
+}
 
 /** Without fromDraft a record is always a decision; with it, the draft's kind decides (s93-m06). */
 export async function rbookDecisionsRecord(
@@ -257,7 +263,21 @@ export async function rbookDecisionsRecord(
 
       // s92-m03: the caller's session, never another process's implicit session.
       warnings.push(...(ensureImplicitSessionColumns(client).warnings ?? []));
-      const caller = resolveCallerSession(client, { open: true });
+      let caller;
+      try {
+        caller = resolveCallerSession(client, { open: true });
+      } catch (error) {
+        // Codex verifies the owner against the private runtime again on this connection.
+        if (!draft || !isLocked(error)) throw error;
+        return createError<RbookDecisionsRecordResult>(
+          approvalRequired(
+            draft.draft,
+            draft.label,
+            'the private approval evidence is unavailable.',
+            path.resolve(client.path, '../../..')
+          )
+        );
+      }
       if (!caller.ok) {
         return createError<RbookDecisionsRecordResult>(caller.error);
       }
@@ -302,6 +322,17 @@ export async function rbookDecisionsRecord(
             draftRaced = true;
             throw new RecordRollback('proposals.approve');
           }
+          // Last observation before either write route. The runtime is a separate store:
+          // read it without taking a writer while this transaction holds the project lock.
+          const check = evaluateDraft(client, draft.label, content, process.env, Date.now(), draft);
+          if (!check.ok) {
+            correctionError = check.error;
+            throw new RecordRollback('proposals.approval');
+          }
+          // A busy hook can retain a decline on another revision during this transaction.
+          // Honor the same snapshot before markApproved or markAnswered settles the chain.
+          for (const { id, at } of check.declines)
+            markDeclined(clientRunner(client), [id], new Date(at).toISOString());
         }
         const correction = prepareDecisionCorrection(
           client,
@@ -457,7 +488,15 @@ export async function rbookDecisionsRecord(
 
   // s92-m03: on this process's first write to the store, close orphaned or idle implicit sessions,
   // outside the record's own connection, even if the record itself then failed.
-  const reconciled = await reconcileStoreOnce(storePath);
+  const reconciled = await reconcileStoreOnce(storePath).catch((error) => {
+    // Codex also consults the private runtime to identify the session during reconciliation.
+    // A lock there must not hide the record outcome. The next write retries the pass.
+    if (!draft || !isLocked(error)) throw error;
+    return {
+      receipts: [],
+      warnings: ['Implicit-session reconcile skipped because the database is locked.'],
+    };
+  });
   warnings.push(...reconciled.warnings);
   if (reconciled.receipts.length > 0) {
     if (result.success && result.data) result.data.closedSessions = reconciled.receipts;

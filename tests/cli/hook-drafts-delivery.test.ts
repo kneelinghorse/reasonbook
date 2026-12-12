@@ -298,6 +298,12 @@ describe('a settle command stays with the decision reminders it applies to', () 
       expect(offer).toContain('leave the draft pending until it expires');
       expect(rows).toHaveLength(count);
       expect(rows.every((line) => line.includes(condition))).toBe(true);
+      for (const line of rows) {
+        expect(line).toMatch(
+          /drafts list.*ask once.*end with one "Would record: <exact text>" line/i
+        );
+        expect(line).toContain('Record unbound approvals without fromDraft');
+      }
       if (count === 1) expect(rows[0]).toContain('Should I record this decision?');
       else expect(rows.some((line) => !line.includes('Should I record this decision?'))).toBe(true);
     }
@@ -326,6 +332,7 @@ describe('a settle command stays with the decision reminders it applies to', () 
     );
     expect(text).toContain(condition);
     expect(text).toContain('Should I record this decision?');
+    expect(text).toMatch(/technical.*Would record: <exact text>/i);
   });
 
   it('pins the remedy when the hook has no plugin source even through a bare bin shim', async () => {

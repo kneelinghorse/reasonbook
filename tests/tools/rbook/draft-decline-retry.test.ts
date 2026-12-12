@@ -167,25 +167,8 @@ it.each(['decision', 'constraint', 'rule', 'profile'])(
       fromDraft: 'P1',
       content: TEXT,
     });
-    // Decision 1901: a decision records on a late reply only as the agent's judgment; a
-    // constraint, rule or profile line needs a timely plain yes, so it is refused.
-    if (kind === 'decision') {
-      expect(result.success).toBe(true);
-      const db = new Database(file, { readonly: true });
-      try {
-        expect(
-          db
-            .prepare(
-              'SELECT approval_mode, approval_words FROM strategic_decisions WHERE decision_text = ?'
-            )
-            .get(TEXT)
-        ).toEqual({ approval_mode: 'agent-judged', approval_words: 'approved' });
-      } finally {
-        db.close();
-      }
-    } else {
-      expect(result.success).toBe(false);
-      expect(result.error?.code).toBe('APPROVAL_REQUIRED');
-    }
+    // No matching prompt can vouch for these words. A standing kind still needs a timely yes.
+    expect(result.error?.code).toBe('APPROVAL_REQUIRED');
+    expect(state().proposal).toEqual({ outcome: 'pending' });
   }
 );

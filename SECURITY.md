@@ -530,7 +530,7 @@ the project id and the store's native real path. It keeps:
 - the newest 200 counted session-start times and each session's start time;
 - offer counts per session and draft;
 - the operator's reply, at most 1,000 characters, its class, the number of drafts it answered and
-  the time it was received and whether it answered a showing more than two hours old;
+  the time it was received and whether it answered a showing at least two hours old;
 - the draft ids shown by the last reply, with their time;
 - recent showing and consumption times and draft IDs for resolving a missed turn across a lock;
 - declined draft ids awaiting a store write, with the first decline time and no words;
@@ -547,9 +547,15 @@ the project id and the store's native real path. It keeps:
 
 Session keys are 16-character hashes; raw session ids and transcript paths are not stored there
 ([src/tools/rbook/draft-runtime.ts](https://github.com/kneelinghorse/reasonbook/blob/main/src/tools/rbook/draft-runtime.ts)).
-Replies and windows stop being usable after two hours. Shown and retained draft ids contain no
-operator words; they expire after three later starts in that store’s runtime or more than seven
-days from their showing. A non-compact start clears that session’s sets. An answer referring only to a
+Replies and windows stop being usable after two hours. A timely plain approval can support a
+decision for up to two hours after receipt, even across turns or when it covers several drafts.
+A decision can quote a nuanced reply or a late yes only during the turn that received it.
+The next Stop or prompt ends that turn. Before writing a decision from a draft, Reasonbook
+rechecks the draft and its approval evidence inside the project transaction.
+
+Shown and retained draft ids contain no operator words. They expire after three later
+starts in that store’s runtime or more than seven days from their showing. A non-compact
+start clears that session’s sets. An answer referring only to a
 lost or expired showing supplies no approval and opens no direct-record window. Naming the kind and full
 choice can give fresh approval for an eligible pending draft. A late decline is persisted in the store.
 If a decline meets a busy store, its showing is retained and commit retries once after output delivery.
@@ -604,4 +610,4 @@ subagent type (e.g. the `Explore` agent) — that is a mitigation, not the machi
 
 ---
 
-_Last verified against the source for release 4.18.0._
+_Last verified against the source for release 4.18.1._

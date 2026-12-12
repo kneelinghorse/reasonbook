@@ -97,18 +97,22 @@ describe('answered decisions are connected privately and open choices are asked 
     );
     expect(reminder).toMatch(/unless a recorded decision already answers it/i);
     // Decision 1901: the agent asks the plain question once; the operator's yes is the approval.
-    expect(reminder).toContain(`"${QUESTION}"; a yes approves it.`);
+    expect(reminder).toContain(`"${QUESTION}"`);
+    expect(reminder).toContain('Would record:');
+    expect(reminder).toContain('drafts list');
     expect(reminder).not.toContain('I approve this decision:');
     expect(reminder).not.toContain('Settled:');
   });
 
   it('the digest’s ask', () => {
-    expect(DRAFTS_ASK).toMatch(/^For a decision draft,/);
-    expect(DRAFTS_ASK).toContain('If a recorded decision answers it');
-    expect(DRAFTS_ASK).toContain('settle with the command a reminder or a refusal prints');
+    expect(DRAFTS_ASK).toContain('drafts list');
+    expect(DRAFTS_ASK).toMatch(/recorded.*settle.*(?:reminder|refusal)/i);
+    expect(DRAFTS_ASK).toMatch(/refus\w* pending/i);
     // Decision 1901: an approval the hook could not link is recorded directly, never re-asked.
-    expect(DRAFTS_ASK).toContain('Unbound: record an approved decision without fromDraft');
-    expect(DRAFTS_ASK).toContain(`"${QUESTION}"; a yes approves it.`);
+    expect(DRAFTS_ASK).toMatch(/approved.*without fromDraft/i);
+    expect(DRAFTS_ASK).toContain(`"${QUESTION}"`);
+    expect(DRAFTS_ASK).toContain('Would record:');
+    expect(DRAFTS_ASK).toContain('blank line');
     expect(DRAFTS_ASK).not.toMatch(/named choice|I approve this/);
     expect(DRAFTS_ASK).not.toContain('Settled:');
   });
@@ -124,9 +128,9 @@ describe('answered decisions are connected privately and open choices are asked 
       `${remedyCommand()} drafts settle --draft P1 --decision N --project-root '${projectRoot}'`
     );
     // Decision 1901: the refusal never sends the operator back to name or retype the choice.
-    expect(result.error?.message).toContain(
-      'If the operator approved the choice, record it without fromDraft; if it is still open, ask once in plain words.'
-    );
+    expect(result.error?.message).toMatch(/approved.*without fromDraft/i);
+    expect(result.error?.message).toMatch(/drafts list.*Would record:/);
+    expect(result.error?.message).toMatch(/never ask .*retype/i);
     expect(`${result.error?.message} ${suggestion}`).not.toContain('I approve this');
     expect(suggestion).not.toContain('Settled:');
     // Within error-bounds.ts's limit, so no layer cuts it to a preview.
@@ -141,9 +145,9 @@ describe('answered decisions are connected privately and open choices are asked 
     await hook('prompt', { prompt: 'Let us look at the export command', prompt_id: 'first' });
     const reminder = await hook('prompt', { prompt: 'And the import command', prompt_id: 'next' });
     // Decision 1901: an unlinked approval is recorded directly instead of asking again.
-    expect(reminder).toContain(
-      'If the operator approved it and it is unbound, record it without fromDraft. Never ask them to retype it.'
-    );
+    expect(reminder).toContain('Record unbound approvals without fromDraft');
+    expect(reminder).toMatch(/never ask .*retype/i);
+    expect(reminder).toMatch(/drafts list.*Would record:/);
     setExternalSessionOwner('other-hooked-session');
     const result = await rbookDecisions({ action: 'record', fromDraft: 'P1', projectRoot });
     expect(result.error?.code).toBe('APPROVAL_REQUIRED');
@@ -157,6 +161,11 @@ describe('answered decisions are connected privately and open choices are asked 
     );
     expect(skill).toContain('exact settle command a refusal or reminder prints');
     expect(skill).toContain(QUESTION);
+    const prose = skill.replace(/\s+/g, ' ');
+    expect(prose).toContain('end with a single `Would record:` line');
+    expect(prose).toContain('full URL query, backticks and spaces');
+    expect(prose).toContain('one uniquely matching pending decision');
+    expect(prose).toMatch(/(?:never|do not) (?:use|copy|substitute) (?:a|the) preview/i);
     // Decision 1901: the skill teaches the plain question and never a typed confirmation.
     expect(skill).toMatch(/never ask them to\s+name, copy or retype the choice/);
     expect(skill).not.toContain('I approve this');

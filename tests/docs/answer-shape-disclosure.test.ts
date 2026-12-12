@@ -294,7 +294,8 @@ const EXPECTED_TOTALS = {
   // s113-m06: runtime authority, loss and turn-order files add only private runtime behavior.
   // s114-m07: registration-checks.ts holds the close's registration refusals; it declares no answer type.
   // s114-m08: revoke-dead-key.ts holds revoke's drop of a key the dashboard no longer has.
-  files: 360,
+  // s117-m01: draft-decision-answer.ts checks private evidence without adding an answer field.
+  files: 361,
   // s110-m03: the internal RenameProjectResult adds one root/declaration and five string fields.
   roots: 153,
   // s113-m05: review row facts and runnable commands add two reachable declarations.

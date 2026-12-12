@@ -3,11 +3,13 @@
 // ABOUTME: Refusals preserve draft lifecycle rules, late-answer evidence and pending-decline protection.
 
 import * as path from 'path';
+import { isDeepStrictEqual } from 'node:util';
+import { contradictsAnswer, decisionEvidence, type DecisionAnswer } from './draft-decision-answer';
 import { currentCodexRequest } from '../../codex-request-context';
 import { formatCliRemedy, remedyCommand } from '../../utils/cli-remedy';
 import { sanitizeContentField } from '../../intelligence/content-sanitizer';
 import type { RbookDatabaseClient } from './client';
-import { CONTENT_FLOOR, draftCoverage, recordStatesDraft } from './draft-grammar';
+import { CONTENT_FLOOR, classifyReply, draftCoverage, recordStatesDraft } from './draft-grammar';
 import {
   openDraftRuntime,
   readExcerpt,
@@ -15,8 +17,8 @@ import {
   pendingDeclines,
   type StoredExcerpt,
 } from './draft-runtime';
-import { namedApprovalTarget, restatesStandingSetting } from './draft-question';
-import { ERROR_FIELD_LIMIT } from './error-bounds';
+import { EXACT_LINE, namedApprovalTarget, restatesStandingSetting } from './draft-question';
+import { boundErrorValue, ERROR_FIELD_LIMIT } from './error-bounds';
 import { RBOOK_ERROR_CODES } from './errors';
 import {
   clientRunner,
@@ -44,6 +46,8 @@ export interface DraftEvaluation {
   readonly words: string;
   /** s97-m12: the share of the draft's own subject the content holds (draftCoverage). */
   readonly coverage: number;
+  /** Private evidence for the transaction recheck. Never part of the public approval echo. */
+  readonly answer?: DecisionAnswer;
 }
 
 /** A stored class alone cannot attest an older hook's approval or its target. */
@@ -71,7 +75,7 @@ function notPending(
   draft: DraftRow,
   label: string,
   run: SqlRunner,
-  expired: (row: DraftRow) => boolean
+  expired: (row: DraftRow) => boolean | null
 ): RbookToolError {
   // s100-m02 (verification rounds 1 and 2): a replaced draft names where its chain ends, which may
   // be recorded already, declined or expired, rather than the next link alone.
@@ -79,14 +83,15 @@ function notPending(
     draft.outcome === 'replaced' && draft.replacedBy
       ? getDraft(run, latestRevision(run, draft.replacedBy))
       : undefined;
-  const live = end?.outcome === 'pending' && !expired(end);
+  const expiry = end?.outcome === 'pending' ? expired(end) : undefined;
+  const live = expiry === false;
   const endState = !end
     ? ''
     : end.recordId
       ? `, ${recordedAs(end.recordId)}`
       : end.outcome === 'declined'
         ? ', which the operator declined'
-        : end.outcome === 'pending' && !live
+        : expiry === true
           ? ', which expired unanswered'
           : '';
   const states: Record<string, string> = {
@@ -106,14 +111,16 @@ function notPending(
     message: `Draft ${label} ${states[draft.outcome] ?? `is ${draft.outcome}`}; nothing was recorded.`,
     suggestion: live
       ? `Record the revision instead, with fromDraft="${draftLabel(end!.id)}", once the operator approves it.`
-      : recorded
-        ? `Nothing to record from this draft: its choice is ${recordedAs(recorded)}.`
-        : 'Nothing to record from this draft. Propose the choice again with a Would record line if it still matters.',
+      : expiry === null
+        ? 'The revision’s availability could not be checked. Read the drafts after the runtime becomes available.'
+        : recorded
+          ? `Nothing to record from this draft: its choice is ${recordedAs(recorded)}.`
+          : 'Nothing to record from this draft. Propose the choice again with a Would record line if it still matters.',
   };
 }
 
 /** The refusal for a draft the operator has not plainly approved here. */
-function approvalRequired(
+export function approvalRequired(
   draft: DraftRow,
   label: string,
   why: string,
@@ -133,20 +140,20 @@ function approvalRequired(
       projectRoot.length > 120 ||
       JSON.stringify(prefix + remedy + '.' + codexRemedy).length > ERROR_FIELD_LIMIT
     ) {
-      const hasProjectLine = currentToolProjectResolution() !== undefined;
+      const root = currentToolProjectResolution()?.projectRoot;
+      const hasProjectLine =
+        root === projectRoot && remedy.startsWith('`') && boundErrorValue(root) === root;
       const slot = hasProjectLine ? "the root on this answer's Project: line" : 'the project root';
       remedy = `\`${remedyCommand()} ${verb} --project-root "<${slot}>"\` (POSIX shell)`;
       message += hasProjectLine
         ? ' Use the exact root on this answer’s Project: line, shell-quoted.'
         : ' Use the exact project root, shell-quoted.';
     }
-    message += ` If settlement refuses, leave the draft pending until it expires. If the operator approved the choice, record it without fromDraft; if it is still open, ask once in plain words. Never ask them to name or retype it.`;
+    message += ` If settlement fails, leave it pending until it expires. If approved but unbound, record without fromDraft. Never ask them to name or retype it. If open, read drafts list privately, ${EXACT_LINE} Preserve URL queries, backticks and spaces.`;
     suggestion = (text) =>
       `${prefix}${remedy}.${codexRemedy}${text ? ` Choice begins "${text}".` : ''}`;
   }
-  // A suggestion past error-bounds.ts's limit is cut to a short preview, which lost the Codex remedy
-  // at the end: the draft's own words give way first, down to none, never the guidance. Control
-  // characters, up to six characters each in JSON, are quoted as spaces (the budget's verifier, B1).
+  // Shrink the preview first so JSON escapes cannot crowd out the Codex remedy.
   const quoted = Array.from(draft.text, (char) =>
     char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127 ? ' ' : char
   ).join('');
@@ -179,8 +186,11 @@ export function evaluateDraft(
   fromDraft: unknown,
   content: string,
   env: NodeJS.ProcessEnv,
-  now: number
-): { ok: true; value: DraftEvaluation } | { ok: false; error: RbookToolError } {
+  now: number,
+  previous?: DraftEvaluation
+):
+  | { ok: true; value: DraftEvaluation; declines: ReturnType<typeof pendingDeclines> }
+  | { ok: false; error: RbookToolError } {
   const id = parseDraftId(
     typeof fromDraft === 'string' || typeof fromDraft === 'number' ? fromDraft : null
   );
@@ -208,14 +218,46 @@ export function evaluateDraft(
         suggestion: `Check the project (projectRoot) and the id with ${formatCliRemedy('drafts list', { projectRoot: path.resolve(client.path, '../../..') })}, or record without fromDraft, with the decision's text as content.`,
       },
     };
-  const runtime = openDraftRuntime(client.path, env, { readonly: true });
+  // A locked runtime can withhold a revision hint but cannot undo the recorded outcome.
+  if (draft.outcome !== 'pending') {
+    const expired = (row: DraftRow) => {
+      let runtime;
+      try {
+        runtime = openDraftRuntime(client.path, env, { readonly: true });
+        return isExpired(row, runtime ? startsSince(runtime, storedTimeMs(row.createdAt)) : 0, now);
+      } catch (error) {
+        if (!(error as NodeJS.ErrnoException | null)?.code?.startsWith('SQLITE_')) throw error;
+        return null;
+      } finally {
+        runtime?.close();
+      }
+    };
+    return { ok: false, error: notPending(draft, label, run, expired) };
+  }
+  const refuse = (why: string) => ({
+    ok: false as const,
+    error: approvalRequired(draft, label, why, path.resolve(client.path, '../../..')),
+  });
+  let session;
+  let runtime;
+  let evidence;
   try {
-    if (draft.outcome !== 'pending') {
-      const expired = (row: DraftRow): boolean =>
-        isExpired(row, runtime ? startsSince(runtime, storedTimeMs(row.createdAt)) : 0, now);
-      return { ok: false, error: notPending(draft, label, run, expired) };
-    }
-    if (runtime && pendingDeclines(runtime).some((entry) => entry.id === id))
+    session = harnessSessionOf(client.path);
+    runtime = openDraftRuntime(client.path, env, { readonly: true });
+    if (draft.kind === 'decision' && runtime && session)
+      evidence = decisionEvidence(runtime, session, id, storedTimeMs(draft.createdAt), now);
+  } catch (error) {
+    runtime?.close();
+    // Keep marker integrity failures loud. An unreadable SQLite runtime proves no approval.
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (draft.kind !== 'decision' || !code?.startsWith('SQLITE_')) throw error;
+    return refuse('the private approval evidence is unavailable.');
+  }
+  try {
+    if (
+      evidence?.declined ??
+      (runtime && pendingDeclines(runtime).some((entry) => entry.id === id))
+    )
       return {
         ok: false,
         error: {
@@ -224,7 +266,8 @@ export function evaluateDraft(
           suggestion: 'Do not record it. A later prompt or reply retries saving the decline.',
         },
       };
-    const starts = runtime ? startsSince(runtime, storedTimeMs(draft.createdAt)) : 0;
+    const starts =
+      evidence?.starts ?? (runtime ? startsSince(runtime, storedTimeMs(draft.createdAt)) : 0);
     if (isExpired(draft, starts, now))
       return {
         ok: false,
@@ -279,8 +322,15 @@ export function evaluateDraft(
             : `Send fromDraft without content to record ${label} in its own words, or restate its decision with any nuance folded in. If the decision itself changed, end your reply with a revised Would record line so the operator approves the new text, or record it without fromDraft.`,
         },
       };
-    const session = harnessSessionOf(client.path);
-    const excerpt = session && runtime ? readExcerpt(runtime, session, id, now) : null;
+    const answer = evidence?.answer ?? undefined;
+    const excerpt =
+      draft.kind === 'decision'
+        ? answer === 'stale'
+          ? null
+          : answer
+        : session && runtime
+          ? readExcerpt(runtime, session, id, now)
+          : null;
     if (excerpt?.reply === 'decline')
       return {
         ok: false,
@@ -305,49 +355,44 @@ export function evaluateDraft(
           suggestion: cutRemedy,
         },
       };
-    // Decision 1901: the operator's reply to the drafts just shown is the evidence; nobody retypes
-    // a choice. A decision records on any bound reply, as the agent's judgment of it unless that was
-    // a timely plain yes to this draft alone (or named it) and the record states the draft exactly.
-    // A constraint, rule or profile line reaches every later session, so it needs a timely plain yes.
+    if (answer === 'stale') return refuse('this reply cannot be verified for the current turn.');
+    if (answer && contradictsAnswer(answer, draft, run))
+      return refuse('the stored reply conflicts with the approval evidence.');
+    if (draft.kind === 'decision' && session && !runtime)
+      return refuse('the private approval evidence is unavailable.');
     if (!excerpt)
-      return {
-        ok: false,
-        error: approvalRequired(
-          draft,
-          label,
-          'the operator has not answered it in this conversation within the last two hours.',
-          path.resolve(client.path, '../../..')
-        ),
-      };
-    // The offer has the agent answer a question about the draft and leave it pending, so the
-    // question approves nothing: the operator's next reply decides.
+      return refuse(
+        draft.kind === 'decision'
+          ? 'no usable reply here. Only timely plain approvals last across turns, for up to two hours.'
+          : 'the operator has not answered it in this conversation within the last two hours.'
+      );
     if (excerpt.reply === 'question')
-      return {
-        ok: false,
-        error: approvalRequired(
-          draft,
-          label,
-          'the operator asked about it; answer the question and end with its Would record line again, so their next reply can approve it.',
-          path.resolve(client.path, '../../..')
-        ),
-      };
+      return refuse(
+        draft.kind === 'decision'
+          ? 'the operator asked about it. Answer the question first.'
+          : 'the operator asked about it; answer the question and end with its Would record line again, so their next reply can approve it.'
+      );
     const plain = excerpt.reply === 'approval' && !excerpt.late;
+    if (
+      draft.kind === 'decision' &&
+      plain &&
+      classifyReply(excerpt.message) !== 'approval' &&
+      !namesApprovedDraft(excerpt, draft)
+    )
+      return refuse('the stored words do not verify a plain approval of this draft.');
     if (draft.kind !== 'decision' && !plain)
-      return {
-        ok: false,
-        error: approvalRequired(
-          draft,
-          label,
-          excerpt.late
-            ? `the operator's approval of this ${draft.kind} arrived late.`
-            : `a ${draft.kind} is written only on the operator's plain yes, and their reply was not one.`,
-          path.resolve(client.path, '../../..')
-        ),
-      };
+      return refuse(
+        excerpt.late
+          ? `the operator's approval of this ${draft.kind} arrived late.`
+          : `a ${draft.kind} is written only on the operator's plain yes, and their reply was not one.`
+      );
     const single = plain && (excerpt.windowSize === 1 || namesApprovedDraft(excerpt, draft));
     const mode: ApprovalMode =
       single && (draft.kind !== 'decision' || draft.text === content) ? 'approved' : 'agent-judged';
-    return { ok: true, value: { draft, label, mode, words: excerpt.message, coverage } };
+    const value = { draft, label, mode, words: excerpt.message, coverage, answer };
+    if (previous && !isDeepStrictEqual(previous, value))
+      return refuse('the draft or its approval evidence changed before recording.');
+    return { ok: true, value, declines: evidence?.declines ?? [] };
   } finally {
     runtime?.close();
   }

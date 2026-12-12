@@ -188,10 +188,12 @@ PRIVATE.describe('m05 existing-store positive fires', () => {
   it('reopens a historical carried row while preserving its actual lease anchor', async () => {
     const row = db
       .prepare(
-        "SELECT id,resolved_at FROM next_steps WHERE status='carried' AND resolved_at IS NOT NULL ORDER BY id LIMIT 1"
+        "SELECT id,resolved_at FROM next_steps WHERE status='carried' AND julianday(resolved_at) <= julianday('now') ORDER BY id LIMIT 1"
       )
       .get() as { id: number; resolved_at: string };
     expect(row).toBeDefined();
+    // Reopening a future date ends the wait and deliberately resets the anchor to now.
+    expect(Date.parse(row.resolved_at)).toBeLessThanOrEqual(Date.now());
     const result = await rbookNextSteps({
       nextStepAction: 'reopen',
       nextStepIds: [row.id],

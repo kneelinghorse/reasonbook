@@ -2,6 +2,21 @@
 
 All notable changes to Reasonbook (published as `@aquex/cmos-mcp` before 4.0.0) are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.18.1] — 2026-12-12
+
+When you answer one of several drafts, a later decision can no longer quote that
+qualified reply after its turn ends. Your agent can show an unanswered choice again with its exact wording.
+
+### Fixed
+
+- A qualified or late reply can be quoted for a decision only during the turn that received it.
+  Timely plain approvals keep their existing lifetime, including a single yes to several drafts.
+  If you already confirmed a choice, your agent can record the full decision directly without
+  asking you to repeat yourself.
+- Draft reminders tell agents how to show the original choice again, preserving URL queries,
+  backticks and spaces in filenames. Pending drafts stay visible even when the full lookup
+  command would exceed the available space.
+
 ## [4.18.0] — 2026-12-11
 
 Project migration protects staged files and tells you where backups survived an interruption.

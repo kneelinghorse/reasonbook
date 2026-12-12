@@ -2,7 +2,7 @@
 // ABOUTME: Fits complete draft instructions, warnings and reminders into the prompt's UTF-16 budget.
 // ABOUTME: Returns the identities of the drafts and retained lines actually present in that text.
 import type { ReplyClass } from '../tools/rbook/draft-grammar';
-import { DRAFT_QUESTIONS } from '../tools/rbook/draft-question';
+import { DRAFT_QUESTIONS, EXACT_LINE } from '../tools/rbook/draft-question';
 import { draftLabel, type DraftRow } from '../tools/rbook/proposals';
 import { formatCliRemedy } from '../utils/cli-remedy';
 import type { UnkeptNote } from './drafts-unkept-notes';
@@ -74,7 +74,16 @@ function draftEntry(draft: DraftRow, role: Role): Entry {
     return { compact: text, expand: () => text };
   }
   const reminder = role !== 'bound';
-  const ask = reminder ? `${ASK_IF_OPEN} ask once in plain words; a yes approves it.` : '';
+  const approval =
+    role === 'carried'
+      ? 'This reply cannot approve it.'
+      : 'Record unbound approvals without fromDraft.';
+  const decision = `${ASK_IF_OPEN} read drafts list privately. ${approval}`;
+  const ask = !reminder
+    ? ''
+    : draft.kind === 'decision'
+      ? `${decision} If open, ${EXACT_LINE}`
+      : `${ASK_IF_OPEN} ask once in plain words; a yes approves it.`;
   return {
     id: draft.id,
     canSettle: reminder && draft.kind === 'decision',
@@ -88,11 +97,10 @@ function draftEntry(draft: DraftRow, role: Role): Entry {
       const prefix = role === 'bound' && maxExcerpt === 300 ? `Reasonbook draft ${target}:` : head;
       let text = `${prefix} "${excerpt(draft.text, maxExcerpt)}".${KIND_NOTE[draft.kind] ?? ''}${sources}${outside}`;
       if (reminder) {
-        text += `${ASK_IF_OPEN} use drafts list and send only the full text, a blank line and "${DRAFT_QUESTIONS[draft.kind]}"; a yes approves it.`;
         text +=
           draft.kind === 'decision'
-            ? ' If the operator approved it and it is unbound, record it without fromDraft. Never ask them to retype it.'
-            : ' If unbound, show it again with that question. Never ask them to retype it.';
+            ? `${decision} Never ask them to retype. If open, send only full text, a blank line and "${DRAFT_QUESTIONS.decision}" For technical text, ${EXACT_LINE}`
+            : `${ASK_IF_OPEN} use drafts list and send only the full text, a blank line and "${DRAFT_QUESTIONS[draft.kind]}"; a yes approves it. If unbound, show it again with that question. Never ask them to retype it.`;
       }
       return text;
     },
@@ -121,16 +129,21 @@ function instruction(
     return `The operator’s message approves ${targets} together: record each now with rbook_decisions(action="record", fromDraft="P<n>"); several at once read agent-judged.`;
   // A question here is about the drafts (the reply grammar reads other questions as other), so
   // it gets an answer and the line again; the operator's next plain yes approves it.
-  if (reply === 'question')
-    return `Answer the question. Leave ${targets} pending, and end with ${bound.length === 1 ? 'its Would record line' : 'their Would record lines'} again, revised if needed, so the operator's next reply can approve. Never ask them to restate or retype a choice.`;
+  if (reply === 'question') {
+    const lines = bound.length === 1 ? 'its Would record line' : 'their Would record lines';
+    const pending = `Answer the question. Leave ${targets} pending`;
+    return bound.some((draft) => draft.kind === 'decision')
+      ? `${pending}. Read the exact text privately in drafts list and end with ${lines} again, revised if needed. Never use a preview or ask them to retype it.`
+      : `${pending}, and end with ${lines} again, revised if needed, so the operator's next reply can approve. Never ask them to restate or retype a choice.`;
+  }
   const standing = bound.some((draft) => draft.kind !== 'decision')
     ? ' A constraint, rule or profile line needs a plain yes: end your reply with its Would record line again, revised if needed.'
     : '';
   // With only standing lines bound, the server refuses this reply, so no record is offered.
   const record = bound.some((draft) => draft.kind === 'decision')
-    ? `If this message approves ${targets} as drafted, record with fromDraft (agent-judged); if it amends one, record the amended choice without fromDraft; otherwise leave it pending.`
+    ? `If this message approves ${targets} as drafted, use fromDraft only this turn (agent-judged). Record amendments without fromDraft. Otherwise leave it pending.`
     : `Leave ${targets} pending.`;
-  return `${record} Never ask the operator to restate or retype a choice.${standing}`;
+  return `${record} Never ask them to restate or retype a choice.${standing}`;
 }
 
 /** Reserve the small entries before expanding any one excerpt or evidence list. */
@@ -187,7 +200,7 @@ export function renderOffer(
         )
       : '';
   const settleLine = command.startsWith('`')
-    ? `To settle an answered draft, run ${command}. If refused, leave the draft pending until it expires.`
+    ? `If recorded, run ${command}. If refused, leave the draft pending until it expires.`
     : '';
   // Reserve one compact decision with the command so it never describes an omitted entry.
   const settleCost = settleLine.length + 1;

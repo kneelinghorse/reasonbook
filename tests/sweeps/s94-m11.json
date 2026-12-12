@@ -423,8 +423,8 @@
         {
           "id": "current-3",
           "file": "src/tools/rbook/digest-v2.ts",
-          "line": 167,
-          "text": "const short = `Pending drafts: ${drafts.length}. Read them: ${formatCliRemedy('drafts list', target)}.`;",
+          "line": 249,
+          "text": "const short = `${count} Read them: ${formatCliRemedy('drafts list', target)}.`;",
           "occurrence": 1,
           "class": "fixed",
           "reason": "Required formatCliRemedy call at the corrected runtime remedy site."

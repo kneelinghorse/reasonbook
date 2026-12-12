@@ -112,12 +112,20 @@ what it is.
 - A plain decline ("no", "don't record that", "skip it"…): do not record it.
 - No answer: never record it. A draft expires unanswered after 7 days or 3 session starts.
 - When a pending choice still needs an answer, look up its full text privately with
-  `reasonbook drafts list --project-root DIR`. Send the full proposal as written, a blank line, and
-  the question for its kind: “Should I record this decision?”, “Should I record this constraint?”,
-  “Should I make this a standing rule?” or “Should I add this to your operator profile?” Keep
-  identifiers in your own tool calls. The operator's yes approves it. Ask once, and never ask them to
-  name, copy or retype the choice. If the hook cannot link their approval, record the decision they
-  approved directly with its full content, without `fromDraft`.
+  `reasonbook drafts list --project-root DIR`. Never use a preview. Keep identifiers in your own
+  tool calls. Ask once, and never ask them to name, copy or retype the choice.
+  - For ordinary prose, send only the full proposal as written, a blank line and the exact
+    question for its kind. Use “Should I record this decision?”, “Should I record this constraint?”,
+    “Should I make this a standing rule?” or “Should I add this to your operator profile?”
+    The operator's plain yes approves the choice.
+  - For a decision with technical punctuation, ask in plain words and end with a single
+    `Would record:` line containing the complete decision text exactly as written. Preserve the
+    full URL query, backticks and spaces. A plain yes approves the original when the hook reads
+    the text back unchanged and finds one uniquely matching pending decision. Markdown wrappers
+    can change the text. Choices that differ only in case, spacing or final punctuation can
+    match the same line.
+- If the hook cannot link a confirmed decision, record it directly with its full content,
+  without `fromDraft`. Never ask for the same approval again.
 
 **When a recorded decision already answers a pending decision draft**, read the existing
 decision and draft privately. Run the exact settle command a refusal or reminder prints in the
@@ -136,15 +144,17 @@ A draft ends approved (recorded with `fromDraft`), declined, replaced by a revis
 answered, by a record that covered it automatically or by a settle that named it. Only a Would
 record line makes a draft: Reasonbook never detects decision-shaped statements in a reply.
 
-A decision records as `approved` when the operator's plain yes to that draft alone is bound in
-this conversation and the submitted decision text matches the draft exactly. Approving several
-drafts at once, a late yes, any other reply that is not a question, or a change in wording, case,
-word order or punctuation makes it `agent-judged`; the record keeps the operator’s words. A
-question about the draft, or a reply to a later question, records nothing: show the draft again
-and the operator's next answer decides. A bound reply is usable for two hours. A
-late decline persists after its excerpt expires. Every kind needs a session-bound reply to record
-from its draft. If the client cannot bind it, record a decision the operator approved directly
-with its full content.
+Every kind needs a session-bound reply to record from its draft. A timely plain yes can be
+linked to a decision for up to two hours after receipt, even when it approves several drafts.
+Link a nuanced answer or a late yes only during the turn that received it, before the next Stop
+or prompt. A yes is late when the showing is at least two hours old. A late decline persists
+after its excerpt expires.
+
+A decision records as `approved` when the operator's timely plain yes to that draft alone is
+bound in this conversation and the submitted decision text matches the draft exactly. A yes to
+several drafts, a late yes, a nuanced approval or a change in wording, case, word order or
+punctuation makes a linked decision `agent-judged`. A new decision from a draft keeps the
+operator’s words. A question about the draft or a reply to a later question supplies no approval.
 
 Write a one- or two-sentence headline in `content`. Put the reasons and constraints in `context`,
 other options in `alternatives` (an array of strings), effects in `consequences`, and people or agents

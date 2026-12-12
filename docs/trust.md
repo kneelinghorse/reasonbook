@@ -160,12 +160,15 @@ started: with `ps` on macOS, from `/proc` on Linux.
 - **Prompt submit** may add up to 1,500 characters: previews of related past decisions, drafts
   waiting for you, and reminders. Your reply to the drafts the agent showed is your answer: a plain
   “yes” approves them, and you never retype a choice. The hooks can keep up to 1,000 characters of an answer
-  outside the record with two-hour approval validity.
+  outside the record. A timely plain yes can be linked to a decision for up to two hours after you
+  answer, even if you approved several drafts. A nuanced answer or a late yes can be linked only
+  during the turn when you answer. A yes is late if the agent showed the draft at least two hours ago.
   Later binding or session cleanup deletes expired excerpt rows; expiry itself does not erase them.
   Their text can remain in SQLite free pages in the user-only runtime file after row deletion;
   cleanup does not guarantee physical erasure.
-  A decision recorded from the draft carries your words. After two hours the agent shows an
-  unexpired draft again, and your answer approves it. A saved decline remains effective after its words expire. A
+  A new decision recorded from the draft carries your words. If the link is unavailable, the
+  agent records a confirmed decision directly and shows an unexpired draft again only if the
+  choice is still open. A saved decline remains effective after its words expire. A
   busy write keeps an id-only refusal for retry; older binaries see it once saved in the store.
 - **Stop** keeps up to three `Would record:` lines that close a reply, with up to 600 characters
   before them, as drafts. A draft is never a decision until it is recorded.
@@ -204,7 +207,7 @@ tree and why.
 
 ## Turning parts off
 
-- **The hooks in one project:** `npx --prefer-offline -y @aquex/reasonbook@4.18.0 ambient off`, run in that project,
+- **The hooks in one project:** `npx --prefer-offline -y @aquex/reasonbook@4.18.1 ambient off`, run in that project,
   with the version the plugin installed if it differs. The hooks still start and log their use locally, but add
   nothing. The command also updates the Reasonbook line in that project's `AGENTS.md`. `ambient on` turns
   them back on.

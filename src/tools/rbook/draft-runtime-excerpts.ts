@@ -161,6 +161,17 @@ export interface StoredExcerpt {
   readonly late: boolean;
 }
 
+/** Preserve an absent or invalid late flag until the decision reader checks timeliness. */
+export function readRawExcerpt(runtime: DraftRuntime, session: string, draftId: number) {
+  if (!has(runtime, 'excerpts')) return null;
+  const flag = hasLate(runtime.db) ? "CASE WHEN typeof(late) = 'integer' THEN late END" : 'NULL';
+  return runtime.db
+    .prepare(
+      `SELECT message, reply, window_size AS windowSize, at, ${flag} AS late FROM excerpts WHERE session = ? AND draft_id = ?`
+    )
+    .get(session, draftId) as (Omit<StoredExcerpt, 'late'> & { late: number | null }) | undefined;
+}
+
 /** The operator's words for a draft in a session, if younger than the TTL. */
 export function readExcerpt(
   runtime: DraftRuntime,
@@ -170,12 +181,7 @@ export function readExcerpt(
 ): StoredExcerpt | null {
   const missed = missedAnswer(runtime, session, draftId);
   return runtime.db.transaction((): StoredExcerpt | null => {
-    if (!has(runtime, 'excerpts')) return null;
-    const row = runtime.db
-      .prepare(
-        `SELECT message, reply, window_size AS windowSize, at, ${hasLate(runtime.db) ? 'late' : '0'} AS late FROM excerpts WHERE session = ? AND draft_id = ?`
-      )
-      .get(session, draftId) as (Omit<StoredExcerpt, 'late'> & { late: number }) | undefined;
+    const row = readRawExcerpt(runtime, session, draftId);
     if (!row || row.at <= now - EXCERPT_TTL_MS || !usableWords(row.message)) return null;
     if (row.reply !== 'decline' && missed(row.at)) return null;
     if (row.reply === 'standing-setting')

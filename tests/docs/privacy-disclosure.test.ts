@@ -10,6 +10,21 @@ const read = (file: string): string => fs.readFileSync(path.join(ROOT, file), 'u
 const privacy = (): string => read('docs/privacy.md').replace(/\s+/g, ' ');
 
 describe('public privacy disclosure', () => {
+  it.each([
+    'README.md',
+    'SECURITY.md',
+    'docs/privacy.md',
+    'docs/trust.md',
+    'plugins/reasonbook/README.md',
+    'plugins/reasonbook/skills/record-decision/SKILL.md',
+  ])('distinguishes the decision approval window from excerpt storage in %s', (file) => {
+    const text = read(file).replace(/\s+/g, ' ');
+    expect(text).toMatch(/timely plain (?:yes|approval)[^.]{0,100}two hours/i);
+    expect(text).toMatch(
+      /nuanced (?:answer|reply) or a late yes[^.]{0,100}only (?:on|during) the turn/i
+    );
+  });
+
   it('covers collection, use, retention and removal for the local record and optional service', () => {
     const text = privacy();
     for (const section of [

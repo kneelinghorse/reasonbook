@@ -153,7 +153,7 @@ describe('an approval that asks only about something else (#52)', () => {
     // Decision 1901: words that answer the drafts just shown are evidence, so a draft they approve
     // records through the MCP dispatch as the agent's judgment; nobody retypes the choice.
     expect(offer).toContain(
-      'If this message approves P1, P2 as drafted, record with fromDraft (agent-judged)'
+      'If this message approves P1, P2 as drafted, use fromDraft only this turn (agent-judged)'
     );
     expect(offer).not.toContain('rbook_decisions(action="record"');
     expect(excerpt(1)).toMatchObject({ reply: 'other', message: RENAME_ASIDE });
@@ -261,6 +261,7 @@ describe('the offer stays whole where it matters (critic B, round 1; verifier B,
     const offer = await say('let me think about these');
     expect(offer.length).toBeLessThanOrEqual(1_000);
     expect(offer.startsWith('If this message approves P1, P2, P3 as drafted')).toBe(true);
+    expect(offer).toContain('use fromDraft only this turn');
     for (const label of ['P1 (decision)', 'P2 (decision)', 'P3 (constraint)'])
       expect(offer.toLowerCase()).toContain(`draft ${label.toLowerCase()}:`);
     expect(offer).toContain('It is recorded as a constraint, and only on the operator’s approval.');
@@ -342,6 +343,9 @@ describe('the failure cases (the design, m03)', () => {
     // The offer still names P1 so the agent shows it again, but the operator's words answered the
     // branch question, so P1 gets no evidence and cannot be recorded on them (critic round 2).
     expect(offer).toMatch(/P1 \(decision\) was shown before your last reply/);
+    expect(offer).toContain('This reply cannot approve it.');
+    expect(offer).toContain('Would record: <exact text>');
+    expect(offer).not.toContain('fromDraft');
     expect(offer).toContain('Unless a recorded decision already answers it,');
     expect(offer).toContain('drafts settle --draft P<n> --decision N');
     expect(excerpt(1)).toBeNull();

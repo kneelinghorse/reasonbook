@@ -68,7 +68,7 @@ profile drafts; pending, declined and expired drafts remain stored, as do approv
 until the record is removed. Expiry changes whether a draft can be used, not whether it is stored.
 These excerpts can travel in whole-store dashboard uploads and initial shared copies. Later
 shared-record exchanges exclude proposals, but include approval words copied into a decision.
-Those words follow the decision's retention, not the runtime excerpt's two-hour validity.
+Those words stay with the decision even after the local excerpt expires.
 The operator profile file itself stays outside project uploads; hooks can add its text to the AI
 client's context in later projects. Client and model-provider retention follows their own policies.
 
@@ -79,8 +79,10 @@ client's context in later projects. Client and model-provider retention follows 
 - The usage log keeps its three newest months.
 - A session's Git note is deleted when the session-end hook completes; otherwise it remains until
   you delete it.
-- Your message after a draft is valid for approval binding for two hours. Validity expiry is not
-  immediate physical erasure: later binding operations or session cleanup delete the excerpt rows.
+- A timely plain yes can be linked to a decision for up to two hours after you answer. A nuanced
+  answer or a late yes can be linked only during the turn when you answer. The local excerpt
+  can outlast that turn. Validity expiry is not immediate physical erasure. Later binding
+  operations or session cleanup delete the excerpt rows.
   Their text can remain in SQLite free pages in the user-only runtime file after row deletion;
   cleanup does not guarantee physical erasure. Without cleanup, the rows can remain until you
   delete the runtime store. Approval words already

@@ -88,15 +88,19 @@ hook environment stops those automatic exchanges.
 | Hook          | What it does                                                                                                                                                                  |
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Session start | Adds a digest of the project's record, your operator profile and the drafts waiting for you; in a Git repository, notes the commit and the changed file names for session end |
-| Prompt submit | May add previews of related decisions and drafts; keeps your next message with two-hour approval validity; later binding or session cleanup deletes its row                   |
+| Prompt submit | May add previews of related decisions and drafts. Keeps your reply to a draft until later binding or session cleanup deletes its row.                                         |
 | Stop          | Keeps up to three closing `Would record:` lines and preceding assistant excerpts as drafts before approval; expiry does not delete stored drafts                              |
 | Pre-compact   | Adds nothing; the next session start adds the digest again                                                                                                                    |
 | Session end   | Closes the sessions the conversation opened                                                                                                                                   |
 
+A timely plain yes can be linked to a decision for up to two hours after you answer. A nuanced
+answer or a late yes can be linked only during the turn when you answer. The local excerpt can
+outlast that turn.
+
 Deleting an excerpt row can leave its text in SQLite free pages in the user-only runtime file.
 This cleanup does not guarantee physical erasure.
 
-To turn the hooks off in one project, run `npx --prefer-offline -y @aquex/reasonbook@4.18.0 ambient off` in that
+To turn the hooks off in one project, run `npx --prefer-offline -y @aquex/reasonbook@4.18.1 ambient off` in that
 project, with the version this plugin installed; `ambient on` turns them back on. To turn everything
 off, disable or uninstall the plugin.
 

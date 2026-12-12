@@ -427,7 +427,7 @@ describe('the offer rides on the operator’s next messages', () => {
     // Decision 1901: words that do not approve P1 leave it pending, and the offer never has the
     // agent ask the operator to name or retype the choice.
     expect(first).toContain(
-      'otherwise leave it pending. Never ask the operator to restate or retype a choice.'
+      'Otherwise leave it pending. Never ask them to restate or retype a choice.'
     );
     expect(first).not.toContain('fromDraft="P1"');
     expect(context(await prompt('s-one', 'Now the import command, same idea'))).toContain(
@@ -548,8 +548,9 @@ describe('the offer rides on the operator’s next messages', () => {
     const nuance = context(await prompt('s-two', 'yes, but run it at two in the morning'));
     // Decision 1901: an amendment is recorded as amended, without fromDraft, never as the draft.
     expect(nuance).toContain(
-      'If this message approves P3 as drafted, record with fromDraft (agent-judged); if it amends one, record the amended choice without fromDraft'
+      'If this message approves P3 as drafted, use fromDraft only this turn'
     );
+    expect(nuance).toContain('Record amendments without fromDraft');
     expect(nuance).not.toContain('rbook_decisions(action="record"');
   });
 

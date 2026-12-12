@@ -115,8 +115,8 @@
         {
           "id": "current-1",
           "file": "src/tools/rbook/rbook-decisions-record.ts",
-          "line": 244,
-          "text": "const caller = resolveCallerSession(client, { open: true });",
+          "line": 268,
+          "text": "caller = resolveCallerSession(client, { open: true });",
           "occurrence": 1,
           "class": "fixed",
           "reason": "Required caller/explicit-scope syntax; runtime ownership remains covered by implicit-sessions tests."
