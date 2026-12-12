@@ -2,6 +2,29 @@
 
 All notable changes to Reasonbook (published as `@aquex/cmos-mcp` before 4.0.0) are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.18.0] — 2026-12-11
+
+Project migration protects staged files and tells you where backups survived an interruption.
+Mission replies count the whole queue, and Dashboard status shows how to retry a refused upload.
+
+### Fixed
+
+- On Unix, migration commands for the same project or shared config coordinate across path aliases
+  and shell environments under the same OS account. Recovery keeps the original folder spelling,
+  preserves later ignore edits, and names surviving backups. It leaves occupied rollback paths intact.
+- Migration keeps effective read-only ignore files and restores database and backup protection when
+  a later negation could expose those files.
+- Ambiguous Git paths leave the staged index intact. A retry removes an old staged entry only when
+  the intended target has the matching content and mode. If a possible submodule sits under the
+  old record path, migration refuses before moving the store. The receipt names pending Git work.
+- Mission status and review count all queued missions in scope. Review labels fallback counts as
+  sampled. The next-step tool description states the existing 500-code-point limit for completing
+  or dropping a step.
+- When a project-key close cannot find its saved ID in the confirmed owner's verified listing,
+  `rbook_status` explains how to check for that ID in the Dashboard, use Un-archive if the record
+  is archived, and close again with the same key. Authentication refusals retain reissue guidance
+  for long project paths.
+
 ## [4.17.0] — 2026-12-05
 
 Prompt recall uses the text you sent and shows fewer decisions between turns.

@@ -89,6 +89,16 @@ export function git(
 export const nulPaths = (out: string): string[] =>
   Buffer.from(out, 'latin1').toString('utf8').split('\0').filter(Boolean);
 
+/** rev-parse emits one LF delimiter. Spaces, tabs, and other newlines belong to the path. */
+function gitPathLine(output: string): string {
+  if (!output.endsWith('\n')) throw new Error('Git returned an unterminated path.');
+  const raw = output.slice(0, -1);
+  const decoded = Buffer.from(raw, 'latin1').toString('utf8');
+  if (Buffer.from(decoded).toString('latin1') !== raw)
+    throw new Error('Git returned a path that is not valid UTF-8.');
+  return decoded;
+}
+
 export interface GitContext {
   /** The work tree's top level, as git names it. */
   readonly top: string;
@@ -131,14 +141,8 @@ export function gitContext(root: string, env: NodeJS.ProcessEnv): GitContext | n
     );
   }
   if (inside.stdout.trim() !== 'true') return null;
-  const top = Buffer.from(
-    git(root, ['rev-parse', '--show-toplevel'], environment).trim(),
-    'latin1'
-  ).toString('utf8');
-  const prefix = Buffer.from(
-    git(root, ['rev-parse', '--show-prefix'], environment).trim(),
-    'latin1'
-  ).toString('utf8');
+  const top = gitPathLine(git(root, ['rev-parse', '--show-toplevel'], environment));
+  const prefix = gitPathLine(git(root, ['rev-parse', '--show-prefix'], environment));
   const ignorecase =
     git(top, ['config', '--bool', '--get', 'core.ignorecase'], environment, undefined, [0, 1])
       .trim()
@@ -162,10 +166,7 @@ export function folderOnDisk(root: string): string {
 export function gitPath(context: GitContext, name: string): string {
   return path.resolve(
     context.top,
-    Buffer.from(
-      git(context.top, ['rev-parse', '--git-path', name], context.env).trim(),
-      'latin1'
-    ).toString('utf8')
+    gitPathLine(git(context.top, ['rev-parse', '--git-path', name], context.env))
   );
 }
 

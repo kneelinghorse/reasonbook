@@ -19,12 +19,14 @@
  */
 
 import { spawnSync } from 'child_process';
+import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import Database from 'better-sqlite3';
 import { LEGACY, resolveRecordPaths } from '../dist/intelligence/legacy-compat';
 import { connectStdioServer, textOf } from '../tests/e2e/stdio-harness';
+import { migrationAccountHomePreload } from '../tests/helpers/migration-account-home';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DIST_SERVER = path.join(REPO_ROOT, 'dist', 'index.js');
@@ -2565,6 +2567,132 @@ async function main(): Promise<void> {
       JSON.stringify(fixData?.countsByGroup)
     );
 
+    // s116-m03: count the six Queued rows in the resolved sprint plus its one unscheduled row.
+    // A neighbouring Planned sprint's Queued row and this sprint's Blocked row are outside that set.
+    const queueRoot = mkTmp('rbook-verify-queue-total-');
+    await h.callOk('rbook_project', {
+      action: 'init',
+      projectRoot: queueRoot,
+      projectName: 'Queue totals',
+      projectType: 'build',
+    });
+    const queueDb = new Database(path.join(queueRoot, 'rbook', 'db', 'rbook.sqlite'));
+    try {
+      queueDb.exec(`
+        INSERT INTO sprints (id, title, status) VALUES
+          ('sprint-1', 'Queue fixture', 'Active'), ('sprint-2', 'Adjacent fixture', 'Planned');
+        INSERT INTO missions (id, sprint_id, name, status) VALUES
+          ('q-m01', 'sprint-1', 'Needs m03', 'Queued'),
+          ('q-m02', 'sprint-1', 'Second', 'Queued'),
+          ('q-m03', 'sprint-1', 'Prerequisite', 'Queued'),
+          ('q-m04', 'sprint-1', 'Fourth', 'Queued'),
+          ('q-m05', 'sprint-1', 'Fifth', 'Queued'),
+          ('q-m06', 'sprint-1', 'Sixth', 'Queued'),
+          ('unscheduled', NULL, 'No sprint', 'Queued'),
+          ('q-blocked', 'sprint-1', 'Blocked', 'Blocked'),
+          ('outside', 'sprint-2', 'Other sprint', 'Queued');
+        INSERT INTO mission_dependencies (from_id, to_id, type) VALUES
+          ('q-m01', 'q-m03', 'Requires');
+      `);
+    } finally {
+      queueDb.close();
+    }
+    for (const queuedLimit of [undefined, 1] as const) {
+      const status = await h.callOk('rbook_mission', {
+        action: 'status',
+        projectRoot: queueRoot,
+        ...(queuedLimit === undefined ? {} : { queuedLimit }),
+      });
+      const data = h.dataOf(status) as {
+        queued: Array<{ id: string }>;
+        summary: { queuedCount: number; nextAction: string };
+      };
+      const ids = data.queued.map((row) => row.id);
+      check(
+        `s116-m03: dist mission status counts seven and displays ${queuedLimit ?? 5} queued rows`,
+        data.summary.queuedCount === 7 &&
+          textOf(status).includes('Queued: 7') &&
+          ids.join(' ') ===
+            ['q-m02', 'q-m03', 'q-m01', 'q-m04', 'q-m05'].slice(0, queuedLimit ?? 5).join(' ') &&
+          data.summary.nextAction.includes('Promote and start q-m02'),
+        JSON.stringify({ ids, summary: data.summary })
+      );
+    }
+    const queueReview = await h.callOk('rbook_review', { projectRoot: queueRoot });
+    const queueDigest = h.dataOf(queueReview) as {
+      workQueue: { queued: { count: number; top: Array<{ id: string }> } };
+      digestSizeBytes: number;
+    };
+    check(
+      's116-m03: dist review counts seven, preserves its top three and keeps digest-v2 text',
+      queueDigest.workQueue.queued.count === 7 &&
+        queueDigest.workQueue.queued.top.map((row) => row.id).join(' ') === 'q-m02 q-m03 q-m01' &&
+        queueDigest.digestSizeBytes <= 4096 &&
+        textOf(queueReview).includes('Open work:') &&
+        textOf(queueReview).includes('[Queued] Second') &&
+        textOf(queueReview).includes('Full decisions:'),
+      JSON.stringify(queueDigest.workQueue.queued)
+    );
+
+    const reasonDescription = (propertiesOf('rbook_context').reason as { description?: string })
+      ?.description;
+    check(
+      's116-m03: dist tools/list describes the 500-code-point complete/drop reason limit',
+      typeof reasonDescription === 'string' &&
+        /complete\/drop.*500 code points/.test(reasonDescription),
+      reasonDescription
+    );
+    const content = 'Verify the complete/drop reason boundary.';
+    await h.callOk('rbook_session', {
+      action: 'capture',
+      category: 'next-step',
+      content,
+      projectRoot: queueRoot,
+    });
+    const nextSteps = { action: 'next_steps', projectRoot: queueRoot };
+    const queueSteps = h.dataOf(
+      await h.callOk('rbook_context', { ...nextSteps, nextStepAction: 'list' })
+    ) as { items: Array<{ id: number; content: string }> };
+    const step = queueSteps.items.find((row) => row.content === content);
+    if (!step) throw new Error('s116-m03: next-step capture did not create the reason fixture.');
+    const selection = { ...nextSteps, nextStepIds: [step.id] };
+    const showStep = async () =>
+      (
+        h.dataOf(await h.callOk('rbook_context', { ...selection, nextStepAction: 'show' })) as {
+          items: Array<{ reason: string; status: string }>;
+        }
+      ).items[0];
+    const priorStep = await showStep();
+    const maxReason = '🧭'.repeat(500);
+    const tooLong = await h.callTool('rbook_context', {
+      ...selection,
+      nextStepAction: 'drop',
+      reason: maxReason + '🧭',
+    });
+    const refusedReason = tooLong.structuredContent as {
+      error?: { code?: string; field?: string };
+    };
+    check(
+      's116-m03: dist drop refuses 501 code points and preserves its pending row',
+      tooLong.isError === true &&
+        refusedReason.error?.code === 'INVALID_PARAMETER' &&
+        refusedReason.error.field === 'reason' &&
+        priorStep?.status === 'pending' &&
+        JSON.stringify(await showStep()) === JSON.stringify(priorStep),
+      textOf(tooLong).slice(0, 300)
+    );
+    await h.callOk('rbook_context', {
+      ...selection,
+      nextStepAction: 'complete',
+      reason: maxReason,
+    });
+    const acceptedReason = await showStep();
+    check(
+      's116-m03: dist complete accepts and returns all 500 supplementary code points',
+      acceptedReason?.status === 'completed' && acceptedReason.reason === maxReason,
+      `status=${acceptedReason?.status}`
+    );
+
     // s107-m03: the built doctor, run once with HOME at an empty fixture, catches module-level
     // effects a unit test cannot: it must load, find nothing to fix and write nothing under HOME.
     // --offline, because a child process is outside jest's network guard.
@@ -2610,6 +2738,28 @@ async function main(): Promise<void> {
     );
     seed.pragma('journal_mode = WAL');
     seed.close();
+    const migrationAccount = mkTmp('rbook-verify-migrate-account-');
+    const migrationPreload = path.join(migrationAccount, 'account-home.cjs');
+    fs.writeFileSync(migrationPreload, migrationAccountHomePreload(migrationAccount));
+    const migrationBin = ['--require', migrationPreload, path.join(REPO_ROOT, 'dist', 'bin.js')];
+    const indexFixtureDb = path.join(migrationAccount, 'index-fixture.sqlite');
+    fs.copyFileSync(legacyDb, indexFixtureDb);
+    const indexProcessPreload = path.join(migrationAccount, 'index-process-fixture.cjs');
+    // The new index checks must run even when a different chat has its old-runtime test open.
+    // Restrict this test's process listing to its own checkout. Git and open-file checks run as usual.
+    fs.writeFileSync(
+      indexProcessPreload,
+      `const child = require('node:child_process');
+const spawnSync = child.spawnSync;
+child.spawnSync = (command, args, options) => {
+  const result = spawnSync(command, args, options);
+  return command === 'ps' && Array.isArray(args) && args.includes('pid=,args=') &&
+    result.status === 0 && typeof result.stdout === 'string'
+    ? { ...result, stdout: result.stdout.split('\\n').filter((line) => line.includes(process.cwd())).join('\\n') }
+    : result;
+};\n`
+    );
+    const indexMigrationBin = ['--require', indexProcessPreload, ...migrationBin];
     const migrateEnv = {
       HOME: mkTmp('rbook-verify-migrate-home-'),
       PATH: process.env.PATH ?? '',
@@ -2617,7 +2767,7 @@ async function main(): Promise<void> {
       TMPDIR: os.tmpdir(),
     };
     const built = (args: string[]) =>
-      spawnSync(process.execPath, [path.join(REPO_ROOT, 'dist', 'bin.js'), ...args], {
+      spawnSync(process.execPath, [...migrationBin, ...args], {
         cwd: legacyRoot,
         encoding: 'utf8',
         env: migrateEnv,
@@ -2627,7 +2777,8 @@ async function main(): Promise<void> {
       try {
         return JSON.parse(stdout) as {
           success?: boolean;
-          data?: { dryRun?: boolean; moved?: boolean; blocked?: string[] };
+          data?: { dryRun?: boolean; moved?: boolean; blocked?: string[]; left?: string[] };
+          error?: { message?: string };
         };
       } catch {
         return {};
@@ -2672,39 +2823,58 @@ async function main(): Promise<void> {
       GIT_COMMITTER_NAME: 'verify',
       GIT_COMMITTER_EMAIL: 'verify@example.com',
     };
-    const gitProject = (name: string) => {
-      const root = mkTmp(name);
-      const git = (args: string[]) =>
+    const gitProject = (name: string, copiedIndexFixture = false, prefix = '') => {
+      const top = mkTmp(name);
+      const root = path.join(top, prefix);
+      const git = (args: string[], input?: string) =>
         spawnSync('git', ['-c', 'core.quotePath=false', ...args], {
-          cwd: root,
+          cwd: top,
           encoding: 'utf8',
           env: gitEnv,
+          input,
         });
-      git(['init', '-q', '-b', 'main']);
+      const gitOut = (args: string[], input?: string): string => {
+        const result = git(args, input);
+        if (result.status !== 0)
+          throw new Error(`git ${args.join(' ')} failed: ${result.stderr || result.error}`);
+        return result.stdout;
+      };
+      gitOut(['init', '-q', '-b', 'main']);
       const store = path.join(root, LEGACY.recordDirectory, 'db', LEGACY.databaseFile);
       fs.mkdirSync(path.join(root, LEGACY.recordDirectory, 'jobs'), { recursive: true });
       fs.mkdirSync(path.dirname(store), { recursive: true });
-      const db = new Database(store);
-      db.exec(
-        "CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT); INSERT INTO metadata VALUES ('project_id', 'verify-migrate-git');"
-      );
-      db.close();
+      if (copiedIndexFixture) fs.copyFileSync(indexFixtureDb, store);
+      else {
+        const db = new Database(store);
+        db.exec(
+          "CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT); INSERT INTO metadata VALUES ('project_id', 'verify-migrate-git');"
+        );
+        db.close();
+      }
       fs.writeFileSync(
         path.join(root, '.gitignore'),
         `${LEGACY.recordDirectory}/jobs/\n${LEGACY.recordDirectory}/db/\n`
       );
       fs.writeFileSync(path.join(root, LEGACY.recordDirectory, 'jobs', 'cv.pdf'), 'cv\n');
       fs.writeFileSync(path.join(root, LEGACY.recordDirectory, 'notes.md'), 'notes\n');
-      git(['add', '.gitignore', `${LEGACY.recordDirectory}/notes.md`]);
-      git(['commit', '-q', '-m', 'base']);
+      gitOut([
+        'add',
+        path.posix.join(prefix, '.gitignore'),
+        path.posix.join(prefix, LEGACY.recordDirectory, 'notes.md'),
+      ]);
+      gitOut(['commit', '-q', '-m', 'base']);
       const run = (args: string[]) =>
-        spawnSync(process.execPath, [path.join(REPO_ROOT, 'dist', 'bin.js'), ...args], {
-          cwd: root,
-          encoding: 'utf8',
-          env: gitEnv,
-          timeout: 120_000,
-        });
-      return { root, git, run };
+        spawnSync(
+          process.execPath,
+          [...(copiedIndexFixture ? indexMigrationBin : migrationBin), ...args],
+          {
+            cwd: root,
+            encoding: 'utf8',
+            env: gitEnv,
+            timeout: 120_000,
+          }
+        );
+      return { top, root, git, gitOut, run };
     };
     const moved = gitProject('rbook-verify-migrate-git-');
     const gitPreview = parsed(moved.run(['migrate', '--project', moved.root]).stdout) as {
@@ -2774,6 +2944,400 @@ async function main(): Promise<void> {
           (reason.includes("changes git's answers") && reason.includes('exposed: keep.bak'))),
       `blocked: ${JSON.stringify(checkPreview.data?.blocked)}; ${reason.slice(0, 300)}`
     );
+
+    const interrupted = gitProject('rbook-verify-interrupted-migrate-');
+    const source = path.join(interrupted.root, LEGACY.recordDirectory);
+    const destination = path.join(interrupted.root, 'rbook');
+    const backupRelative = path.join('db', 'snapshots', 'pre-migrate-interrupted.sqlite');
+    const exclude = path.join(source, 'own.ignore');
+    fs.writeFileSync(exclude, '*.bak\n');
+    fs.writeFileSync(path.join(interrupted.root, 'keep.bak'), 'k\n');
+    interrupted.git(['config', 'core.excludesFile', exclude]);
+    const rootIgnore = path.join(interrupted.root, '.gitignore');
+    fs.appendFileSync(rootIgnore, '/rbook/jobs/\n/rbook/db/\n');
+    const originalIgnore = 'db/*.sqlite\n';
+    const interruptedIgnore = `${originalIgnore}db/snapshots/pre-migrate-*.sqlite\n`;
+    fs.writeFileSync(path.join(source, '.gitignore'), `${interruptedIgnore}owner/\n`);
+    fs.mkdirSync(path.dirname(path.join(source, backupRelative)), { recursive: true });
+    fs.copyFileSync(
+      path.join(source, 'db', LEGACY.databaseFile),
+      path.join(source, backupRelative)
+    );
+    fs.renameSync(source, destination);
+    fs.renameSync(
+      path.join(destination, 'db', LEGACY.databaseFile),
+      path.join(destination, 'db', 'rbook.sqlite')
+    );
+    fs.mkdirSync(path.join(interrupted.root, '.rbook-migration.lock'));
+    fs.writeFileSync(
+      path.join(interrupted.root, '.rbook-migration.json'),
+      JSON.stringify({
+        pid: 2147483647,
+        source,
+        destination,
+        originalIgnore,
+        ignoreMode: 0o644,
+        writtenIgnoreSha256: createHash('sha256').update(interruptedIgnore).digest('hex'),
+        backup: path.join(destination, backupRelative),
+        journalMode: 'delete',
+        phase: 'database',
+      })
+    );
+    const interruptedRefusal = interrupted.run([
+      'migrate',
+      '--apply',
+      '--project',
+      interrupted.root,
+    ]);
+    const interruptedReason =
+      (parsed(interruptedRefusal.stdout) as { error?: { message?: string } }).error?.message ?? '';
+    check(
+      's116-m01: dist migrate reports both backups, the preserved ignore and matching twins on refusal',
+      interruptedRefusal.status === 1 &&
+        interruptedReason.includes(
+          `The interrupted move left a backup, ${path.join(source, backupRelative)}`
+        ) &&
+        interruptedReason.includes('The attempt left a backup, ') &&
+        interruptedReason.includes(`${path.join(source, '.gitignore')} changed during the move`) &&
+        interruptedReason.includes(`${rootIgnore} has matching rbook/ lines`) &&
+        interruptedReason.includes('they may have already been present.'),
+      interruptedReason || interruptedRefusal.stderr
+    );
+    interrupted.git(['config', '--unset', 'core.excludesFile']);
+    const interruptedRetry = interrupted.run(['migrate', '--apply', '--project', interrupted.root]);
+    check(
+      's116-m01: dist migrate can retry a refusal and both backups move with the original record',
+      interruptedRetry.status === 0 &&
+        parsed(interruptedRetry.stdout).data?.moved === true &&
+        fs.existsSync(path.join(destination, backupRelative)) &&
+        fs.readdirSync(path.join(destination, 'db', 'snapshots')).length === 3 &&
+        fs.readFileSync(path.join(destination, '.gitignore'), 'utf8').includes('owner/'),
+      interruptedRetry.stdout || interruptedRetry.stderr
+    );
+
+    // s116-m02: exercise compiled apply and the pending marker with real Git and copied SQLite.
+    // These fixtures have no old-runtime skip branch. Any setup failure is a failed gate.
+    const oldFolder = LEGACY.recordDirectory;
+    const oldNote = `${oldFolder}/notes.md`;
+    const oldStore = `${oldFolder}/db/${LEGACY.databaseFile}`;
+    const newStore = 'rbook/db/rbook.sqlite';
+    const newNote = 'rbook/notes.md';
+    const intendedRootIgnore = `${oldFolder}/jobs/\n/rbook/jobs/\n${oldFolder}/db/\n/rbook/db/\n`;
+    const hashFile = (file: string) =>
+      createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    type GitFixture = ReturnType<typeof gitProject>;
+    const staged = (fixture: GitFixture) => fixture.gitOut(['ls-files', '--stage', '-z']);
+    const digest = (fixture: GitFixture) => hashFile(path.join(fixture.top, '.git/index'));
+    const indexReceipt = (fixture: GitFixture) => ({
+      raw: digest(fixture),
+      tuples: staged(fixture),
+    });
+    const unchanged = (before: ReturnType<typeof indexReceipt>, fixture: GitFixture) =>
+      digest(fixture) === before.raw && staged(fixture) === before.tuples;
+    const tuple = (fixture: GitFixture, file: string): string =>
+      staged(fixture)
+        .split('\0')
+        .find((line) => line.endsWith(`\t${file}`))
+        ?.split('\t')[0] ?? '';
+    const stage = (fixture: GitFixture, file: string, value: string) => {
+      const [mode, oid, stageNumber] = value.split(' ');
+      if (!mode || !oid || stageNumber !== '0')
+        throw new Error(`Invalid fixture tuple for ${file}`);
+      fixture.gitOut(['update-index', '--add', '--cacheinfo', `${mode},${oid},${file}`]);
+    };
+    const apply = (fixture: GitFixture) => {
+      const result = fixture.run(['migrate', '--apply', '--project', fixture.root]);
+      const answer = parsed(result.stdout);
+      return { ...result, ...answer, left: (answer.data?.left ?? []).join('\n') };
+    };
+    const marker = (fixture: GitFixture) =>
+      path.join(fixture.root, '.rbook-migration-pending.json');
+    const waitsOnIndex = (fixture: GitFixture) =>
+      fs.existsSync(marker(fixture)) &&
+      JSON.parse(fs.readFileSync(marker(fixture), 'utf8')).steps?.includes('the git index') ===
+        true;
+    const opensCopiedStore = (fixture: GitFixture) => {
+      const file = path.join(fixture.root, newStore);
+      if (!fs.existsSync(file)) return false;
+      const db = new Database(file, { readonly: true, fileMustExist: true });
+      try {
+        return (
+          db.pragma('quick_check', { simple: true }) === 'ok' &&
+          db.prepare("SELECT value FROM metadata WHERE key='project_id'").pluck().get() ===
+            'verify-migrate'
+        );
+      } finally {
+        db.close();
+      }
+    };
+
+    const exactIndex = gitProject('rbook-verify-exact-index-', true);
+    fs.chmodSync(path.join(exactIndex.root, oldNote), 0o755);
+    fs.writeFileSync(path.join(exactIndex.root, oldFolder, '.gitignore'), 'notes-local/\n');
+    exactIndex.gitOut(['add', '--', oldNote, `${oldFolder}/.gitignore`]);
+    exactIndex.gitOut(['update-index', '--chmod=+x', '--', oldNote]);
+    exactIndex.gitOut(['add', '-f', '--', oldStore]);
+    const noteTuple = tuple(exactIndex, oldNote);
+    const storeTuple = tuple(exactIndex, oldStore);
+    fs.writeFileSync(path.join(exactIndex.root, oldNote), 'unstaged owner edit\n');
+    const exact = apply(exactIndex);
+    check(
+      's116-m02: dist migrate stages the exact note and database tuples and intended ignore edits',
+      exact.status === 0 &&
+        exact.data?.moved === true &&
+        noteTuple.startsWith('100755 ') &&
+        tuple(exactIndex, newNote) === noteTuple &&
+        tuple(exactIndex, newStore) === storeTuple &&
+        !tuple(exactIndex, oldNote) &&
+        !tuple(exactIndex, oldStore) &&
+        exactIndex.gitOut(['show', ':rbook/.gitignore']) ===
+          'notes-local/\ndb/*.sqlite\ndb/*.sqlite-wal\ndb/*.sqlite-shm\ndb/snapshots/pre-migrate-*.sqlite\ndb/snapshots/\n' &&
+        exactIndex.gitOut(['show', ':.gitignore']) === intendedRootIgnore &&
+        fs.readFileSync(path.join(exactIndex.root, newNote), 'utf8') === 'unstaged owner edit\n' &&
+        opensCopiedStore(exactIndex) &&
+        !fs.existsSync(marker(exactIndex)),
+      exact.stdout || exact.stderr
+    );
+
+    // A prior apply committed the filesystem and its target tuple but kept the same old staged row.
+    stage(exactIndex, oldNote, noteTuple);
+    fs.writeFileSync(
+      marker(exactIndex),
+      JSON.stringify({ folder: oldFolder, steps: ['the git index'], remaining: 'the git index' })
+    );
+    const exactRetry = apply(exactIndex);
+    check(
+      's116-m02: dist migrate retry removes the duplicate old tuple only when the target matches',
+      exactRetry.status === 0 &&
+        exactRetry.data?.moved === false &&
+        !tuple(exactIndex, oldNote) &&
+        tuple(exactIndex, newNote) === noteTuple &&
+        tuple(exactIndex, newStore) === storeTuple &&
+        opensCopiedStore(exactIndex) &&
+        !fs.existsSync(marker(exactIndex)),
+      exactRetry.stdout || exactRetry.stderr
+    );
+
+    const ambiguousIndex = gitProject('rbook-verify-ambiguous-index-', true);
+    ambiguousIndex.gitOut(['config', 'core.ignorecase', 'true']);
+    const aliasNote = `${oldFolder.toUpperCase()}/alias-note.md`;
+    const ambiguousNoteTuple = tuple(ambiguousIndex, oldNote);
+    fs.writeFileSync(path.join(ambiguousIndex.root, oldFolder, 'alias-note.md'), 'notes\n');
+    // Add a byte-distinct index spelling directly. A case-folding disk would collapse commands
+    // that add paths through the working tree before the product could see that there were two.
+    stage(ambiguousIndex, aliasNote, ambiguousNoteTuple);
+    const ambiguousBefore = indexReceipt(ambiguousIndex);
+    const ambiguous = apply(ambiguousIndex);
+    check(
+      's116-m02: dist migrate moves the store while an ambiguous index waits byte-for-byte',
+      ambiguous.status === 0 &&
+        ambiguous.data?.moved === true &&
+        waitsOnIndex(ambiguousIndex) &&
+        ambiguousBefore.tuples.includes(`\t${aliasNote}\0`) &&
+        unchanged(ambiguousBefore, ambiguousIndex) &&
+        ambiguous.left.includes(aliasNote) &&
+        ambiguous.left.includes('git add -A') &&
+        ambiguous.left.includes('git commit -a') &&
+        opensCopiedStore(ambiguousIndex),
+      `index unchanged=${unchanged(ambiguousBefore, ambiguousIndex)}; ${ambiguous.stdout || ambiguous.stderr}`
+    );
+    // Explicitly keep both staged blobs at the intended new names before rerunning apply.
+    ambiguousIndex.gitOut([
+      '-c',
+      'core.ignorecase=false',
+      'update-index',
+      '--force-remove',
+      '--',
+      oldNote,
+      aliasNote,
+    ]);
+    stage(ambiguousIndex, newNote, ambiguousNoteTuple);
+    stage(ambiguousIndex, 'rbook/alias-note.md', ambiguousNoteTuple);
+    ambiguousIndex.gitOut(['add', '--', '.gitignore']);
+    const manualIndex = indexReceipt(ambiguousIndex);
+    const manualRetry = apply(ambiguousIndex);
+    check(
+      's116-m02: dist migrate clears the pending marker after exact manual reconciliation',
+      manualRetry.status === 0 &&
+        manualRetry.data?.moved === false &&
+        unchanged(manualIndex, ambiguousIndex) &&
+        fs.readFileSync(path.join(ambiguousIndex.root, 'rbook/alias-note.md'), 'utf8') ===
+          'notes\n' &&
+        !fs.existsSync(marker(ambiguousIndex)),
+      manualRetry.stdout || manualRetry.stderr
+    );
+
+    const unrelated = gitProject('rbook-verify-unrelated-index-', true);
+    const unrelatedPath = 'rbook/unrelated.md';
+    const unrelatedBlob = unrelated
+      .gitOut(['hash-object', '-w', '--stdin'], 'unrelated target\n')
+      .trim();
+    stage(unrelated, unrelatedPath, `100644 ${unrelatedBlob} 0`);
+    unrelated.gitOut(['rm', '--cached', '--', oldNote]);
+    fs.writeFileSync(path.join(unrelated.root, '.gitignore'), intendedRootIgnore);
+    unrelated.gitOut(['add', '--', '.gitignore']);
+    const unrelatedBefore = indexReceipt(unrelated);
+    const unrelatedMove = apply(unrelated);
+    check(
+      's116-m02: dist migrate preserves a target entry staged before a fresh move',
+      unrelatedMove.status === 0 &&
+        unrelatedMove.data?.moved === true &&
+        waitsOnIndex(unrelated) &&
+        unrelatedMove.left.includes(unrelatedPath) &&
+        unchanged(unrelatedBefore, unrelated),
+      unrelatedMove.stdout || unrelatedMove.stderr
+    );
+    const unrelatedRetry = apply(unrelated);
+    check(
+      's116-m02: dist migrate retry reports zero old tracked paths without claiming a staged rename',
+      unrelatedRetry.status === 0 &&
+        unrelatedRetry.data?.moved === false &&
+        /no tracked old paths to rewrite/i.test(unrelatedRetry.left) &&
+        !/records the move as renames/i.test(unrelatedRetry.left) &&
+        unchanged(unrelatedBefore, unrelated) &&
+        opensCopiedStore(unrelated) &&
+        !fs.existsSync(marker(unrelated)),
+      unrelatedRetry.stdout || unrelatedRetry.stderr
+    );
+
+    const protectedIndex = gitProject('rbook-verify-protected-index-', true);
+    protectedIndex.gitOut(['config', 'core.protectNTFS', 'false']);
+    const protectedOld = `${oldFolder}/git~1/entry`;
+    stage(protectedIndex, protectedOld, tuple(protectedIndex, oldNote));
+    protectedIndex.gitOut(['config', 'core.protectNTFS', 'true']);
+    const protectedBefore = indexReceipt(protectedIndex);
+    const protectedMove = apply(protectedIndex);
+    check(
+      's116-m02: dist migrate preserves all staged tuples when Git would skip a protected path',
+      protectedMove.status === 0 &&
+        protectedMove.data?.moved === true &&
+        waitsOnIndex(protectedIndex) &&
+        protectedBefore.tuples.includes(`\t${protectedOld}\0`) &&
+        protectedMove.left.includes('Git skipped a path') &&
+        protectedMove.left.includes('rbook/git~1/entry') &&
+        unchanged(protectedBefore, protectedIndex) &&
+        opensCopiedStore(protectedIndex),
+      protectedMove.stdout || protectedMove.stderr
+    );
+
+    const foldedIndex = gitProject('rbook-verify-folded-index-', true);
+    for (const leaf of ['ß.md', 'ẞ.md'])
+      stage(foldedIndex, `${oldFolder}/${leaf}`, tuple(foldedIndex, oldNote));
+    const foldedBefore = indexReceipt(foldedIndex);
+    const foldedMove = apply(foldedIndex);
+    check(
+      's116-m02: dist migrate preserves the index when two absent names would alias at the target',
+      foldedMove.status === 0 &&
+        foldedMove.data?.moved === true &&
+        waitsOnIndex(foldedIndex) &&
+        foldedMove.left.includes('alternate spelling') &&
+        unchanged(foldedBefore, foldedIndex) &&
+        opensCopiedStore(foldedIndex),
+      foldedMove.stdout || foldedMove.stderr
+    );
+
+    for (const [role, route, leaf] of [
+      ['source', oldFolder, 'notes.md'],
+      ['target', 'rbook', 'notes.md'],
+      ['ancestor ignore', '', '.gitignore'],
+    ]) {
+      const bridged = gitProject('rbook-verify-bridged-index-', true, 'app');
+      const bridge = 'bridges/record';
+      const alias = `${bridge}/${leaf}`;
+      fs.mkdirSync(path.join(bridged.top, 'bridges'));
+      fs.symlinkSync(path.posix.join('../app', route), path.join(bridged.top, bridge), 'dir');
+      stage(bridged, alias, tuple(bridged, `app/${oldNote}`));
+      const before = indexReceipt(bridged);
+      const first = apply(bridged);
+      const retry = apply(bridged);
+      check(
+        `s116-m02: dist migrate and retry preserve a staged ${role} alias reached via a symlink`,
+        first.status === 0 &&
+          first.data?.moved === true &&
+          first.left.includes(`indexed ${role} path ${JSON.stringify(alias)}`) &&
+          retry.status === 0 &&
+          retry.data?.moved === false &&
+          retry.left.includes(`indexed ${role} path ${JSON.stringify(alias)}`) &&
+          waitsOnIndex(bridged) &&
+          unchanged(before, bridged) &&
+          opensCopiedStore(bridged),
+        `${first.stdout || first.stderr}; retry: ${retry.stdout || retry.stderr}`
+      );
+    }
+
+    const upstream = gitProject('rbook-verify-local-submodule-upstream-', true);
+    const originalModule = `été/${oldFolder}/vendor/lib`;
+    const submoduleAliases = [
+      { kind: 'case', aliasedModule: `Été/${oldFolder}/vendor/lib`, symlink: undefined },
+      {
+        kind: 'symlink to the submodule',
+        aliasedModule: 'bridge',
+        symlink: { name: 'bridge', destination: originalModule },
+      },
+      {
+        kind: 'symlink to the record folder',
+        aliasedModule: 'bridges/record/vendor/lib',
+        symlink: { name: 'bridges/record', destination: `../été/${oldFolder}` },
+      },
+    ];
+    for (const { kind, aliasedModule, symlink } of submoduleAliases) {
+      const aliasGitlink = gitProject('rbook-verify-aliased-submodule-', true, 'été');
+      aliasGitlink.gitOut(['config', 'core.ignorecase', 'true']);
+      aliasGitlink.gitOut(['config', 'core.precomposeunicode', 'false']);
+      aliasGitlink.gitOut([
+        '-c',
+        'protocol.file.allow=always',
+        'submodule',
+        'add',
+        '-q',
+        '--',
+        upstream.top,
+        originalModule,
+      ]);
+      const moduleTuple = tuple(aliasGitlink, originalModule);
+      aliasGitlink.gitOut([
+        '-c',
+        'core.ignorecase=false',
+        'update-index',
+        '--force-remove',
+        '--',
+        originalModule,
+      ]);
+      if (symlink) {
+        const link = path.join(aliasGitlink.top, symlink.name);
+        fs.mkdirSync(path.dirname(link), { recursive: true });
+        fs.symlinkSync(symlink.destination, link, 'dir');
+      }
+      stage(aliasGitlink, aliasedModule, moduleTuple);
+      const modulePath = path.join(aliasGitlink.top, originalModule);
+      const moduleHead = ['-C', modulePath, 'rev-parse', '--show-toplevel', 'HEAD'];
+      const originalHead = aliasGitlink.gitOut(moduleHead);
+      const aliasBefore = indexReceipt(aliasGitlink);
+      const legacyPath = path.join(aliasGitlink.root, oldStore);
+      const legacyHash = hashFile(legacyPath);
+      const linkGuard = apply(aliasGitlink);
+      const survivingModule = aliasGitlink.git(moduleHead);
+      check(
+        `s116-m02: dist migrate refuses an initialized aliased Gitlink before moving the store (${kind})`,
+        linkGuard.status === 1 &&
+          linkGuard.success === false &&
+          /submodule/i.test(linkGuard.error?.message ?? '') &&
+          linkGuard.error?.message?.includes(aliasedModule) === true &&
+          tuple(aliasGitlink, aliasedModule).startsWith('160000 ') &&
+          !tuple(aliasGitlink, originalModule) &&
+          unchanged(aliasBefore, aliasGitlink) &&
+          fs.existsSync(legacyPath) &&
+          hashFile(legacyPath) === legacyHash &&
+          !fs.existsSync(path.join(aliasGitlink.root, 'rbook')) &&
+          !fs.existsSync(marker(aliasGitlink)) &&
+          !fs.existsSync(path.join(aliasGitlink.root, oldFolder, 'db/snapshots')) &&
+          fs.lstatSync(path.join(modulePath, '.git'), { throwIfNoEntry: false })?.isFile() ===
+            true &&
+          survivingModule.status === 0 &&
+          survivingModule.stdout === originalHead,
+        `${linkGuard.stdout || linkGuard.stderr}; module status=${survivingModule.status}`
+      );
+    }
   } finally {
     await h.close();
     for (const dir of tmpDirs) {

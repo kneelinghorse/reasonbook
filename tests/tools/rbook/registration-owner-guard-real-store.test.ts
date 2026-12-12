@@ -78,6 +78,10 @@ PRIVATE.describe('s114-m07 real-store fire: no registration under the wrong acco
     let projectId: string;
     let name: string;
     try {
+      // The backup can inherit an active close session. Start a new session in the fixture.
+      db.prepare(
+        "UPDATE sessions SET status = 'completed', completed_at = ? WHERE status = 'active' AND implicit = 0"
+      ).run(new Date().toISOString());
       db.prepare(
         "DELETE FROM metadata WHERE key IN ('dashboard_registered', 'dashboard_project_id', 'dashboard_project_name')"
       ).run();
@@ -130,6 +134,7 @@ PRIVATE.describe('s114-m07 real-store fire: no registration under the wrong acco
       title: 'A close under another account',
       projectRoot,
     });
+    expect(started.error).toBeUndefined();
     expect(started.success).toBe(true);
     const closed = await call('rbook_session', {
       action: 'complete',

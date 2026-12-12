@@ -24,6 +24,8 @@ import { recordMoveInIndex, twinsOnlyInIndex } from './migrate-index';
 import { ProjectGraphRegistry } from '../intelligence/project-graph-registry';
 import { finishDashboardPath, type PathStep } from './migrate-dashboard-path';
 import { boundErrorValue } from '../tools/rbook/error-bounds';
+import type { RecoveryEvidence } from './migrate-rollback';
+import { recoveryNotes } from './migrate-recovery-notes';
 
 export interface MigrationOptions {
   readonly projectRoot: string;
@@ -131,30 +133,28 @@ export async function migrateProject(
   let backup: string | undefined;
   let release: (() => void) | undefined;
   const left: string[] = [];
+  const recovery: RecoveryEvidence = {};
+  const recoveryInfo: string[] = [];
+  const kept: string[] = [];
   try {
     if (options.apply) release = acquireMigrationExclusion(root);
     if (
       options.apply &&
       !options.docsOnly &&
-      (fs.existsSync(path.join(root, '.rbook-migration.json')) ||
-        fs.existsSync(path.join(root, '.rbook-migration.lock')))
+      (fs.lstatSync(path.join(root, '.rbook-migration.json'), { throwIfNoEntry: false }) ||
+        fs.lstatSync(path.join(root, '.rbook-migration.lock'), { throwIfNoEntry: false }))
     ) {
       assertModernClients(options.env.HOME ?? os.homedir());
       if (options.checkProcesses !== false) assertNoRecordProcesses('pre-guard');
       const notes: string[] = [];
-      const info: string[] = [];
-      // s114-m06: a record .gitignore recovery left because it changed is said whatever follows.
-      const kept: string[] = [];
-      recoverMigration(root, true, notes, info, kept);
+      recoverMigration(root, true, notes, recoveryInfo, kept, recovery);
       // s109-m01: a store recovery left in rollback-journal mode would move as one, so the retry
       // waits until a client has put it back; a committed move only reports it.
       if (notes.length && resolveRecordPaths(root).legacy)
         throw new Error(
-          `${[...notes, ...kept, ...info].join(' ')} Recovery released the migration guard; retry the move once that program ends. Nothing was moved.`
+          `${notes.join(' ')} Recovery released the migration guard; retry the move once that program ends. Nothing was moved.`
         );
-      // A backup recovery found moves with the folder, where migrate's lines ignore it, so it is
-      // named only when the retry refuses and the record stays where it was.
-      left.push(...kept, ...notes);
+      left.push(...notes);
     }
     const paths = resolveRecordPaths(root);
     const old = path.join(root, LEGACY.recordDirectory);
@@ -268,7 +268,13 @@ export async function migrateProject(
         dryRun: false,
         moved,
         changed,
-        left: [...left, ...documents.left],
+        left: [
+          ...left,
+          ...recoveryInfo,
+          ...(recovery.keptRecordIgnore ? [] : kept),
+          ...recoveryNotes(root, options.env, recovery, finalPaths.directory, false),
+          ...documents.left,
+        ],
         ...(unfinished.includes('the dashboard path update') ? { pending: unfinished } : {}),
         ...(backup ? { backup } : {}),
       },
@@ -277,13 +283,31 @@ export async function migrateProject(
     const message = error instanceof Error ? error.message : String(error);
     // The marker keeps what the move recorded, the old folder's spelling among it, and a retry that
     // fails keeps the backup an earlier run recorded (s110-m02, #944).
-    if (moved || following)
-      writePending(root, { ...(backup ? { backup } : {}), remaining: message });
+    let pendingError: string | undefined;
+    if (moved || following) {
+      try {
+        writePending(root, { ...(backup ? { backup } : {}), remaining: message });
+      } catch (error) {
+        pendingError = `Could not update ${path.join(root, PENDING)}: ${(error as Error).message}`;
+      }
+    }
     return {
       success: false,
       error: {
         code: 'MIGRATION_REFUSED',
-        message,
+        message: [
+          message,
+          ...(pendingError ? [pendingError] : []),
+          ...recoveryInfo,
+          ...(recovery.keptRecordIgnore ? [] : kept),
+          ...recoveryNotes(
+            root,
+            options.env,
+            recovery,
+            moved || following ? path.join(root, 'rbook') : undefined,
+            true
+          ),
+        ].join(' '),
         suggestion:
           moved || following
             ? `The new store is intact. Retry reasonbook migrate --apply --project ${JSON.stringify(root)} to finish the recorded follow-ups.`

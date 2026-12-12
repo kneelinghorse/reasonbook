@@ -20,6 +20,8 @@ import { buildMissionProtocolContext, executeMissionProtocolTool } from '../../.
 import { RbookDetector } from '../../../src/intelligence/rbook-detector';
 import { readDigestV2 } from '../../../src/tools/rbook/digest-v2-store';
 import * as missionStatus from '../../../src/tools/rbook/rbook-mission-status';
+import { formatReviewForLLM, type RbookReviewResult } from '../../../src/tools/rbook/rbook-review';
+import type { RbookToolResult } from '../../../src/tools/rbook/types';
 import { reidentifyRbookTestStore, seedRbookDb } from '../../helpers/seedRbookDb';
 
 let context: Awaited<ReturnType<typeof buildMissionProtocolContext>>;
@@ -171,6 +173,50 @@ describe('the work queue follows Requires edges (s97-m13, #662)', () => {
       'Promote and start q-m03'
     );
   });
+
+  it.each([true, false])(
+    'labels fallback totals in both reply forms (populated: %s)',
+    async (populated) => {
+      if (populated)
+        seed([
+          ...OUT_OF_ORDER,
+          ['q-m06', 'Queued'],
+          ['q-m07', 'Queued'],
+          ['q-b01', 'Blocked'],
+          ['q-b02', 'Blocked'],
+          ['q-b03', 'Blocked'],
+          ['q-b04', 'Blocked'],
+        ]);
+      jest.spyOn(missionStatus, 'rbookMissionStatus').mockResolvedValue({
+        success: false,
+        error: { code: 'DB_QUERY_FAILED', message: 'mission status failed in this test' },
+      });
+
+      const review = await call('rbook_review', {});
+      const result = review.structuredContent as RbookToolResult<RbookReviewResult>;
+      expect(result.success).toBe(true);
+      expect(result.data?.workQueue).toMatchObject({
+        inProgress: { count: 0 },
+        current: { count: 0 },
+        queued: { count: populated ? 5 : 0 },
+        blocked: { count: populated ? 3 : 0 },
+        nextAction: populated
+          ? 'Promote and start q-m03'
+          : expect.stringContaining('Retry rbook_mission'),
+      });
+      expect(result.data?.digestSizeBytes).toBeLessThanOrEqual(4096);
+      const warning = result.warnings?.find((line) =>
+        line.includes('Work queue totals unavailable')
+      );
+      expect(warning).toContain('sample');
+      expect(warning).toContain('Retry rbook_mission(action="status", includeBlocked=true)');
+      expect(text(review)).toContain(warning);
+      expect(formatReviewForLLM(result)).toContain(warning);
+      expect(formatReviewForLLM(result)).toContain('Work queue sample');
+      expect(text(review)).not.toContain('No missions in queue');
+      expect(formatReviewForLLM(result)).not.toContain('No missions in queue');
+    }
+  );
 
   it('says which prerequisite holds the queue when no queued mission is ready', async () => {
     seed([

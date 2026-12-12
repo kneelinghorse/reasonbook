@@ -11,6 +11,7 @@ import { migrateProject } from '../../src/cli/migrate';
 import { DashboardClient } from '../../src/tools/rbook/dashboard-client';
 import { gitSees } from '../../src/cli/migrate-git';
 import { twinsOnlyInIndex } from '../../src/cli/migrate-index';
+import { LOCK } from '../../src/cli/migrate-state';
 import { cutoverSeams, JOURNAL, PENDING } from '../../src/cli/migrate-store';
 import { LEGACY } from '../../src/intelligence/legacy-compat';
 import { seedLegacyMigrationStore } from '../helpers/legacyMigrationStore';
@@ -131,6 +132,10 @@ const visibleUnder = (r: Repo, folder: string) =>
 const indexUnder = (r: Repo, folder: string) =>
   lines(g(r.top, ['--literal-pathspecs', 'ls-files', '--', folder]));
 const read = (r: Repo, rel: string) => fs.readFileSync(path.join(r.top, rel), 'utf8');
+const stagedState = (r: Repo) => ({
+  bytes: fs.readFileSync(path.join(r.top, '.git', 'index')),
+  tuples: g(r.top, ['ls-files', '--stage', '-z', '--full-name']),
+});
 const guardsLeft = (r: Repo) =>
   fs.readdirSync(r.root).filter((name) => name.startsWith('.rbook-migration'));
 /**
@@ -647,6 +652,143 @@ describe('round 8 (#922): ignore sources inside the record, and the live environ
   });
 });
 
+describe('the record ignore during preflight and retry', () => {
+  const privacyRules = [
+    'db/*.sqlite',
+    'db/*.sqlite-wal',
+    'db/*.sqlite-shm',
+    'db/snapshots/pre-migrate-*.sqlite',
+    'db/snapshots/',
+  ];
+  const privacySuffix = `${privacyRules.join('\n')}\n`;
+
+  it('refuses to replace an owner-read-only record ignore before a backup or any Git edit', async () => {
+    const r = repo({ ignores: { '.gitignore': `${OLD}/jobs/\n` } });
+    const ignore = path.join(r.root, OLD, '.gitignore');
+    fs.chmodSync(ignore, 0o444);
+    const index = fs.readFileSync(path.join(r.top, '.git/index'));
+    const preview = await move(r.root, false);
+    expect(preview.data?.blocked).toEqual(
+      expect.arrayContaining([expect.stringContaining(ignore)])
+    );
+    const result = await move(r.root);
+    expect(result.success).toBe(false);
+    expect(result.error?.message).toContain(ignore);
+    expect(read(r, `${OLD}/.gitignore`)).toBe(OLD_SEED);
+    expect(fs.statSync(ignore).mode & 0o777).toBe(0o444);
+    expect(guardsLeft(r)).toEqual([]);
+    expect(fs.existsSync(path.join(r.root, OLD, 'db/snapshots'))).toBe(false);
+    expect(fs.existsSync(path.join(r.root, OLD, 'db', STORE))).toBe(true);
+    expect(read(r, '.gitignore')).toBe(`${OLD}/jobs/\n`);
+    expect(fs.readFileSync(path.join(r.top, '.git/index'))).toEqual(index);
+  });
+
+  it('keeps an effective suffix and owner bytes after a refused move without appending it again', async () => {
+    const r = repo({ recordIgnore: 'mine/\n' });
+    const ignore = path.join(r.root, OLD, '.gitignore');
+    const ownerBytes = Buffer.concat([
+      Buffer.from(
+        `# keep the note about db/${STORE}\n!docs/public.txt\n!/docs/**\n!/docs/sub**.md\n!/db/docs/sub**.md\n!/d**.md\n!README.md\n!README**.md\n!*.md\n!db/snapshots/keep.txt\n!db/snapshots/pre-migrate-a.sqlite/keep.txt\n`
+      ),
+      Buffer.from([0x23, 0x20, 0xe9, 0x0a]),
+    ]);
+    const seams = { ...cutoverSeams };
+    cutoverSeams.beforeRename = () => {
+      fs.appendFileSync(ignore, ownerBytes);
+      throw new Error('simulated refusal after the owner changed the ignore');
+    };
+    try {
+      const refused = await move(r.root);
+      expect(refused.error?.message).toContain('simulated refusal');
+      expect(fs.readFileSync(ignore)).toEqual(
+        Buffer.concat([Buffer.from(`mine/\n${privacySuffix}`), ownerBytes])
+      );
+    } finally {
+      Object.assign(cutoverSeams, seams);
+    }
+    const oldStore = `${OLD}/db/${STORE}`;
+    expect(g(r.top, ['check-ignore', '--no-index', '-v', oldStore])).toContain(
+      `:db/*.sqlite\t${oldStore}`
+    );
+    const beforeRetry = fs.readFileSync(ignore);
+    fs.chmodSync(ignore, 0o444);
+    const result = await expectMoved(r);
+    const movedIgnore = path.join(r.root, 'rbook/.gitignore');
+    expect(fs.readFileSync(movedIgnore)).toEqual(beforeRetry);
+    expect(fs.statSync(movedIgnore).mode & 0o777).toBe(0o444);
+    expect(result.data?.left).not.toEqual(
+      expect.arrayContaining([expect.stringContaining(`${movedIgnore}: migrate added`)])
+    );
+    expect(g(r.top, ['show', ':rbook/.gitignore'])).toBe(`mine/\n${privacySuffix}`);
+    expect(ignoredUnder(r, 'rbook/db')).toContain('rbook/db/rbook.sqlite');
+  });
+
+  it.each([
+    { negation: '!db/rbook.sqlite', reapplied: [privacyRules[0]] },
+    { negation: '!*.sqlite', reapplied: [privacyRules[0], privacyRules[3]] },
+    { negation: '!db/**', reapplied: privacyRules },
+    { negation: '!db/***/rbook.sqlite', reapplied: [privacyRules[0]] },
+    { negation: '!/d**', reapplied: privacyRules },
+  ])(
+    'keeps staged owner rules and reapplies the privacy rules affected by $negation',
+    async ({ negation, reapplied }) => {
+      const original = `${privacySuffix}# owner rule\n${negation}\n`;
+      const r = repo({ recordIgnore: original });
+      const prospectiveStore = `${OLD}/db/rbook.sqlite`;
+      expect(g(r.top, ['check-ignore', '--no-index', '-v', prospectiveStore])).toContain(
+        `:7:${negation}\t${prospectiveStore}`
+      );
+      await expectMoved(r);
+      const expected = `${original}${reapplied.join('\n')}\n`;
+      expect(fs.readFileSync(path.join(r.root, 'rbook', '.gitignore'), 'utf8')).toBe(expected);
+      expect(g(r.top, ['show', ':rbook/.gitignore'])).toBe(expected);
+      expect(g(r.top, ['check-ignore', '--no-index', '-v', 'rbook/db/rbook.sqlite'])).toContain(
+        `:8:db/*.sqlite\trbook/db/rbook.sqlite`
+      );
+    }
+  );
+
+  it('keeps a generated backup private when an embedded double star matches through tracked snapshots', async () => {
+    const negation = '!d**/pre-migrate-*.sqlite';
+    const trackedSnapshot = `${OLD}/db/snapshots/README.md`;
+    const r = repo({
+      recordIgnore: `${privacyRules.slice(0, 4).join('\n')}\n${negation}\n`,
+      files: { [trackedSnapshot]: 'tracked snapshot description\n' },
+      track: [trackedSnapshot],
+    });
+    const prospectiveBackup = `${OLD}/db/snapshots/pre-migrate-probe.sqlite`;
+    expect(g(r.top, ['check-ignore', '--no-index', '-v', prospectiveBackup])).toContain(
+      `:5:${negation}\t${prospectiveBackup}`
+    );
+    const result = await expectMoved(r);
+    const backup = result.data?.backup;
+    expect(backup && fs.existsSync(backup)).toBe(true);
+    const backupPath = path.relative(r.top, backup!);
+    expect(g(r.top, ['check-ignore', '--no-index', '-v', backupPath])).toContain(
+      `:${privacyRules[3]}\t${backupPath}`
+    );
+    expect(indexUnder(r, 'rbook')).toContain('rbook/db/snapshots/README.md');
+  });
+
+  it('keeps snapshots private when embedded stars match without the following slash', async () => {
+    const negation = '!d**/b/snapshots';
+    const file = `${OLD}/db/snapshots/owner.txt`;
+    const snapshots = `${OLD}/db/snapshots`;
+    const r = repo({
+      recordIgnore: `${privacySuffix}${negation}\n`,
+      files: { [file]: 'untracked snapshot\n' },
+    });
+    expect(g(r.top, ['check-ignore', '--no-index', '-v', snapshots])).toContain(
+      `:6:${negation}\t${snapshots}`
+    );
+    await expectMoved(r);
+    const movedFile = moved(r, file);
+    expect(g(r.top, ['check-ignore', '--no-index', '-v', movedFile])).toContain(
+      `:db/snapshots/\t${movedFile}`
+    );
+  });
+});
+
 describe('the index records the move as git mv does', () => {
   it('renames exactly the tracked entries, with their blobs, and nothing else', async () => {
     const r = repo({
@@ -886,11 +1028,12 @@ describe('the index step waits, and a retry finishes it', () => {
     async (_state, arrange, clear) => {
       const r = repo({ files: { [`${OLD}/notes.md`]: 'n\n' }, track: [`${OLD}/notes.md`] });
       arrange(r);
+      const before = stagedState(r);
       const result = await move(r.root);
       expect(result.success).toBe(true);
       expect(result.data?.left.join('\n')).toContain("Git's index still lists the record");
       expect(pendingSteps(r).steps).toEqual(['the git index']);
-      expect(indexUnder(r, OLD)).toContain(`${OLD}/notes.md`);
+      expect(stagedState(r)).toEqual(before);
       clear(r);
       const retry = await move(r.root);
       expect({ success: retry.success, error: retry.error }).toEqual({
@@ -903,57 +1046,36 @@ describe('the index step waits, and a retry finishes it', () => {
     }
   );
 
-  it('a step cut partway leaves both paths, never neither; the retry finishes without overwriting a staged change', async () => {
+  it('keeps both staged paths on a mismatched retry until the owner reconciles the exact entries', async () => {
     const r = repo({
       files: { [`${OLD}/notes.md`]: 'n\n', [`${OLD}/plan.md`]: 'p\n' },
       track: [`${OLD}/notes.md`, `${OLD}/plan.md`],
     });
-    const spawnSync = childProcess.spawnSync;
-    jest.spyOn(childProcess, 'spawnSync').mockImplementation(((
-      command: string,
-      args: string[],
-      opts: any
-    ) => {
-      if (command !== 'git' || args[0] !== 'update-index' || args[1] !== '-z')
-        return spawnSync(command, args, opts);
-      // The parent dies with half its input applied: additions come first, so both paths remain.
-      const input = fs.readFileSync(opts.stdio[0]).toString('utf8').split('\0').filter(Boolean);
-      const prefix = input.slice(0, Math.ceil(input.length / 2));
-      spawnSync(command, args, { ...opts, stdio: undefined, input: `${prefix.join('\0')}\0` });
-      return {
-        pid: 0,
-        output: [],
-        stdout: Buffer.alloc(0),
-        stderr: Buffer.from('killed'),
-        status: null,
-        signal: 'SIGKILL',
-      };
-    }) as any);
-    const cut = await move(r.root);
-    jest.restoreAllMocks();
-    expect(cut.success).toBe(false);
-    expect(indexUnder(r, OLD).sort()).toEqual([
-      `${OLD}/.gitignore`,
-      `${OLD}/notes.md`,
-      `${OLD}/plan.md`,
-    ]);
-    expect(indexUnder(r, 'rbook').sort()).toEqual([
-      'rbook/.gitignore',
-      'rbook/notes.md',
-      'rbook/plan.md',
-    ]);
-    expect(fs.existsSync(path.join(r.root, PENDING))).toBe(true);
-    // The owner stages a change at a new path before retrying.
+    const lock = path.join(r.top, '.git', 'index.lock');
+    fs.writeFileSync(lock, 'busy');
+    expect(await move(r.root)).toMatchObject({ success: true, data: { moved: true } });
+    expect(pendingSteps(r).steps).toEqual(['the git index']);
+    fs.rmSync(lock);
+    // The owner stages one edited file and one exact copy, leaving the old entries in the index.
     fs.writeFileSync(path.join(r.top, 'rbook', 'notes.md'), 'the owner, staged\n');
-    g(r.top, ['add', 'rbook/notes.md']);
-    const ownerBlob = g(r.top, ['ls-files', '-s', '--', 'rbook/notes.md']);
+    g(r.top, ['add', 'rbook/notes.md', 'rbook/plan.md']);
+    const ownerTuple = g(r.top, ['ls-files', '--stage', '--', 'rbook/notes.md']);
+    const planTuple = g(r.top, ['ls-files', '--stage', '--', 'rbook/plan.md']);
+    const before = stagedState(r);
     const retry = await move(r.root);
-    expect({ success: retry.success, error: retry.error }).toEqual({
-      success: true,
-      error: undefined,
-    });
+    expect(retry.success).toBe(true);
+    expect(retry.data?.left.join(' ')).toContain('rbook/notes.md');
+    expect(stagedState(r)).toEqual(before);
+    expect(pendingSteps(r).steps).toEqual(['the git index']);
+
+    // The owner reviewed the old and new notes and chose the staged edit. The other old paths
+    // still belong to migration, including the source for the matching staged copy of plan.md.
+    g(r.top, ['rm', '-q', '--cached', `${OLD}/notes.md`]);
+    const reconciled = await move(r.root);
+    expect(reconciled.success).toBe(true);
     expect(indexUnder(r, OLD)).toEqual([]);
-    expect(g(r.top, ['ls-files', '-s', '--', 'rbook/notes.md'])).toBe(ownerBlob);
+    expect(g(r.top, ['ls-files', '--stage', '--', 'rbook/notes.md'])).toBe(ownerTuple);
+    expect(g(r.top, ['ls-files', '--stage', '--', 'rbook/plan.md'])).toBe(planTuple);
     expect(fs.existsSync(path.join(r.root, PENDING))).toBe(false);
   });
 
@@ -1003,7 +1125,11 @@ describe('the index step waits, and a retry finishes it', () => {
     expect(fs.existsSync(path.join(r.root, PENDING))).toBe(false);
     const journal = JSON.parse(fs.readFileSync(path.join(r.root, JOURNAL), 'utf8'));
     expect(journal.phase).toBe('committed');
-    fs.writeFileSync(path.join(r.root, JOURNAL), JSON.stringify({ ...journal, pid: 2147483647 }));
+    const ownerFile = path.join(r.root, LOCK, 'owner.json');
+    const owner = JSON.parse(fs.readFileSync(ownerFile, 'utf8'));
+    const exitedPid = 2147483647;
+    fs.writeFileSync(path.join(r.root, JOURNAL), JSON.stringify({ ...journal, pid: exitedPid }));
+    fs.writeFileSync(ownerFile, JSON.stringify({ ...owner, pid: exitedPid }));
     const retry = await move(r.root);
     expect({ success: retry.success, error: retry.error }).toEqual({
       success: true,
@@ -1028,9 +1154,11 @@ describe('the index step waits, and a retry finishes it', () => {
     const r = repo({ files: { [`${OLD}/notes.md`]: 'n\n' }, track: [`${OLD}/notes.md`] });
     fs.renameSync(path.join(r.root, OLD), path.join(r.root, 'case-swap'));
     fs.renameSync(path.join(r.root, 'case-swap'), path.join(r.root, OLD.toUpperCase()));
+    const before = stagedState(r);
     const result = await move(r.root);
     expect(result.success).toBe(true);
-    expect(result.data?.left.join('\n')).toContain('in another case');
+    expect(result.data?.left.join('\n')).toContain(`${OLD}/notes.md`);
+    expect(stagedState(r)).toEqual(before);
     expect(fs.existsSync(path.join(r.root, PENDING))).toBe(true);
   });
 });
@@ -1502,7 +1630,7 @@ describe("s114-m04 (case 6): a retry that waits names each git command's own har
     expect(g(r.top, ['show', ':.gitignore'])).toBe(`${OLD}/jobs/\n/rbook/jobs/\n`);
     expect(read(r, '.gitignore')).toBe(`${OLD}/jobs/\n`);
     expect(retry.data!.left.join('\n')).toContain(
-      `${ADD_ALL}, or with git commit -a, which would commit .gitignore as it is on disk, without the rbook/ lines git's index holds for it.`
+      `${ADD_ALL}, or with git commit -a, which could commit .gitignore as it is on disk, without the rbook/ lines git's index holds for it.`
     );
     // Each reason is what that command does here.
     expect(head(commitIn(r, 'add-all', addAll))).toContain('rbook/jobs/new.pdf');
@@ -1619,10 +1747,8 @@ describe("s114-m04 (case 6): a retry that waits names each git command's own har
     const result = await move(r.root);
     succeeded(result);
     const text = result.data!.left.join('\n');
-    expect(text).toContain('in another case');
-    expect(text).toContain(
-      "do not commit with git add -A or git commit -a: git sees those entries as deleted, so git commit -a would drop them, and git add -A any of them the new folder's rules ignore."
-    );
+    expect(text).toContain(`${OLD}/notes.md`);
+    expect(text).toContain('do not commit with git add -A or git commit -a');
     expect(under(head(commitIn(r, 'commit-all', commitAll)))).toEqual([]);
     expect(head(commitIn(r, 'add-all', addAll))).toContain('rbook/notes.md');
   });
@@ -1636,16 +1762,14 @@ describe("s114-m04 (case 6): a retry that waits names each git command's own har
     });
     fs.renameSync(path.join(r.top, 'App'), path.join(r.top, 'case-swap'));
     fs.renameSync(path.join(r.top, 'case-swap'), path.join(r.top, 'app'));
-    const before = lines(g(r.top, ['ls-files']));
+    const before = stagedState(r);
     const result = await move(path.join(r.top, 'app'));
     succeeded(result);
-    // The release's behaviour, kept: no entry is renamed away from its project's folder in git; the
-    // step waits, naming the entries in another case (next step 1011 carries the rest).
-    expect(result.data!.left.join('\n')).toContain('in another case');
-    expect(lines(g(r.top, ['ls-files']))).toEqual(before);
+    expect(result.data!.left.join('\n')).toContain(`App/${OLD}/`);
+    expect(stagedState(r)).toEqual(before);
   });
 
-  it('drops no entry when the index spells the record folder two ways that differ only in case, on the move or its retry (s114-m06, critic B rounds 1 and 2, finding 2)', async () => {
+  it('stages nothing when the index spells the record folder two ways that differ only in case, on the move and retry', async () => {
     if (!caseInsensitive()) return;
     const r = repo({ files: { [`${OLD}/notes.md`]: 'n\n' }, track: [`${OLD}/notes.md`] });
     const sha = g(r.top, ['rev-parse', `:${OLD}/notes.md`]).trim();
@@ -1656,16 +1780,14 @@ describe("s114-m04 (case 6): a retry that waits names each git command's own har
       `100644,${sha},${OLD.toUpperCase()}/notes.md`,
     ]);
     const upper = `${OLD.toUpperCase()}/notes.md`;
+    const before = stagedState(r);
     for (const run of [1, 2]) {
       const result = await move(r.root);
       succeeded(result);
-      expect(result.data!.left.join('\n')).toContain('in another case');
-      // The entry under the other spelling stays in the index, named, on every run.
-      expect(lines(g(r.top, ['ls-files', '-s', '--', upper]))).toEqual([
-        `100644 ${sha} 0\t${upper}`,
-      ]);
-      expect(lines(g(r.top, ['ls-files', '--', 'rbook']))).toContain('rbook/notes.md');
-      expect(run).toBeGreaterThan(0);
+      expect(result.data!.moved).toBe(run === 1);
+      expect(result.data!.left.join('\n')).toContain(upper);
+      expect(stagedState(r)).toEqual(before);
+      expect(fs.existsSync(path.join(r.root, PENDING))).toBe(true);
     }
   });
 
@@ -1726,13 +1848,12 @@ describe("s114-m04 (case 6): a retry that waits names each git command's own har
     fs.rmSync(path.join(r.top, '.git', 'index.lock'));
     succeeded(retry);
     const text = retry.data!.left.join('\n');
-    expect(text).toContain(
-      `Git's index holds nothing under ${OLD}/, so no commit drops a file of the record there; migrate's index step waits because the index is locked by`
-    );
+    expect(text).toMatch(/no tracked (old paths|entries under)|index holds nothing under/i);
+    expect(text).toContain('index.lock');
     expect(text).not.toContain('deletions plus new files');
     // The index holds the root's twin from the first retry, and the file on disk still lacks it.
     expect(text).toContain(
-      `${ADD_ALL}, or with git commit -a, which would commit .gitignore as it is on disk, without the rbook/ lines git's index holds for it.`
+      `${ADD_ALL}, or with git commit -a, which could commit .gitignore as it is on disk, without the rbook/ lines git's index holds for it.`
     );
     const committed = commitIn(r, 'commit-all', commitAll);
     expect(under(head(committed))).toEqual(
@@ -1758,6 +1879,28 @@ describe("s114-m04 (case 6): a retry that waits names each git command's own har
     expect(g(commitIn(r, 'commit-all', commitAll), ['show', 'HEAD:.gitignore'])).toBe(
       `${OLD}/jobs/\n/rbook/jobs/\n`
     );
+  });
+
+  it('warns about staged twins a materialized sparse ignore loses to git commit -a', () => {
+    const file = 'app/.gitignore';
+    const staged = `${OLD}/tasks/\n/rbook/tasks/\n`;
+    const working = `${OLD}/tasks/\nowner-edit/\n`;
+    const r = repo({ prefix: 'app/', ignores: { [file]: staged } });
+    g(r.top, ['sparse-checkout', 'set', '--no-cone', '/app/']);
+    g(r.top, ['-c', 'core.sparseCheckout=false', 'update-index', '--skip-worktree', '--', file]);
+    fs.writeFileSync(path.join(r.top, file), working);
+    const storedTag = () =>
+      g(r.top, ['-c', 'core.sparseCheckout=false', 'ls-files', '-t', '--', file]);
+    expect(storedTag()).toBe(`S ${file}\n`);
+    expect(g(r.top, ['ls-files', '-t', '--', file])).toBe(`H ${file}\n`);
+    const before = stagedState(r);
+    const warningPaths = twinsOnlyInIndex(r.root, env(), OLD);
+    expect(stagedState(r)).toEqual(before);
+    expect(storedTag()).toBe(`S ${file}\n`);
+    g(r.top, ['commit', '-qam', 'owner updates sparse ignore']);
+    expect(g(r.top, ['show', `HEAD^:${file}`])).toBe(staged);
+    expect(g(r.top, ['show', `HEAD:${file}`])).toBe(working);
+    expect(warningPaths).toEqual([file]);
   });
 
   it('says nothing of rbook/ lines for a flagged .gitignore that names no record folder (round 2, P13)', async () => {

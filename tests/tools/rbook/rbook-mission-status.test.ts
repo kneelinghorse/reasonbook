@@ -19,6 +19,7 @@ import {
   type RbookMissionStatusResult,
 } from '../../../src/tools/rbook/rbook-mission-status';
 import { RBOOK_ERROR_CODES } from '../../../src/tools/rbook/errors';
+import { RbookDatabaseClient } from '../../../src/tools/rbook/client';
 import { RbookDetector } from '../../../src/intelligence/rbook-detector';
 import type { RbookToolResult } from '../../../src/tools/rbook/types';
 import {
@@ -161,6 +162,8 @@ describe('rbook_mission_status', () => {
 
       expect(result.success).toBe(true);
       expect(result.data?.queued.length).toBe(1);
+      expect(result.data?.summary.queuedCount).toBe(4);
+      expect(formatMissionStatusForLLM(result)).toContain('Queued: 4');
     });
   });
 
@@ -422,6 +425,47 @@ describe('rbook_mission_status', () => {
       expect(result.data?.queued.find((m) => m.id === 's13-m01')).toBeUndefined();
     });
 
+    it.each(['has missions', 'has open missions'])(
+      'refuses to choose a queue scope when the sprint %s query fails',
+      async (query) => {
+        const getOne = RbookDatabaseClient.prototype.getOne;
+        const read = jest
+          .spyOn(RbookDatabaseClient.prototype, 'getOne')
+          .mockImplementation(function <T>(
+            this: RbookDatabaseClient,
+            sql: string,
+            params?: Parameters<typeof getOne>[1]
+          ) {
+            if (
+              sql.startsWith('SELECT 1 AS one FROM missions') &&
+              sql.includes('AND status IN') === (query === 'has open missions')
+            ) {
+              return {
+                success: false,
+                error: { code: 'DB_QUERY_FAILED', message: 'Unable to check sprint completion' },
+              };
+            }
+            return getOne.call(this, sql, params) as RbookToolResult<T | undefined>;
+          });
+        try {
+          const result = await rbookMissionStatusWithDb(dbPath, {});
+          expect(read).toHaveReturnedWith(
+            expect.objectContaining({
+              success: false,
+              error: { code: 'DB_QUERY_FAILED', message: 'Unable to check sprint completion' },
+            })
+          );
+          expect(result).toMatchObject({
+            success: false,
+            error: { code: 'DB_QUERY_FAILED', message: 'Unable to check sprint completion' },
+          });
+          expect(result.data).toBeUndefined();
+        } finally {
+          read.mockRestore();
+        }
+      }
+    );
+
     it('should detect sprint completion when all missions are done', async () => {
       // Complete ALL missions in sprint-12 (including blocked)
       const db = new Database(dbPath);
@@ -435,6 +479,7 @@ describe('rbook_mission_status', () => {
       expect(result.success).toBe(true);
       expect(result.data?.activeSprint?.id).toBe('sprint-12');
       expect(result.data?.queued.map((m) => m.id)).toEqual(['standalone-01']);
+      expect(result.data?.summary.queuedCount).toBe(1);
       expect(result.data?.summary.nextAction).toContain('standalone-01');
     });
 
@@ -473,6 +518,7 @@ describe('rbook_mission_status', () => {
       expect(result.data?.activeSprint?.id).toBe('sprint-12');
       // No open missions → nothing queued to scope in.
       expect(result.data?.queued).toHaveLength(0);
+      expect(result.data?.summary.queuedCount).toBe(0);
     });
 
     it('should show all queued as fallback when no active sprint found', async () => {
@@ -486,11 +532,12 @@ describe('rbook_mission_status', () => {
       `);
       db.close();
 
-      const result = await rbookMissionStatusWithDb(dbPath, { queuedLimit: 10 });
+      const result = await rbookMissionStatusWithDb(dbPath, { queuedLimit: 1 });
 
       expect(result.success).toBe(true);
       expect(result.data?.activeSprint).toBeNull();
-      expect(result.data?.queued.length).toBe(2);
+      expect(result.data?.queued.map((mission) => mission.id)).toEqual(['orphan-01']);
+      expect(result.data?.summary.queuedCount).toBe(2);
     });
   });
 

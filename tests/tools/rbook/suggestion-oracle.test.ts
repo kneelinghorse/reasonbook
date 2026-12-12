@@ -126,6 +126,8 @@
 import { execFileSync } from 'child_process';
 import { createHash } from 'crypto';
 import Database from 'better-sqlite3';
+import { Client } from '@modelcontextprotocol/client';
+import { InMemoryTransport, Server } from '@modelcontextprotocol/server';
 import * as fs from 'fs';
 import * as os from 'os';
 import { pathToFileURL } from 'url';
@@ -137,6 +139,7 @@ import { writeUserAuthor } from '../../../src/intelligence/user-author';
 import { CredentialStore } from '../../../src/intelligence/credential-store';
 import { ProjectGraphRegistry } from '../../../src/intelligence/project-graph-registry';
 import { runCli } from '../../../src/cli';
+import { buildMissionProtocolContext, registerToolHandlers } from '../../../src/index';
 import { RBOOK_TOOL_DEFINITIONS } from '../../../src/tools/rbook';
 import { RBOOK_ACTION_PARAMS } from '../../../src/tools/rbook/action-params';
 import { findWrongTypedStringParam } from '../../../src/tools/rbook/param-type-guard';
@@ -156,6 +159,7 @@ import { rbookAgentOnboard } from '../../../src/tools/rbook/rbook-agent-onboard'
 import { rbookStatus } from '../../../src/tools/rbook/rbook-status';
 import { rbookReview } from '../../../src/tools/rbook/rbook-review';
 import { RbookErrors } from '../../../src/tools/rbook/errors';
+import { ERROR_FIELD_LIMIT } from '../../../src/tools/rbook/error-bounds';
 import { processOwnerKey } from '../../../src/tools/rbook/session-owner';
 import { PROPOSALS_TABLE_SQL } from '../../../src/tools/rbook/proposals';
 import { openDraftRuntime, retainDeclines } from '../../../src/tools/rbook/draft-runtime';
@@ -170,6 +174,7 @@ import {
   type SuggestionSink,
 } from '../../helpers/suggestion-mirror';
 import { readMirrorExclusions, requiresPrivateEvidence } from '../../helpers/public-mirror';
+import { textOf, type ToolResult } from '../../e2e/stdio-harness';
 import { seedRbookDb, reidentifyRbookTestStore } from '../../helpers/seedRbookDb';
 import {
   seedTempCredentials,
@@ -313,7 +318,7 @@ const SITES_BY_MISSION = {
     'src/tools/rbook/rbook-mission-add.ts:315',
     'src/tools/rbook/rbook-mission-start.ts:303',
     'src/tools/rbook/rbook-mission-start.ts:317',
-    'src/tools/rbook/rbook-mission-status.ts:280',
+    'src/tools/rbook/rbook-mission-status.ts:283',
     'src/tools/rbook/rbook-mission-update.ts:327',
     'src/tools/rbook/rbook-mission-update.ts:535',
     'src/tools/rbook/rbook-mission-update.ts:547',
@@ -355,9 +360,9 @@ const SITES_BY_MISSION = {
     // 65 in migrate-config.ts (the registries' WAL restore and the notes naming those left out of it).
     // s114-m04: down 3 in migrate.ts (the twins' note built after the index step, from git's state).
     // s114-m06: up 37 in migrate.ts (the dry run's branch moved to migrate-dry-run.ts, two lines back for recovery's kept note).
-    'src/cli/migrate.ts:288',
-    'src/cli/migrate-config.ts:218',
-    'src/cli/migrate-config.ts:231',
+    'src/cli/migrate.ts:312',
+    'src/cli/migrate-config.ts:277',
+    'src/cli/migrate-config.ts:290',
   ],
   // s96-m01: the shared record's refusals (a second live copy, a restored copy, an unjoined copy, an
   // unchecked one and a store that cannot be read), a full number block, and init's refusal to seed
@@ -667,7 +672,7 @@ const SITES_BY_MISSION = {
   's98-m11': ['src/tools/rbook/rbook-session-capture.ts:434'],
   // s98-m12: an already-answered message refuses another response with a read-current-message
   // remedy. The portable HTTP arm drives its 409 and executes that exact message's get remedy.
-  's98-m12': ['src/tools/rbook/dashboard-client.ts:1523'],
+  's98-m12': ['src/tools/rbook/dashboard-client.ts:1527'],
   // s98-m13: two failed session-schema/query reads refuse closeout (FAULT; injected in
   // sprint-close-audit-receipt.test.ts). The peer remedy translator spreads an arbitrary engine
   // code, so it is UNTYPED by this gate's sibling-code rule. member-remedies.test.ts covers its
@@ -737,10 +742,10 @@ const SITES_BY_MISSION = {
     'src/tools/rbook/rbook-db-backfill.ts:241',
     'src/tools/rbook/dashboard-http-error.ts:46',
     'src/tools/rbook/dashboard-upload-auth.ts:88',
-    'src/tools/rbook/owner-resolution.ts:167',
-    'src/tools/rbook/owner-resolution.ts:213',
-    'src/tools/rbook/owner-resolution.ts:238',
-    'src/tools/rbook/owner-resolution.ts:256',
+    'src/tools/rbook/owner-resolution.ts:169',
+    'src/tools/rbook/owner-resolution.ts:215',
+    'src/tools/rbook/owner-resolution.ts:240',
+    'src/tools/rbook/owner-resolution.ts:258',
   ],
   // s101-m04: actionable unshared-record, never-uploaded and concurrent init refusals.
   's101-m04': [
@@ -752,7 +757,7 @@ const SITES_BY_MISSION = {
   's101-m10': [
     'src/tools/rbook/registration-error.ts:29',
     'src/tools/rbook/registration-error.ts:48',
-    'src/tools/rbook/dashboard-client.ts:2566',
+    'src/tools/rbook/dashboard-client.ts:2598',
   ],
   // s101-m02: one common delivery notice and three admission/exchange refusals. The helper
   // and readmit spread have no sibling code and remain UNTYPED; this matrix reaches neither.
@@ -865,8 +870,8 @@ const SITES_BY_MISSION = {
   // (the skipped-snapshot warning) and forty-five after predictCloseRefusal; src/index.ts's up
   // fourteen, its .env loader now fillFromEnvFile in legacy-compat.ts (verifier B, round 2, N1).
   's109-m04': [
-    'src/tools/rbook/checkpoint-registration.ts:239',
-    'src/tools/rbook/checkpoint-registration.ts:249',
+    'src/tools/rbook/checkpoint-registration.ts:244',
+    'src/tools/rbook/checkpoint-registration.ts:264',
   ],
   // s110-m01 (#920, #808): a request that names this project's slug refuses when the stored slug
   // cannot be read (reconcile, orphans and purge), purge refuses a derived slug /mine does not tie to
@@ -899,9 +904,9 @@ const SITES_BY_MISSION = {
   // down three (the saved dashboard display-name tie).
   's110-m03': [
     'src/cli/rename.ts:111',
-    'src/tools/rbook/dashboard-client.ts:1644',
-    'src/tools/rbook/dashboard-client.ts:1651',
-    'src/tools/rbook/dashboard-client.ts:1670',
+    'src/tools/rbook/dashboard-client.ts:1676',
+    'src/tools/rbook/dashboard-client.ts:1683',
+    'src/tools/rbook/dashboard-client.ts:1702',
     'src/tools/rbook/checkpoint-registration.ts:267',
   ],
   // One direct CLI refusal; REGISTRY_REFUSED is STATE under the unchanged sibling-code rule.
@@ -938,7 +943,7 @@ const SITES_BY_MISSION = {
     'src/tools/rbook/registration-checks.ts:54',
     'src/tools/rbook/registration-checks.ts:131',
     'src/tools/rbook/registration-checks.ts:137',
-    'src/tools/rbook/rbook-auth.ts:923',
+    'src/tools/rbook/rbook-auth.ts:928',
   ],
   // s114-m08: the credentials file's refusal before a key is issued (credential-file.ts), revoke's
   // refusal of a stored row with no key id, and a refused address heal told cause first. Its moves:
@@ -950,9 +955,11 @@ const SITES_BY_MISSION = {
     // Critic round 1's fold: the refusal for a key issued before the file broke, naming that key.
     'src/intelligence/credential-file.ts:106',
     'src/intelligence/credential-file.ts:111',
-    'src/tools/rbook/rbook-auth.ts:743',
+    'src/tools/rbook/rbook-auth.ts:748',
     'src/tools/rbook/sender-refusal.ts:44',
   ],
+  // s116-m04: a saved dashboard ID absent from the confirmed owner's listing.
+  's116-m04': ['src/tools/rbook/checkpoint-registration.ts:256'],
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 const RATIFIED_SITE_ADDS = Object.values(SITES_BY_MISSION).flat();
 /** s114-m07's sites in ledger order: the local read, the owned-id refusal, the guard's two, reissue's. */
@@ -1286,6 +1293,26 @@ interface DrivenCall {
 // s98-m08: a hang guard, not a speed budget. Under two concurrent full suites one call ran past 20 s.
 const CALL_TIMEOUT_MS = 120_000;
 
+interface ExpandedRefusal {
+  readonly caseName: string;
+  readonly tool: string;
+  readonly jsonLength: number;
+}
+
+const expandedRefusals: ExpandedRefusal[] = [];
+
+function expansion(caseName: string, tool: string, suggestion: string): ExpandedRefusal {
+  return { caseName, tool, jsonLength: JSON.stringify(suggestion).length };
+}
+
+function assertSuggestionBudget(refusals: readonly ExpandedRefusal[]): void {
+  const over = refusals.filter(({ jsonLength }) => jsonLength > ERROR_FIELD_LIMIT);
+  if (over.length)
+    throw new Error(
+      `Refusal suggestions exceed ${ERROR_FIELD_LIMIT} serialized characters: ${JSON.stringify(over)}`
+    );
+}
+
 type MirrorRouters = Record<string, (params: Record<string, unknown>) => Promise<unknown>>;
 
 let mirror!: SuggestionMirrorResult;
@@ -1380,6 +1407,8 @@ async function driveMirrored(
       return { caseName, axis, tool, action, outcome: 'SUCCEEDS', sites: [] };
     }
     const suggestion = result?.error?.suggestion;
+    if (tool.startsWith('rbook_') && typeof suggestion === 'string')
+      expandedRefusals.push(expansion(caseName, tool, suggestion));
     return {
       caseName,
       axis,
@@ -3193,8 +3222,10 @@ const EXTERNAL_RESIDUAL_REASONS: Readonly<Record<string, string>> = {
   'src/tools/rbook/registration-checks.ts:137':
     'A store that names an owner is refused its first registration under another account, during a detached close upload. This synchronous router-refusal matrix does not await close uploads; registration-create-only.test.ts and registration-owner-guard-real-store.test.ts drive it, the latter through an MCP close of a copy of the live store. No oracle-site credit is claimed.',
   // s109-m04 (verifier A, N2): a detached close upload's refusal, like the 404 below.
-  'src/tools/rbook/checkpoint-registration.ts:239':
+  'src/tools/rbook/checkpoint-registration.ts:244':
     'A store the listing names as owned under another name, closed with its project-scoped key, is refused by name instead of as an unregistered store, during a detached close upload. This synchronous router-refusal matrix does not await close uploads; registration-create-only.test.ts drives it with the names differing in case. No oracle-site credit is claimed.',
+  'src/tools/rbook/checkpoint-registration.ts:256':
+    "The confirmed owner's verified listing omits the saved dashboard project ID. Registration-create-only.test.ts waits for the detached close upload and verifies the refusal through registered status. That notice is outside this synchronous refusal matrix's budget and receives no oracle-site credit.",
   'src/tools/rbook/registration-error.ts:48':
     'An old dashboard returns 404 for the create-only registration endpoint during a detached close upload. This synchronous router-refusal matrix does not await that background registration. Separate loopback/MCP-close tests confer no oracle-site credit.',
   // s96-m01 (fold): client.ts's write-lock tracking moves these down 55 lines; s96-m03 (fold): its
@@ -3205,8 +3236,8 @@ const EXTERNAL_RESIDUAL_REASONS: Readonly<Record<string, string>> = {
     '`validateProjectId()` has zero production callers; only direct unit tests invoke the method.',
   'src/tools/rbook/client.ts:961':
     'The second PROJECT_ID_MISMATCH arm is in the same production-unreachable `validateProjectId()` method.',
-  'src/tools/rbook/owner-resolution.ts:238':
-    'With a dashboard project id and stored owner, the earlier latest-listing guard at :166 ' +
+  'src/tools/rbook/owner-resolution.ts:240':
+    'With a dashboard project id and stored owner, the earlier latest-listing guard ' +
     'already refuses a different username. Without a dashboard id, unavailable() intentionally ' +
     'omits the error property, so this constructed suggestion cannot reach a router refusal. ' +
     'A changed guard or consumer must reopen this residual; no examined-site credit is claimed.',
@@ -3214,16 +3245,16 @@ const EXTERNAL_RESIDUAL_REASONS: Readonly<Record<string, string>> = {
 
 const HTTP_EXTERNAL_SITES = new Set([
   'src/tools/rbook/dashboard-upload-auth.ts:88',
-  'src/tools/rbook/owner-resolution.ts:167',
-  'src/tools/rbook/owner-resolution.ts:256',
+  'src/tools/rbook/owner-resolution.ts:169',
+  'src/tools/rbook/owner-resolution.ts:258',
   'src/tools/rbook/rbook-db-backfill.ts:241',
-  'src/tools/rbook/dashboard-client.ts:1523',
+  'src/tools/rbook/dashboard-client.ts:1527',
   'src/tools/rbook/rbook-db-backfill.ts:529',
   'src/tools/rbook/rbook-db-backfill.ts:628',
-  'src/tools/rbook/rbook-auth.ts:676',
-  'src/tools/rbook/rbook-auth.ts:1347',
-  'src/tools/rbook/rbook-auth.ts:1356',
-  'src/tools/rbook/rbook-auth.ts:1364',
+  'src/tools/rbook/rbook-auth.ts:679',
+  'src/tools/rbook/rbook-auth.ts:1352',
+  'src/tools/rbook/rbook-auth.ts:1361',
+  'src/tools/rbook/rbook-auth.ts:1369',
   'src/tools/rbook/rbook-message.ts:1179',
   'src/tools/rbook/errors.ts:427',
   'src/tools/rbook/errors.ts:443',
@@ -3235,18 +3266,18 @@ const HTTP_EXTERNAL_SITES = new Set([
 const SYNTHETIC_EXTERNAL_SITES = new Set([
   'src/tools/rbook/rbook-db-backfill.ts:182',
   'src/auth/dashboard-owner.ts:19',
-  'src/tools/rbook/rbook-auth.ts:638',
-  'src/tools/rbook/rbook-auth.ts:647',
-  'src/tools/rbook/rbook-auth.ts:734',
+  'src/tools/rbook/rbook-auth.ts:639',
+  'src/tools/rbook/rbook-auth.ts:648',
+  'src/tools/rbook/rbook-auth.ts:739',
   // s114-m08: revoke refuses a stored project key row with no key id, before any request.
-  'src/tools/rbook/rbook-auth.ts:743',
+  'src/tools/rbook/rbook-auth.ts:748',
   // s114-m07 round 1: reissue's refusal for a store that records its dashboard id without its flag.
-  'src/tools/rbook/rbook-auth.ts:923',
   'src/tools/rbook/rbook-auth.ts:928',
-  'src/tools/rbook/rbook-auth.ts:1076',
-  'src/tools/rbook/rbook-auth.ts:1083',
-  'src/tools/rbook/rbook-auth.ts:1284',
-  'src/tools/rbook/rbook-auth.ts:1293',
+  'src/tools/rbook/rbook-auth.ts:933',
+  'src/tools/rbook/rbook-auth.ts:1081',
+  'src/tools/rbook/rbook-auth.ts:1088',
+  'src/tools/rbook/rbook-auth.ts:1289',
+  'src/tools/rbook/rbook-auth.ts:1298',
   'src/tools/rbook/dashboard-client.ts:286',
   'src/tools/rbook/errors.ts:492',
 ]);
@@ -3827,6 +3858,16 @@ interface PortableReplay {
 }
 
 const portableEvidence: PortableEvidence[] = [];
+const rotateKey401: HttpScenario = {
+  kind: 'http',
+  expected: {
+    method: 'POST',
+    path: '/api/projects/11111111-1111-4111-8111-111111111111/keys/rotate',
+    authorization: 'Bearer cmk_project_fixture',
+  },
+  status: 401,
+  body: { type: 'json', value: { error: 'revoked fixture key' } },
+};
 const CONFLICT_MESSAGE_ID = '55555555-5555-4555-8555-555555555555';
 const portableReplays: PortableReplay[] = [];
 const blockedOutboundUrls: string[] = [];
@@ -4738,7 +4779,7 @@ describe('s90-m07 PORTABLE EXTERNAL + FIRST-RUN LEDGER — loopback, never live 
           ownerListing('fixture-owner', incumbentId),
           ownerListing('other-account', incumbentId),
         ],
-        site: 'src/tools/rbook/owner-resolution.ts:167',
+        site: 'src/tools/rbook/owner-resolution.ts:169',
       },
       {
         name: 'backfill reports a replacement found at its second owner check',
@@ -4747,7 +4788,7 @@ describe('s90-m07 PORTABLE EXTERNAL + FIRST-RUN LEDGER — loopback, never live 
           ownerListing('fixture-owner', incumbentId),
           ownerListing('fixture-owner', 'replacement-id'),
         ],
-        site: 'src/tools/rbook/owner-resolution.ts:213',
+        site: 'src/tools/rbook/owner-resolution.ts:215',
       },
       {
         name: 'backfill reports an initial terminal hold through its status remedy',
@@ -4817,7 +4858,7 @@ describe('s90-m07 PORTABLE EXTERNAL + FIRST-RUN LEDGER — loopback, never live 
       params: ({ projectRoot }) => ({ action: 'backfill', projectRoot }),
     });
     const unsavedDestination = portableEvidence[portableEvidence.length - 1];
-    expect(unsavedDestination.fired).toContain('src/tools/rbook/owner-resolution.ts:256');
+    expect(unsavedDestination.fired).toContain('src/tools/rbook/owner-resolution.ts:258');
     expect(unsavedDestination.requests.map(({ method, url }) => `${method} ${url}`)).toEqual([
       'GET /api/projects/me',
       'GET /api/projects/me',
@@ -4913,16 +4954,7 @@ describe('s90-m07 PORTABLE EXTERNAL + FIRST-RUN LEDGER — loopback, never live 
       family: 'external-http',
       expectedCode: 'DASHBOARD_AUTH_FAILED',
       expectsHttp: true,
-      scenario: {
-        kind: 'http',
-        expected: {
-          method: 'POST',
-          path: '/api/projects/11111111-1111-4111-8111-111111111111/keys/rotate',
-          authorization: PROJECT_AUTH,
-        },
-        status: 401,
-        body: { type: 'json', value: { error: 'revoked fixture key' } },
-      },
+      scenario: rotateKey401,
       seed: { credentials: 'project', registered: true },
       tool: 'rbook_auth',
       params: ({ projectRoot }) => ({ action: 'rotate', projectRoot }),
@@ -6354,9 +6386,9 @@ const RESIDUAL_REASONS: Readonly<Record<string, string>> = {
     'Registry maintenance is dispatched directly by the CLI, outside every MCP router in this matrix. The portable registry CLI arm here refuses an unknown folder, wrong configuration and review-role apply, then executes the advertised preview with the registered root/configuration and no apply; tests/cli/registry.test.ts covers apply and other refusals. No router examined-site or wire credit is claimed.',
   'src/cli/rename.ts:111':
     'The direct CLI rename reports preflight, remote-outcome, local-transaction and upload refusals. No MCP router calls runRename; tests/cli/rename.test.ts and rename-recovery.test.ts drive the refusals and converging retries separately, granting no oracle-site or wire credit.',
-  'src/tools/rbook/dashboard-client.ts:1644':
+  'src/tools/rbook/dashboard-client.ts:1676':
     'The combined rename endpoint returns HTTP 400. Its only production caller is the direct CLI, outside this MCP router matrix; dashboard-client-rename.test.ts verifies its typed refusal and rename.test.ts verifies no local or lease write, granting no oracle-site credit.',
-  'src/tools/rbook/dashboard-client.ts:1651':
+  'src/tools/rbook/dashboard-client.ts:1683':
     'The combined rename endpoint returns HTTP 409 for a conflicting name or slug. Its only production caller is the direct CLI; dashboard-client-rename.test.ts verifies its typed refusal and rename.test.ts verifies no local or lease write, granting no oracle-site credit.',
   // s108-m02: the matrix has no date axis. The s111-m04 feedback cases exercise the shared
   // applicability refusal. The date-specific cases below keep their separate coverage. The
@@ -6376,11 +6408,11 @@ const RESIDUAL_REASONS: Readonly<Record<string, string>> = {
   'src/tools/rbook/record-exchange.ts:345':
     'The ordinary exchange withholds changes from an older member after accepting its own push. This router matrix establishes no mixed-version exchange; separate transport and published-copy tests grant no examined-site or remedy-replay credit.',
   // s109-m04 (#907): the project-key refusal is a detached close upload's, as the collision below is.
-  'src/tools/rbook/checkpoint-registration.ts:249':
+  'src/tools/rbook/checkpoint-registration.ts:264':
     'A registration a project-scoped key would send is refused before it is sent, during a detached close upload. This synchronous router-refusal matrix does not await close uploads; registration-create-only.test.ts drives it directly and through an MCP close with a stored project key, and checks the stored outcome keeps the remedy. No oracle-site credit is claimed.',
   'src/tools/rbook/registration-error.ts:29':
     'An exact owner/name collision refuses detached first registration, including archived names and concurrent stores. This synchronous router-refusal matrix does not await close uploads; the separate real-store loopback and MCP-close suite grants no oracle-site credit.',
-  'src/tools/rbook/dashboard-client.ts:2566':
+  'src/tools/rbook/dashboard-client.ts:2598':
     'The create-only server incorrectly returns a re-registration success. The router matrix does not drive background first registration or synthesize that unsafe response; the focused client test verifies refusal without granting oracle-site credit.',
   'src/tools/rbook/rbook-project-init.ts:827':
     'A second initializer wins the id claim after the first read, with an id that conflicts with this caller explicit projectId. This single-call router matrix has no competing connection at that boundary; deterministic real-SQLite claim tests and two-process probes confer no oracle-site credit.',
@@ -6660,11 +6692,11 @@ const RESIDUAL_REASONS: Readonly<Record<string, string>> = {
   // against real SQLite stores and child processes in tests/cli/migrate*.test.ts.
   // s108-m05: down 55 lines. s109-m01: down 83 more in migrate.ts, and 62 and 65 in migrate-config.ts.
   // s114-m04: down 3 more in migrate.ts. s114-m06: up 37 (the dry run moved to its own module; recovery's kept note).
-  'src/cli/migrate.ts:288':
+  'src/cli/migrate.ts:312':
     'CLI-only migration refusal and deferred-follow-up retry, outside MCP routers; covered by migrate and recovery suites.',
-  'src/cli/migrate-config.ts:218':
+  'src/cli/migrate-config.ts:277':
     'CLI-only failed-rollback recovery requires conflicting filesystem state; migrate-config.test.ts retains the guard and proves retry.',
-  'src/cli/migrate-config.ts:231':
+  'src/cli/migrate-config.ts:290':
     'CLI-only offline config refusal, outside MCP routers; migrate-config and migration ownership suites drive its blockers.',
   // These spread the underlying database error; their nonliteral code is classified STATE by
   // the syntax census, but the trigger is a database fault, exercised in lifecycle-decoupling.
@@ -6682,7 +6714,7 @@ const RESIDUAL_REASONS: Readonly<Record<string, string>> = {
     'Database read failure while checking parked work; the healthy-store axis cannot cause it. status-advisory-truth.test.ts covers the failure boundary.',
   'src/tools/rbook/mission-status-parked.ts:35':
     'Database read failure while checking Deferred work for a date that has come; the healthy-store axis cannot cause it. status-advisory-truth.test.ts covers the failure boundary.',
-  'src/tools/rbook/rbook-mission-status.ts:280':
+  'src/tools/rbook/rbook-mission-status.ts:283':
     'Database read/write/transaction failure branch; the healthy-store axis cannot cause it. Fault cases live in lifecycle-decoupling.test.ts and the integration failure suites.',
   'src/tools/rbook/rbook-mission-update.ts:327':
     'Database read/write/transaction failure branch; the healthy-store axis cannot cause it. Fault cases live in lifecycle-decoupling.test.ts and the integration failure suites.',
@@ -7004,7 +7036,7 @@ const FAULT_SHAPED_DRIVEABLE_RESIDUALS = new Set([
   'src/tools/rbook/rbook-mission-add.ts:315',
   'src/tools/rbook/rbook-mission-start.ts:303',
   'src/tools/rbook/rbook-mission-start.ts:317',
-  'src/tools/rbook/rbook-mission-status.ts:280',
+  'src/tools/rbook/rbook-mission-status.ts:283',
   'src/tools/rbook/mission-status-parked.ts:35',
   'src/tools/rbook/mission-status-parked.ts:73',
   'src/tools/rbook/rbook-mission-update.ts:327',
@@ -7786,4 +7818,173 @@ describe('s89-m08 MIRROR INTEGRITY — the instrument proves it is byte-faithful
       expect(externalCredentialResolutions.get(credentialPath)).toBe(credentialPath);
     }
   });
+});
+
+describe('s116-m04 authored refusal suggestion budget', () => {
+  it('counts each exercised direct rbook_ router refusal that returns a string suggestion', () => {
+    // Once per invocation in driveMirrored, including existing remedy invocations that refuse.
+    // Excludes undriven sites/inputs, successes/warnings, CLI-only text and detached uploads.
+    const lengths = expandedRefusals.map(({ jsonLength }) => jsonLength);
+    // eslint-disable-next-line no-console
+    console.log(
+      JSON.stringify({
+        expanded: lengths.length,
+        maximum: Math.max(...lengths),
+        over: lengths.filter((length) => length > ERROR_FIELD_LIMIT).length,
+        limit: ERROR_FIELD_LIMIT,
+      })
+    );
+    expect(expandedRefusals.length).toBeGreaterThan(0);
+    assertSuggestionBudget(expandedRefusals);
+  });
+
+  it('rejects an over-limit authored field before the transport can replace it with a short preview', () => {
+    const exact = expansion('exact wire budget', 'rbook_auth', 'a'.repeat(ERROR_FIELD_LIMIT - 2));
+    expect(exact.jsonLength).toBe(ERROR_FIELD_LIMIT);
+    expect(() => assertSuggestionBudget([exact])).not.toThrow();
+
+    // Every quote needs an escape in the wire string; the unencoded string easily fits.
+    const overflowing = expansion('quote escapes', 'rbook_auth', '"'.repeat(ERROR_FIELD_LIMIT / 2));
+    expect(overflowing.jsonLength).toBe(ERROR_FIELD_LIMIT + 2);
+    expect(() => assertSuggestionBudget([overflowing])).toThrow('quote escapes');
+  });
+
+  it.each([
+    { label: '440-character root', length: 440, quoted: false, explicit: true },
+    { label: 'quoted path with backslash', length: 300, quoted: true, explicit: true },
+    // Unix SQLite opens this 504-character WAL database path. One additional root character
+    // exceeds its open boundary with the same database suffix, even though the host allows it.
+    { label: '482-character SQLite WAL root', length: 482, quoted: false, explicit: false },
+  ])(
+    'round-trips and executes the registered 401 reissue remedy for $label',
+    async ({ label, length, quoted, explicit }) => {
+      const boundary = await installIsolatedDashboardBoundary('reissue-wire');
+      const server = new Server({ name: 'rbook', version: '1' }, { capabilities: { tools: {} } });
+      const client = new Client({ name: 'suggestion-oracle-wire', version: '1' });
+      try {
+        const base = path.join(
+          boundary.double.scratchRoot,
+          quoted ? String.raw`quote"back\slash` : 'named'
+        );
+        const digits = length - base.length - 3;
+        const width = Math.floor(digits / 3);
+        const projectRoot = path.join(
+          base,
+          'a'.repeat(width),
+          'b'.repeat(width),
+          'c'.repeat(digits - 2 * width)
+        );
+        expect(projectRoot).toHaveLength(length);
+        const dbPath = seedRbookDb(projectRoot, {
+          projectName: 'Reissue wire fixture',
+          dashboardProjectId: '11111111-1111-4111-8111-111111111111',
+        });
+        markRegistered(dbPath);
+        withDb(dbPath, (db) =>
+          expect(db.pragma('journal_mode = WAL', { simple: true })).toBe('wal')
+        );
+        seedTempCredentials({
+          configDir: boundary.configDir,
+          projectRoot,
+          userKeys: [{ keyId: 'user-key-1', key: 'cmk_user_fixture_1' }],
+          projectKey: {
+            keyId: 'project-key-1',
+            key: 'cmk_project_fixture',
+            parentKeyId: 'user-key-1',
+          },
+        });
+
+        registerToolHandlers(await buildMissionProtocolContext(), server);
+        const [caller, handler] = InMemoryTransport.createLinkedPair();
+        await server.connect(handler);
+        await client.connect(caller);
+
+        const args = { action: 'rotate' as const, projectRoot };
+        const expectedRotate = [
+          {
+            method: rotateKey401.expected.method,
+            url: rotateKey401.expected.path,
+            authorization: rotateKey401.expected.authorization,
+            matchedScenario: true,
+          },
+        ];
+        boundary.double.setScenario(rotateKey401);
+        const direct = await rbookAuth(args);
+        expect(direct.error?.code).toBe('DASHBOARD_AUTH_FAILED');
+        expect(boundary.double.requests).toEqual(expectedRotate);
+        const authored = direct.error!.suggestion!;
+        boundary.double.setScenario(rotateKey401);
+        boundary.double.clearRequests();
+        const wire = (await client.callTool({ name: 'rbook_auth', arguments: args })) as ToolResult;
+        const served = wire.structuredContent?.error?.suggestion;
+        const measure = expansion(label, 'rbook_auth', authored);
+        // eslint-disable-next-line no-console
+        console.log(
+          JSON.stringify({
+            fixture: label,
+            authored: measure.jsonLength,
+            served: JSON.stringify(served)?.length,
+          })
+        );
+        assertSuggestionBudget([measure]);
+        expect(wire.isError).toBe(true);
+        expect(wire.structuredContent?.error?.code).toBe('DASHBOARD_AUTH_FAILED');
+        expect(served).toBe(authored);
+        expect(textOf(wire)).toContain(authored);
+        expect(boundary.double.requests).toEqual(expectedRotate);
+        const [remedy] = extractPrescribedCalls(authored);
+        expect(remedy).toMatchObject({ tool: 'rbook_auth', action: 'reissue' });
+        const literal = authored.match(/projectRoot=("(?:\\.|[^"\\])*")/);
+        if (explicit) {
+          expect(literal).not.toBeNull();
+          expect(JSON.parse(literal![1])).toBe(projectRoot);
+        } else {
+          expect(literal).toBeNull();
+          expect(authored).toContain('absolute folder of the project named in this request');
+        }
+
+        boundary.double.setScenario(externalReplayScenario(remedy));
+        boundary.double.clearRequests();
+        const retried = (await client.callTool({
+          name: remedy.tool,
+          arguments: {
+            action: remedy.action,
+            projectRoot: literal ? JSON.parse(literal[1]) : projectRoot,
+          },
+        })) as ToolResult;
+        expect(retried.structuredContent).toMatchObject({
+          success: true,
+          data: { newKeyId: 'reissued-project-key' },
+        });
+        expect(boundary.double.requests).toMatchObject([
+          {
+            method: 'POST',
+            url: '/api/projects/11111111-1111-4111-8111-111111111111/keys/reissue',
+            authorization: 'Bearer cmk_user_fixture_1',
+            matchedScenario: true,
+          },
+        ]);
+        expect(await CredentialStore.getInstance().getProjectKey(projectRoot)).toMatchObject({
+          keyId: 'reissued-project-key',
+        });
+        expect(boundary.blockedUrls).toEqual([]);
+
+        if (quoted) {
+          const missing = { action: 'show' as const, missionId: 'oracle-not-found', projectRoot };
+          const local = await rbookMission(missing);
+          const missingWire = (await client.callTool({
+            name: 'rbook_mission',
+            arguments: missing,
+          })) as ToolResult;
+          expect(local.error?.suggestion).toContain('rbook_mission(action="list")');
+          expect(missingWire.structuredContent?.error?.suggestion).toBe(local.error?.suggestion);
+          expect(textOf(missingWire)).toContain(local.error?.suggestion);
+        }
+      } finally {
+        await client.close();
+        await server.close();
+        await boundary.close();
+      }
+    }
+  );
 });

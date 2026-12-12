@@ -159,7 +159,7 @@ export const WIRE_TEXT: Readonly<Record<string, WireText>> = {
       nextStepIds:
         'show/complete/drop/reopen: required; carry: omitted/[] means all pending/carried',
       carryToSprint: 'An existing sprint; omit to park',
-      reason: 'complete/drop: why',
+      reason: 'complete/drop: why, up to 500 code points',
       checkAfter: null,
       constraintAction: null,
       constraintStatus: 'list: default active',

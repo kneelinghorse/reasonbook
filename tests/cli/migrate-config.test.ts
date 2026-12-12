@@ -50,6 +50,11 @@ function deadOwner(): void {
   const journal = JSON.parse(fs.readFileSync(file, 'utf8'));
   journal.pid = 2147483647;
   fs.writeFileSync(file, JSON.stringify(journal));
+  const owner = path.join(root, '.rbook-migration.lock/owner.json');
+  if (fs.existsSync(owner)) {
+    const state = JSON.parse(fs.readFileSync(owner, 'utf8'));
+    fs.writeFileSync(owner, JSON.stringify({ ...state, pid: journal.pid }));
+  }
 }
 
 describe('shared config cutover', () => {
@@ -83,7 +88,7 @@ describe('shared config cutover', () => {
     db.close();
     expect((await migrateConfig({ HOME: home }, true)).data?.moved).toBe(false);
   });
-  it('recovers a config move whose rollback was interrupted before retrying', async () => {
+  it('recovers a config move through a different HOME alias than the interrupted rollback', async () => {
     const { source, destination, recovery } = seedConfig();
     const rename = fs.renameSync;
     const failed = jest.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
@@ -100,9 +105,159 @@ describe('shared config cutover', () => {
     const receipt = JSON.parse(fs.readFileSync(recovery, 'utf8'));
     receipt.pid = 2147483647;
     fs.writeFileSync(recovery, JSON.stringify(receipt));
-    expect((await migrateConfig({ HOME: home }, true)).success).toBe(true);
-    expect(fs.existsSync(path.join(destination, 'project-graph.sqlite'))).toBe(true);
+    fs.writeFileSync(
+      path.join(home, '.config/.rbook-config-migration.lock/owner.json'),
+      JSON.stringify({ pid: receipt.pid })
+    );
+    expect(receipt.source).toBe(source);
+    expect(receipt.destination).toBe(destination);
+    const [originalBackup] = fs.readdirSync(destination).filter((name) => name.endsWith('.bak'));
+    expect(originalBackup).toBeDefined();
+    const originalBytes = fs.readFileSync(path.join(destination, originalBackup));
+    const alias = path.join(tmp, 'home-alias');
+    fs.symlinkSync(home, alias, 'dir');
+    expect(await migrateConfig({ HOME: alias }, true)).toMatchObject({
+      success: true,
+      data: { moved: true },
+    });
+    const db = new Database(path.join(destination, 'project-graph.sqlite'), { readonly: true });
+    expect(db.prepare('SELECT value FROM witness').get()).toEqual({ value: 'registry survives' });
+    db.close();
+    expect(fs.readFileSync(path.join(destination, originalBackup))).toEqual(originalBytes);
     expect(fs.existsSync(recovery)).toBe(false);
+  });
+
+  function interruptedConfig(moved: boolean) {
+    const { source, destination, recovery } = seedConfig();
+    const current = moved ? destination : source;
+    const registry = path.join(source, 'project-graph.sqlite');
+    const backup = 'project-graph.sqlite.pre-migrate-fixture.bak';
+    const db = new Database(registry);
+    db.pragma('journal_mode = DELETE');
+    db.close();
+    fs.copyFileSync(registry, path.join(source, backup));
+    if (moved) fs.renameSync(source, destination);
+    const lock = path.join(home, '.config/.rbook-config-migration.lock');
+    fs.mkdirSync(lock);
+    fs.writeFileSync(
+      recovery,
+      JSON.stringify({
+        pid: 2147483647,
+        source,
+        destination,
+        modes: { 'project-graph.sqlite': 'wal' },
+        phase: 'prepared',
+      })
+    );
+    return {
+      source,
+      destination,
+      recovery,
+      lock,
+      backup: path.join(current, backup),
+      profile: path.join(current, 'profile.md'),
+    };
+  }
+
+  it('retains a live config guard even when the journal names a process that has exited', async () => {
+    const config = interruptedConfig(false);
+    const owner = path.join(config.lock, 'owner.json');
+    const live = JSON.stringify({ pid: process.pid });
+    fs.writeFileSync(owner, live);
+    const journal = fs.readFileSync(config.recovery);
+    const backup = fs.readFileSync(config.backup);
+    const result = await migrateConfig({ HOME: home }, true);
+    expect(result.error?.message).toContain('live or unknown owner');
+    expect(fs.readFileSync(owner, 'utf8')).toBe(live);
+    expect(fs.readFileSync(config.recovery)).toEqual(journal);
+    expect(fs.readFileSync(config.backup)).toEqual(backup);
+    expect(fs.existsSync(config.destination)).toBe(false);
+  });
+
+  it.each([
+    ['old path', true],
+    ['destination', false],
+  ] as const)(
+    'retains interrupted config and backup when the %s is a dangling link',
+    async (_, moved) => {
+      const config = interruptedConfig(moved);
+      const obstructed = moved ? config.source : config.destination;
+      const missing = path.join(tmp, 'missing-link-target');
+      fs.symlinkSync(missing, obstructed);
+      const journal = fs.readFileSync(config.recovery);
+      const backup = fs.readFileSync(config.backup);
+      const occupying = fs.lstatSync(obstructed);
+      const result = await migrateConfig({ HOME: home }, true);
+      expect(result.error?.message).toContain(`will not overwrite ${obstructed}`);
+      expect(fs.lstatSync(obstructed).ino).toBe(occupying.ino);
+      expect(fs.readlinkSync(obstructed)).toBe(missing);
+      expect(fs.readFileSync(config.recovery)).toEqual(journal);
+      expect(fs.readFileSync(config.backup)).toEqual(backup);
+      expect(fs.readFileSync(config.profile, 'utf8')).toBe('Operator preferences');
+      expect(fs.existsSync(config.lock)).toBe(true);
+      fs.unlinkSync(obstructed);
+      expect(await migrateConfig({ HOME: home }, true)).toMatchObject({
+        success: true,
+        data: { moved: true },
+      });
+    }
+  );
+
+  it('rechecks the rollback target after the open-file probe before renaming the recovered config', async () => {
+    const config = interruptedConfig(true);
+    const journal = fs.readFileSync(config.recovery);
+    const backup = fs.readFileSync(config.backup);
+    let occupant: number | undefined;
+    jest.spyOn(guard, 'assertNoOpenFiles').mockImplementationOnce((folder) => {
+      expect(folder).toBe(config.destination);
+      fs.mkdirSync(config.source);
+      occupant = fs.lstatSync(config.source).ino;
+    });
+    const result = await migrateConfig({ HOME: home }, true);
+    expect(result.error?.message).toContain(`will not overwrite ${config.source}`);
+    expect(fs.lstatSync(config.source).ino).toBe(occupant);
+    expect(fs.readdirSync(config.source)).toEqual([]);
+    expect(fs.readFileSync(config.recovery)).toEqual(journal);
+    expect(fs.readFileSync(config.backup)).toEqual(backup);
+    expect(fs.existsSync(config.lock)).toBe(true);
+  });
+
+  it('rechecks the rollback target after a failed apply and retains its journal and backup', async () => {
+    const { source, destination, recovery } = seedConfig();
+    const rename = fs.renameSync;
+    jest.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      rename(from, to);
+      if (from === source && to === destination) throw new Error('interrupted after rename');
+    });
+    let occupant: number | undefined;
+    jest.spyOn(guard, 'assertNoOpenFiles').mockImplementation((folder) => {
+      if (folder === destination) {
+        fs.mkdirSync(source);
+        occupant = fs.lstatSync(source).ino;
+      }
+    });
+    const result = await migrateConfig({ HOME: home }, true);
+    expect(result.error?.code).toBe('MIGRATION_RECOVERY_REQUIRED');
+    expect(result.error?.message).toContain(`will not overwrite ${source}`);
+    expect(fs.lstatSync(source).ino).toBe(occupant);
+    expect(fs.readdirSync(source)).toEqual([]);
+    expect(JSON.parse(fs.readFileSync(recovery, 'utf8')).source).toBe(source);
+    expect(fs.readdirSync(destination).some((name) => name.endsWith('.bak'))).toBe(true);
+  });
+
+  it('rejects a receipt naming an unrelated config parent even when both basenames are valid', async () => {
+    const config = interruptedConfig(true);
+    const receipt = JSON.parse(fs.readFileSync(config.recovery, 'utf8'));
+    const foreign = path.join(tmp, 'foreign', '.config');
+    fs.mkdirSync(foreign, { recursive: true });
+    receipt.destination = path.join(foreign, 'rbook');
+    fs.writeFileSync(config.recovery, JSON.stringify(receipt));
+    const result = await migrateConfig({ HOME: home }, true);
+    expect(result.error?.message).toContain(`Invalid recovery paths in ${config.recovery}`);
+    expect(fs.existsSync(config.lock)).toBe(true);
+    expect(fs.existsSync(config.source)).toBe(false);
+    expect(fs.readFileSync(config.profile, 'utf8')).toBe('Operator preferences');
+    expect(fs.existsSync(config.backup)).toBe(true);
   });
   /** A program that keeps a file in the folder open, as lsof sees it, and its stop. */
   async function holder(file: string) {

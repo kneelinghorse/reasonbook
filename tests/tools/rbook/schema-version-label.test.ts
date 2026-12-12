@@ -500,10 +500,10 @@ const EXPECTED_WRITER_KEYS: readonly WriterKeySite[] = sortSourceSites([
   // Owner resolution keeps the sign-in's identity and only the already registered dashboard id.
   ...[
     // s110-m03: down three for the dashboard-name tie; same writers and keys.
-    [243, "'dashboard_slug'"],
-    [261, "'dashboard_project_id'"],
-    [289, "'owner'"],
-    [290, "'dashboard_username'"],
+    [245, "'dashboard_slug'"],
+    [263, "'dashboard_project_id'"],
+    [291, "'owner'"],
+    [292, "'dashboard_username'"],
   ].map(([line, key]) => ({
     file: 'tools/rbook/owner-resolution.ts',
     line: Number(line),

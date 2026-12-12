@@ -130,7 +130,7 @@ export interface RbookMissionStatusResult {
     /** Total active items (in_progress + current) */
     activeCount: number;
 
-    /** Number of queued items */
+    /** Total queued items in scope, before the display limit. */
     queuedCount: number;
 
     /** Number of blocked items (if included) */
@@ -238,7 +238,10 @@ export async function rbookMissionStatus(
       const sprintsMap = new Map((sprintsResult.data ?? []).map((s) => [s.id, s]));
 
       // Identify the active sprint for queue scoping
-      const activeSprintInfo = findActiveSprint(client, sprintsMap);
+      const activeSprintResult = findActiveSprint(client, sprintsMap);
+      if (!activeSprintResult.success)
+        return createError<RbookMissionStatusResult>(activeSprintResult.error!);
+      const activeSprintInfo = activeSprintResult.data ?? null;
       const activeSprint = activeSprintInfo ? sprintToContext(activeSprintInfo.sprint) : null;
 
       // Fetch In Progress missions (no limit - show all active work)
@@ -337,6 +340,7 @@ export async function rbookMissionStatus(
       const current = (currentResult.data ?? []).map((m) => parseMissionWithContext(m, sprintsMap));
       // s97-m13 (#662): the whole queue in Requires order, then the limit; the next action reads
       // the whole of it, so a ready mission past the limit is still the one named.
+      const queuedCount = queuedMissions.length;
       const ordered = orderByRequires(client, queuedMissions);
       const queue = ordered.missions.map((m) => ({
         ...parseMissionWithContext(m, sprintsMap),
@@ -346,7 +350,6 @@ export async function rbookMissionStatus(
 
       // Calculate summary
       const activeCount = inProgress.length + current.length;
-      const queuedCount = queued.length;
       const blockedCount = blockedMissions?.length ?? null;
 
       // Determine next action recommendation
@@ -483,16 +486,14 @@ interface ActiveSprintInfo {
 function findActiveSprint(
   client: RbookDatabaseClient,
   sprintsMap: Map<string, Sprint>
-): ActiveSprintInfo | null {
+): RbookToolResult<ActiveSprintInfo | null> {
   const sprintId = resolveCurrentSprintId(client);
-  if (!sprintId) {
-    return null;
-  }
-  const sprint = sprintsMap.get(sprintId);
-  if (!sprint) {
-    return null;
-  }
-  return { sprint, isComplete: isSprintComplete(client, sprintId) };
+  const sprint = sprintId ? sprintsMap.get(sprintId) : undefined;
+  if (!sprint) return createSuccess(null);
+
+  const completion = isSprintComplete(client, sprint.id);
+  if (!completion.success) return createError(completion.error!);
+  return createSuccess({ sprint, isComplete: completion.data === true });
 }
 
 /**
@@ -500,14 +501,13 @@ function findActiveSprint(
  * none are still open (In Progress / Current / Queued / Blocked). A sprint with no
  * missions yet is not complete (there is nothing done).
  */
-function isSprintComplete(client: RbookDatabaseClient, sprintId: string): boolean {
+function isSprintComplete(client: RbookDatabaseClient, sprintId: string): RbookToolResult<boolean> {
   const hasMissions = client.getOne<{ one: number }>(
     `SELECT 1 AS one FROM missions WHERE sprint_id = ? LIMIT 1`,
     [sprintId]
   );
-  if (!hasMissions.success || !hasMissions.data) {
-    return false;
-  }
+  if (!hasMissions.success) return createError(hasMissions.error!);
+  if (!hasMissions.data) return createSuccess(false);
   const openMission = client.getOne<{ one: number }>(
     `SELECT 1 AS one FROM missions
       WHERE sprint_id = ?
@@ -515,7 +515,8 @@ function isSprintComplete(client: RbookDatabaseClient, sprintId: string): boolea
       LIMIT 1`,
     [sprintId]
   );
-  return !(openMission.success && openMission.data);
+  if (!openMission.success) return createError(openMission.error!);
+  return createSuccess(!openMission.data);
 }
 
 /**

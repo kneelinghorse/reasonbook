@@ -1348,6 +1348,10 @@ export class DashboardClient {
       }
 
       const json = (await response.json()) as Record<string, unknown>;
+      if (path === '/api/projects/me' && json?.success !== undefined && json.success !== true)
+        return createError(
+          RbookErrors.dashboardError('The project listing (/api/projects/me) reported failure.')
+        );
       // Dashboard API wraps responses in {success, data} envelope — unwrap it
       const data = (json && typeof json === 'object' && 'data' in json ? json.data : json) as T;
       return createSuccess(data);
@@ -1568,14 +1572,42 @@ export class DashboardClient {
    * leaves archived projects out (s110-m02: 10 of the account's 30 on 2026-11-03), which
    * listOwnedProjects() and listDirectory() include.
    */
-  async getMyProjects(): Promise<RbookToolResult<GetMyProjectsResult>> {
+  async getMyProjects({ requireProjectIds = false }: { requireProjectIds?: boolean } = {}): Promise<
+    RbookToolResult<GetMyProjectsResult>
+  > {
     const result = await this.request<GetMyProjectsResult>('GET', '/api/projects/me');
     if (!result.success || !result.data) {
       return result;
     }
+    if (requireProjectIds) {
+      // Account reconciliation relies on absence as evidence. The normalizer defaults missing
+      // rows and IDs, so validate the raw list before it can turn a malformed answer into absence.
+      const { projects, totalCount } = result.data;
+      if (
+        !Array.isArray(projects) ||
+        (totalCount != null && totalCount !== projects.length) ||
+        projects.some(
+          (row) =>
+            !row ||
+            typeof row !== 'object' ||
+            typeof row.id !== 'string' ||
+            !row.id ||
+            row.id.trim() !== row.id ||
+            (row.isOwner !== undefined && typeof row.isOwner !== 'boolean') ||
+            [row.name, row.slug, row.owner, row.address].some(
+              (field) => field != null && typeof field !== 'string'
+            )
+        )
+      )
+        return createError(
+          RbookErrors.dashboardError(
+            'The project listing (/api/projects/me) was malformed or incomplete.'
+          )
+        );
+    }
     const user = result.data.user;
     const identity =
-      user && typeof user.id === 'string' && user.id
+      user && typeof user.id === 'string' && user.id.trim()
         ? { id: user.id, username: typeof user.username === 'string' ? user.username : null }
         : undefined;
     return createSuccess({

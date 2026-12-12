@@ -108,7 +108,7 @@ export async function inspectUploadOwner(
   try {
     const identity = readIdentity(projectRoot);
     if (!identity.id) return { ...unconfirmed(), skipped: true };
-    const probe = await resolved.client.getMyProjects();
+    const probe = await resolved.client.getMyProjects({ requireProjectIds: true });
     if (!probe.success || !probe.data)
       return {
         ...unconfirmed(),
@@ -189,7 +189,9 @@ async function ownerUserClient(
       error = resolved.error;
       continue;
     }
-    const probe = await resolved.data.client.getMyProjects();
+    const probe = await resolved.data.client.getMyProjects({
+      requireProjectIds: identity.id !== null,
+    });
     if (!probe.success || !probe.data) {
       if (status(probe.error) !== 401) authOnly = false;
       error = probe.error;
@@ -218,7 +220,9 @@ export async function recheckUploadAuth(
     store.clearCache();
     const resolved = await DashboardClient.fromEnvForProject(projectRoot);
     if (!resolved.success || !resolved.data) return failed(resolved.error);
-    const probe = await resolved.data.client.getMyProjects();
+    const probe = await resolved.data.client.getMyProjects({
+      requireProjectIds: identity.id !== null,
+    });
     if (probe.success && probe.data) {
       if (!identity.id && !identity.owner)
         return { recovered: true, authFirstFailedAt: null, ownerConfirmed: false };

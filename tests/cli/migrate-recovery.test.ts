@@ -42,10 +42,13 @@ const options = () => ({
   checkProcesses: false,
 });
 function deadOwner(): void {
-  const file = path.join(root, JOURNAL);
-  const journal = JSON.parse(fs.readFileSync(file, 'utf8'));
-  journal.pid = 2147483647;
-  fs.writeFileSync(file, JSON.stringify(journal));
+  for (const file of [
+    path.join(root, JOURNAL),
+    path.join(root, '.rbook-migration.lock', 'owner.json'),
+  ]) {
+    const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+    fs.writeFileSync(file, JSON.stringify({ ...state, pid: 2147483647 }));
+  }
 }
 
 describe('recoverable project cutover', () => {
@@ -75,6 +78,7 @@ describe('recoverable project cutover', () => {
     const oldDirectory = path.join(root, LEGACY.recordDirectory);
     fs.renameSync(oldDirectory, path.join(root, 'rbook'));
     fs.mkdirSync(oldDirectory);
+    fs.mkdirSync(path.join(root, '.rbook-migration.lock'));
     const marker = path.join(oldDirectory, 'owner.txt');
     fs.writeFileSync(marker, 'Other writer');
     fs.writeFileSync(
@@ -84,6 +88,10 @@ describe('recoverable project cutover', () => {
         source: oldDirectory,
         destination: path.join(root, 'rbook'),
         phase: 'folder',
+        originalIgnore: null,
+        ignoreMode: 0o644,
+        backup: path.join(root, 'rbook/db/snapshots/backup.sqlite'),
+        journalMode: 'delete',
       })
     );
     expect(() => recoverMigration(root)).toThrow('both exist');

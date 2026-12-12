@@ -277,7 +277,7 @@ exports[`Tool definitions contract registered tool schema stays stable 1`] = `
           "type": "string",
         },
         "reason": {
-          "description": "complete/drop: why",
+          "description": "complete/drop: why, up to 500 code points",
           "type": "string",
         },
         "recencyWeight": {

@@ -15,35 +15,13 @@ import {
   type GitContext,
 } from './migrate-git';
 import { ignoreSourceNotes } from './migrate-ignore-sources';
+import { inspectMoveIndex } from './migrate-index-inventory';
+import { planRecordIgnore, recordIgnoreEdit } from './migrate-record-ignore';
+
+export { planRecordIgnore, recordIgnoreEdit };
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const STORE = new RegExp(`db/${escape(LEGACY.databaseFile)}`, 'i');
-/** The lines migrate appends to the record's own .gitignore, as 4.10.0 did (migrate-store.ts:265-276). */
-const MIGRATE_LINES = [
-  'db/*.sqlite',
-  'db/*.sqlite-wal',
-  'db/*.sqlite-shm',
-  'db/snapshots/pre-migrate-*.sqlite',
-];
-
-/**
- * migrate's edit of the record's own .gitignore, one function wherever it is applied: the working
- * tree, the dry run's temporary repository and the index blob. A negation keeps its words: rewritten,
- * !db/cmos.sqlite.bak would re-include every db/*.sqlite.bak (round 8, note 1). db/snapshots/ joins,
- * as the seed has it, only when no file under it is tracked (settled item 8).
- */
-export function recordIgnoreEdit(original: string, trackedSnapshots: boolean): string {
-  let updated = original
-    .split('\n')
-    .map((line) =>
-      line.startsWith('!') ? line : line.split(`db/${LEGACY.databaseFile}`).join('db/*.sqlite')
-    )
-    .join('\n');
-  // Last matching rule wins: an earlier copy may be followed by a negation.
-  for (const pattern of [...MIGRATE_LINES, ...(trackedSnapshots ? [] : ['db/snapshots/'])])
-    updated += `${updated && !updated.endsWith('\n') ? '\n' : ''}${pattern}\n`;
-  return updated;
-}
 
 /**
  * A .gitignore's text with an anchored rbook/ twin after each line naming the record folder at rel,
@@ -58,7 +36,7 @@ export function twinsOf(
   text: string,
   rel: string,
   ignorecase: boolean
-): { text: string; added: string[] } {
+): { text: string; added: string[]; matching: string[] } {
   // Critic B round 1: the text is read as latin1, so rel is matched and written as its UTF-8 bytes.
   rel = Buffer.from(rel, 'utf8').toString('latin1');
   const predicate = new RegExp(
@@ -69,6 +47,7 @@ export function twinsOf(
   const lines = text.split('\n');
   const out: string[] = [];
   const added: string[] = [];
+  const matching: string[] = [];
   for (const [index, line] of lines.entries()) {
     out.push(line);
     // git skips a UTF-8 byte-order mark before the first line.
@@ -83,9 +62,9 @@ export function twinsOf(
       if (!following.includes(form)) {
         out.push(form);
         added.push(form);
-      }
+      } else matching.push(form);
   }
-  return { text: out.join('\n'), added };
+  return { text: out.join('\n'), added, matching };
 }
 
 export interface ChainFile {
@@ -98,6 +77,7 @@ export interface ChainFile {
   readonly before: string | null;
   readonly after: string | null;
   readonly added: string[];
+  readonly matching: string[];
 }
 
 export interface IgnorePlan {
@@ -114,10 +94,19 @@ function chainOf(root: string, folder: string, context: GitContext | null): Chai
   const read = (file: string, dirRel: string, rel: string): ChainFile | null => {
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
     if (!stat) return null;
-    if (!stat.isFile()) return { file, dirRel, rel, before: null, after: null, added: [] };
+    if (!stat.isFile())
+      return { file, dirRel, rel, before: null, after: null, added: [], matching: [] };
     const before = fs.readFileSync(file, 'latin1');
     const twins = twinsOf(before, rel, context?.ignorecase ?? false);
-    return { file, dirRel, rel, before, after: twins.text, added: twins.added };
+    return {
+      file,
+      dirRel,
+      rel,
+      before,
+      after: twins.text,
+      added: twins.added,
+      matching: twins.matching,
+    };
   };
   if (!context)
     return [read(path.join(root, '.gitignore'), '', folder)].filter(Boolean) as ChainFile[];
@@ -132,6 +121,15 @@ function chainOf(root: string, folder: string, context: GitContext | null): Chai
     if (!dirRel) break;
   }
   return chain;
+}
+
+/** The current files and any adjacent rbook/ twins, without a move's write preflight. */
+export function inspectIgnoreTwins(
+  root: string,
+  env: NodeJS.ProcessEnv,
+  folder: string
+): readonly ChainFile[] {
+  return chainOf(root, folder, gitContext(root, env));
 }
 
 /**
@@ -158,16 +156,29 @@ export function planIgnores(
       left.push(
         `${link.file} is a symlink, which git does not read as a .gitignore; migrate did not write through it.`
       );
-  if (!context || retry) return { git: context, folder, trackedSnapshots: false, chain, left };
+  if (!context || retry) {
+    if (!retry) planRecordIgnore(path.join(root, folder, '.gitignore'), false);
+    return { git: context, folder, trackedSnapshots: false, chain, left };
+  }
   const old = context.prefix + folder;
-  const staged = stagedEntries(context, literal(old));
-  const gitlink = staged.find((entry) => entry.mode === '160000');
-  if (gitlink)
+  const { sourceGitlink, sourceGitlinkExact } = inspectMoveIndex(
+    context,
+    old,
+    context.prefix + 'rbook',
+    true
+  );
+  if (sourceGitlink) {
+    const hazard = sourceGitlinkExact
+      ? `${old}/ holds a submodule, ${sourceGitlink}`
+      : `${old}/ may hold the submodule indexed at ${sourceGitlink}`;
     throw new Error(
-      `Refusing migration because ${old}/ holds a submodule, ${gitlink.path}: renaming its folder would break the submodule's link to its repository, and no retry could finish the move. Move the submodule out of the record folder first; nothing was moved.`
+      `Refusing migration because ${hazard}: renaming its folder would break the submodule's link to its repository, and no retry could finish the move. Move the submodule out of the record folder first; nothing was moved.`
     );
+  }
+  const staged = stagedEntries(context, literal(old));
   ignoreSourceNotes(context, folder, left);
   const trackedSnapshots = staged.some((entry) => entry.path.startsWith(`${old}/db/snapshots/`));
+  planRecordIgnore(path.join(root, folder, '.gitignore'), trackedSnapshots);
   if (trackedSnapshots)
     left.push(
       `${old}/db/snapshots/ holds tracked files, so migrate did not add db/snapshots/ to the record's .gitignore; its own backups stay ignored by db/snapshots/pre-migrate-*.sqlite.`

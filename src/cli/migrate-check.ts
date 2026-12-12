@@ -3,9 +3,8 @@
 // ABOUTME: renames, in migrate's environment and the caller's, the rename back on a difference, and what the owner is told.
 import fs from 'fs';
 import path from 'path';
-import { LEGACY } from '../intelligence/legacy-compat';
 import { gitMarker, LOCATION, runGit } from './migrate-git';
-import { cutoverSeams } from './migrate-state';
+import { renameRecordBack } from './migrate-rollback';
 import { takeSnapshot, type Snapshot, type SnapshotOptions } from './migrate-snapshot';
 import { compareSnapshots, type Refusal } from './migrate-snapshot-compare';
 
@@ -198,26 +197,19 @@ const strayFolder = (reason: string, source: string, destination: string) =>
  */
 export function renameBack(source: string, destination: string, reason: string): void {
   const store = path.join(destination, 'db', 'rbook.sqlite');
-  const old = path.join(destination, 'db', LEGACY.databaseFile);
-  if (fs.lstatSync(source, { throwIfNoEntry: false }))
-    throw new Error(strayFolder(reason, source, destination));
-  if (fs.lstatSync(old, { throwIfNoEntry: false }))
+  const refuseTarget = (file: string, kind: 'folder' | 'database'): never => {
+    if (kind === 'folder') throw new Error(strayFolder(reason, source, destination));
     throw new Error(
-      `${reason} migrate could not rename the record back: ${old} appeared during the move. It is another program's database, not the record's, which is ${store}. Inspect it and move it aside, then run reasonbook migrate --apply again.`
+      `${reason} migrate could not rename the record back: ${file} appeared during the move. It is another program's database, not the record's, which is ${store}. Inspect it and move it aside, then run reasonbook migrate --apply again.`
     );
+  };
   try {
-    fs.renameSync(store, old);
-    cutoverSeams.atCheck('store back');
-    fs.renameSync(destination, source);
+    renameRecordBack(source, destination, true, refuseTarget);
   } catch (error) {
-    // The old folder can appear between the two renames back too (critic A, round 1, finding 6).
-    if (fs.lstatSync(source, { throwIfNoEntry: false }))
-      throw new Error(strayFolder(reason, source, destination));
-    throw new Error(
-      `${reason} migrate could not rename the record back: ${(error as Error).message}`
-    );
+    const message = (error as Error).message;
+    if (message.startsWith(reason)) throw error;
+    throw new Error(`${reason} migrate could not rename the record back: ${message}`);
   }
-  cutoverSeams.atCheck('folder back');
 }
 
 type Named = readonly [file: string, what: string];

@@ -8,6 +8,9 @@ import * as http from 'http';
 import * as os from 'os';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
+import { Client } from '@modelcontextprotocol/client';
+import { InMemoryTransport, Server } from '@modelcontextprotocol/server';
+import { buildMissionProtocolContext, registerToolHandlers } from '../../../src/index';
 import { DashboardClient } from '../../../src/tools/rbook/dashboard-client';
 import { uploadFailure } from '../../../src/tools/rbook/dashboard-upload-attempt';
 import { formatUploadNotice } from '../../../src/tools/rbook/dashboard-upload-notice';
@@ -45,11 +48,14 @@ interface LocalProject {
   file: string;
   id: string;
 }
+const toolText = (result: Awaited<ReturnType<Client['callTool']>>): string =>
+  result.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n');
 let tmp: string;
 let server: http.Server;
 let client: DashboardClient;
 let projects: RemoteProject[];
 let requests: string[];
+let received: Array<{ method: string | undefined; url: string; authorization: string | undefined }>;
 /** Every sync the double received: the slug it targets and the store bytes it carried (critic A, F6). */
 let syncs: Array<{ slug: string; snapshot: Buffer; accepted: boolean }>;
 /**
@@ -63,6 +69,7 @@ let mineStatus: number;
 /** s114-m07: who /me says is signed in (null: no user), and its status. */
 let meUser: string | null;
 let meStatus: number;
+let meOverride: object | undefined;
 /** s114-m07: what a sync answers with in data.errors (next step 937, T1). */
 let syncErrors: string[];
 /** s114-m07: slugs of projects deleted on the dashboard, whose syncs answer 410 until re-created. */
@@ -154,6 +161,7 @@ beforeEach(async () => {
   });
   projects = [];
   requests = [];
+  received = [];
   syncs = [];
   projectKeyScope = null;
   purges = 0;
@@ -161,6 +169,7 @@ beforeEach(async () => {
   mineStatus = 200;
   meUser = 'tester';
   meStatus = 200;
+  meOverride = undefined;
   syncErrors = [];
   deletedSlugs = new Set();
   deadProjectKey = false;
@@ -172,6 +181,7 @@ beforeEach(async () => {
       try {
         const url = req.url ?? '';
         requests.push(url);
+        received.push({ method: req.method, url, authorization: req.headers.authorization });
         res.setHeader('Content-Type', 'application/json');
         const answer = (status: number, data: unknown) => {
           res.statusCode = status;
@@ -186,20 +196,23 @@ beforeEach(async () => {
             answer(meStatus, { success: false, error: `The account answer failed (${meStatus}).` });
             return;
           }
-          answer(200, {
-            data: {
-              ...(meUser === null ? {} : { user: { id: `user-${meUser}`, username: meUser } }),
-              projects: projects
-                .filter((p) => !p.archived)
-                .map((p) => ({
-                  id: p.id,
-                  name: p.projectName,
-                  slug: p.slug,
-                  isOwner: p.isOwner,
-                  owner: p.isOwner ? 'tester' : 'another-owner',
-                })),
-            },
-          });
+          answer(
+            200,
+            meOverride ?? {
+              data: {
+                ...(meUser === null ? {} : { user: { id: `user-${meUser}`, username: meUser } }),
+                projects: projects
+                  .filter((p) => !p.archived)
+                  .map((p) => ({
+                    id: p.id,
+                    name: p.projectName,
+                    slug: p.slug,
+                    isOwner: p.isOwner,
+                    owner: p.isOwner ? 'tester' : 'another-owner',
+                  })),
+              },
+            }
+          );
           return;
         }
         if (url === '/api/projects/mine') {
@@ -700,23 +713,112 @@ describe('#907: a store the dashboard lists as owned uploads instead of register
       expect(result?.error?.suggestion).toContain(
         `rbook_auth(action="revoke", projectRoot="${project.root}")`
       );
+      expect(result?.error?.suggestion).not.toContain('Un-archive');
       expect(metadata(project).dashboard_registered).toBeUndefined();
       expect(registrations()).toEqual([]);
     }
   );
 
-  it.each(['an unlisted id', 'no dashboard id'])(
-    'a project-scoped key with %s sends no registration and says to sign in with a user key',
-    async (kind) => {
-      const project = await local('unlisted', 'Unlisted');
-      if (kind === 'an unlisted id') known(project, { id: randomUUID(), slug: 'unlisted' });
+  it.each([null, ' \t'])(
+    'a project-scoped key with no usable dashboard id (%j) keeps the first-registration route',
+    async (id) => {
+      const project = await local('first-registration', 'First Registration');
+      if (id !== null) known(project, { id, slug: 'first-registration' });
       const result = await checkAndRegister(project.root, client, 'project-scoped');
       expect(result?.error?.code).toBe('REGISTRATION_NEEDS_USER_KEY');
       expect(result?.error?.message).toContain('Nothing was uploaded');
+      expect(result?.error?.suggestion).toContain('rbook_auth(action="login_init")');
+      expect(result?.error?.suggestion).toContain(
+        `rbook_auth(action="revoke", projectRoot="${project.root}")`
+      );
+      expect(result?.error?.suggestion).not.toContain('Un-archive');
       expect(metadata(project).dashboard_registered).toBeUndefined();
       expect(registrations()).toEqual([]);
     }
   );
+
+  it.each([
+    ['missing projects', {}],
+    ['null projects', { projects: null }],
+    ['non-array projects', { projects: {} }],
+    ['non-record row', { projects: [null] }],
+    ['missing row id', { projects: [{ name: 'Different project' }] }],
+    ['spaced row id', { projects: [{ id: ' incumbent ' }] }],
+    ['invalid owner flag', { projects: [{ id: 'incumbent', isOwner: 'true' }] }],
+    ['incomplete count', { projects: [], totalCount: 1 }],
+  ] as const)('a %s /me response gives no restore or revoke remedy', async (_, shape) => {
+    const project = await local('unverified-listing', 'Unverified Listing');
+    known(project, { id: 'incumbent', slug: 'unverified-listing' });
+    meOverride = { data: { user: { id: 'user-tester', username: 'tester' }, ...shape } };
+    const result = await checkAndRegister(project.root, client, 'project-scoped');
+    expect(result?.error?.code).toBe('DASHBOARD_ERROR');
+    expect(result?.error?.message).toContain('/api/projects/me');
+    expect(result?.error?.suggestion).not.toMatch(/Un-archive|revoke/);
+    expect(metadata(project).dashboard_project_id).toBe('incumbent');
+    expect(metadata(project).dashboard_registered).toBeUndefined();
+    expect(requests).toEqual(['/api/projects/me']);
+  });
+
+  it('a 200 /me envelope declaring failure gives no restore remedy', async () => {
+    const project = await local('failed-envelope', 'Failed Envelope');
+    known(project, { id: 'incumbent', slug: 'failed-envelope' });
+    meOverride = {
+      success: false,
+      data: { user: { id: 'user-tester', username: 'tester' }, projects: [] },
+    };
+    const result = await checkAndRegister(project.root, client, 'project-scoped');
+    expect(result?.error?.code).toBe('DASHBOARD_ERROR');
+    expect(result?.error?.message).toContain('/api/projects/me');
+    expect(result?.error?.suggestion).not.toContain('Un-archive');
+    expect(requests).toEqual(['/api/projects/me']);
+  });
+
+  it.each([null, 'different-account'])(
+    'does not infer an archive from a successful /me for the account %j',
+    async (username) => {
+      const project = await local('unconfirmed-owner', 'Unconfirmed Owner');
+      known(project, { id: 'incumbent', slug: 'unconfirmed-owner' });
+      meUser = username;
+      const result = await checkAndRegister(project.root, client, 'project-scoped');
+      expect(result?.error?.code).toBe('DASHBOARD_OWNER_MISMATCH');
+      expect(result?.error?.suggestion).not.toMatch(/Un-archive|revoke/);
+      expect(requests).toEqual(['/api/projects/me']);
+    }
+  );
+
+  it('retains the HTTP listing refusal when /me is unavailable and a saved id exists', async () => {
+    const project = await local('failed-listing', 'Failed Listing');
+    known(project, { id: 'incumbent', slug: 'failed-listing' });
+    meStatus = 503;
+    const direct = await client.getMyProjects();
+    const result = await checkAndRegister(project.root, client, 'project-scoped');
+    expect(result?.error).toEqual(direct.error);
+    expect(result?.error?.message).toContain('503');
+    expect(result?.error?.suggestion).not.toContain('Un-archive');
+    expect(registrations()).toEqual([]);
+  });
+
+  it('a malformed owned row cannot mark the saved record as replaced during a close', async () => {
+    const project = await local('false-replacement', 'False Replacement');
+    known(project, { id: 'incumbent', slug: 'false-replacement' });
+    meOverride = {
+      data: {
+        user: { id: 'user-tester', username: 'tester' },
+        projects: [{ slug: 'false-replacement', name: 'False Replacement', isOwner: true }],
+      },
+    };
+    await useProjectKey(project.root);
+    await closeSession(project.root);
+    expect(graph.readUploadState(project.id)).toMatchObject({
+      lastOutcome: 'failed',
+      blocked: false,
+      pauseReason: null,
+      lastError: expect.stringContaining('/api/projects/me'),
+    });
+    expect(metadata(project).dashboard_project_id).toBe('incumbent');
+    expect(metadata(project).dashboard_registered).toBeUndefined();
+    expect(received.filter((entry) => entry.method !== 'GET')).toEqual([]);
+  });
 
   it('a second store named like a record and holding its id, closed with a user key, never uploads over it', async () => {
     // Round 2, verifier A, N1: the old matcher's name tier could leave a store in exactly this state.
@@ -807,19 +909,110 @@ describe('#907: a store the dashboard lists as owned uploads instead of register
     expect(graph.readUploadState(project.id)?.lastError ?? null).toBeNull();
   });
 
-  it('an MCP close signed by the project-scoped key refuses an unlisted store, and the stored outcome keeps the remedy', async () => {
-    const project = await local('unlisted-key', 'Unlisted');
-    known(project, { id: randomUUID(), slug: 'unlisted' });
-    await useProjectKey(project.root);
-    await closeSession(project.root);
-    expect(registrations()).toEqual([]);
-    expect(requests).not.toContain('/api/sync/sqlite-backfill');
-    const lastError = graph.readUploadState(project.id)?.lastError ?? '';
-    expect(lastError).toContain("this project's own key cannot register it");
-    // The notice reads this outcome, so the way out is shown where the refusal is.
-    expect(lastError).toContain('rbook_auth(action="login_init")');
-    expect(lastError).toContain('rbook_auth(action="revoke"');
-  });
+  it.each([false, true])(
+    'registered close and status offer conditional restore; the same key then heals the same id (long=%s)',
+    async (long) => {
+      const incumbent = remote('Unlisted', {
+        archived: true,
+        ...(long ? { id: 'id-"\\\n' + '🧾'.repeat(1100) } : {}),
+      });
+      const project = await local('unlisted-key', 'Unlisted');
+      known(project, incumbent);
+      projectKeyScope = incumbent.id;
+      await useProjectKey(project.root);
+
+      const connection = new Server(
+        { name: 'registered-restore', version: '1.0.0' },
+        { capabilities: { tools: {} } }
+      );
+      registerToolHandlers(await buildMissionProtocolContext(), connection);
+      const caller = new Client({ name: 'restore-witness', version: '1.0.0' });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await connection.connect(serverTransport);
+      await caller.connect(clientTransport);
+      try {
+        const close = async () => {
+          const opened = await caller.callTool({
+            name: 'rbook_session',
+            arguments: {
+              action: 'start',
+              type: 'custom',
+              projectRoot: project.root,
+              title: 'Project-key restore witness',
+            },
+          });
+          expect(opened.structuredContent).toMatchObject({ success: true });
+          const { sessionId } = (opened.structuredContent as { data: { sessionId: string } }).data;
+          const result = await caller.callTool({
+            name: 'rbook_session',
+            arguments: {
+              action: 'complete',
+              projectRoot: project.root,
+              sessionId,
+              summary: 'Local close precedes detached upload',
+            },
+          });
+          expect(result.structuredContent).toMatchObject({
+            success: true,
+            data: { dashboardUpload: { started: true, why: null } },
+          });
+          expect(toolText(result)).toContain('Dashboard upload: started for this close');
+          await __drainCheckpointBackfill();
+        };
+
+        await close();
+        const state = graph.readUploadState(project.id);
+        expect(state).toMatchObject({ lastOutcome: 'failed', blocked: false });
+        const lastError = state?.lastError ?? '';
+        const advice = 'If it is listed as archived, use Un-archive.';
+        const retry = "Keep this folder's project key and close again after the restore.";
+        expect(lastError).toContain(
+          'Registration refused: this local record holds a saved dashboard project ID'
+        );
+        expect(lastError).toContain(advice);
+        expect(lastError).toContain(retry);
+        if (!long) expect(lastError).toContain(incumbent.id);
+        else expect(lastError).toContain('[truncated; original JSON length=');
+        expect(lastError).not.toContain('rbook_auth(action="revoke"');
+        expect(lastError.length).toBeLessThanOrEqual(2000);
+        expect(metadata(project).dashboard_registered).toBeUndefined();
+        expect(metadata(project).dashboard_project_id).toBe(incumbent.id);
+        expect(received.filter((entry) => entry.method !== 'GET')).toEqual([]);
+        expect(received.find((entry) => entry.url === '/api/projects/me')?.authorization).toBe(
+          'Bearer project-key'
+        );
+
+        const status = await caller.callTool({
+          name: 'rbook_status',
+          arguments: { projectRoot: project.root },
+        });
+        expect(status.structuredContent).toMatchObject({ success: true });
+        expect(toolText(status)).toContain('Dashboard upload:');
+        expect(toolText(status)).toContain(advice);
+        expect(toolText(status)).toContain(retry);
+
+        incumbent.archived = false;
+        await close();
+        expect(graph.readUploadState(project.id)).toMatchObject({
+          lastOutcome: 'success',
+          lastError: null,
+        });
+        expect(projects).toEqual([incumbent]);
+        expect(metadata(project).dashboard_project_id).toBe(incumbent.id);
+        expect(metadata(project).dashboard_registered).toBe('true');
+        expect(witness(incumbent.snapshot)).toBe('unlisted-key');
+        expect((await (await CredentialStore.create()).getProjectKey(project.root))?.keyId).toBe(
+          'project'
+        );
+        expect(received.filter((entry) => entry.method !== 'GET')).toEqual([
+          { method: 'POST', url: '/api/sync/sqlite-backfill', authorization: 'Bearer project-key' },
+        ]);
+      } finally {
+        await caller.close();
+        await connection.close();
+      }
+    }
+  );
 
   it('a store holding another project’s id never registers another record or uploads over that project', async () => {
     // Critic A, F1: until 3f913561 the matcher wrote another project's id and slug into a store.

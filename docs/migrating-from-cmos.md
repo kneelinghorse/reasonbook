@@ -32,7 +32,7 @@ the order this guide applies them. It checks the installs, the Claude Code and C
 manual servers, saved tool permissions, each registered project's record and the config folder:
 
 ```sh
-npx --prefer-offline -y @aquex/reasonbook@4.17.0 doctor
+npx --prefer-offline -y @aquex/reasonbook@4.18.0 doctor
 ```
 
 It writes nothing and exits 0 only when nothing needs fixing. Add `--offline` to skip its one
@@ -44,17 +44,17 @@ Requires Node.js 20 or newer. Replace a globally installed old package if presen
 
 ```sh
 npm uninstall -g @aquex/cmos-mcp
-npm install -g @aquex/reasonbook@4.17.0
+npm install -g @aquex/reasonbook@4.18.0
 reasonbook --version
 ```
 
 Without a global installation, use the scoped package explicitly:
 
 ```sh
-npx --prefer-offline -y @aquex/reasonbook@4.17.0 --version
+npx --prefer-offline -y @aquex/reasonbook@4.18.0 --version
 ```
 
-Update every manual MCP package pin to `@aquex/reasonbook@4.17.0`. A server that runs
+Update every manual MCP package pin to `@aquex/reasonbook@4.18.0`. A server that runs
 local `dist/` files needs a 4.x build too. See [client configuration](getting-started.md)
 and [harness setup](harnesses.md).
 
@@ -115,7 +115,7 @@ The command is a dry run unless you add `--apply`. Run it from the project root,
 select a root explicitly; `--project-root` is an alias for `--project`.
 
 ```sh
-npx --prefer-offline -y @aquex/reasonbook@4.17.0 migrate --project /absolute/path/to/project
+npx --prefer-offline -y @aquex/reasonbook@4.18.0 migrate --project /absolute/path/to/project
 ```
 
 The JSON result lists proposed changes and text left for review. A successful preview
@@ -124,8 +124,8 @@ does not establish that the database will be safe to move when you apply it.
 To update instructions while keeping the database where it is:
 
 ```sh
-npx --prefer-offline -y @aquex/reasonbook@4.17.0 migrate --docs-only --project /absolute/path/to/project
-npx --prefer-offline -y @aquex/reasonbook@4.17.0 migrate --docs-only --apply --project /absolute/path/to/project
+npx --prefer-offline -y @aquex/reasonbook@4.18.0 migrate --docs-only --project /absolute/path/to/project
+npx --prefer-offline -y @aquex/reasonbook@4.18.0 migrate --docs-only --apply --project /absolute/path/to/project
 ```
 
 This covers root `AGENTS.md`/`agents.md`, `CLAUDE.md`, `.mcp.json`, and the record's
@@ -150,7 +150,7 @@ before the move, and a file one writes there makes the old folder again: restart
 move, or tell them where the record is now.
 
 ```sh
-npx --prefer-offline -y @aquex/reasonbook@4.17.0 migrate --apply --project /absolute/path/to/project
+npx --prefer-offline -y @aquex/reasonbook@4.18.0 migrate --apply --project /absolute/path/to/project
 ```
 
 The command refuses configured legacy clients, a running Reasonbook runtime older than 4.0 (one
@@ -158,6 +158,13 @@ named `cmos-mcp`, or whose manifest gives a version below 4.0.0 or none it can r
 handles and unavailable process or handle inspection. It does not stop processes for you. Both
 record folders already existing, or a symlinked record or symlinked/hardlinked database, also
 cause a refusal.
+
+On Unix, apply commands for the same project or shared-config parent coordinate across processes
+on the same host and under the same OS account. The account home must provide a private
+`.reasonbook-migration-locks` directory on a filesystem that supports SQLite locking. Project path
+aliases share the same lock. If migrate reports an unsafe coordinator location, inspect the path it
+names. Keep the coordinator files in place. Let any apply started with an older CLI finish before
+using this version. Dry runs take no migration coordinator lock.
 
 Before renaming, it checkpoints the database and takes its exclusive lock, writes
 `db/snapshots/pre-migrate-<uuid>.sqlite` from it, and adds ignore rules for the database, WAL/SHM
@@ -205,6 +212,27 @@ be reached refuses when a `.gitignore` outside its checked-out area has no local
 itself cannot list what it ignores then. The check needs git 2.18.0 or later; an older git refuses
 before any write.
 
+### Finish the Git index update
+
+Run apply and retries while no other command is writing this worktree's Git index.
+The move refuses before renaming the record if the index lists a submodule under the old folder,
+including under a plausible alternate spelling. Use Git to move the submodule out of the record
+folder before rerunning apply.
+
+The database can move successfully while the index update waits. In that case the JSON result
+names the paths or conflicts in `left`, and `.rbook-migration-pending.json` records the remaining
+step. Ambiguous spellings and paths Git refuses to stage leave the index intact. Review the staged
+paths with `git ls-files --stage`. In a sparse checkout, use
+`git -c core.sparseCheckout=false ls-files -t --stage` to see stored skip-worktree flags.
+Resolve the reported paths
+individually, keeping any staged content and executable bits you intend to commit. Check the
+working-tree `.gitignore` edits too. While Git still tracks files under the old path, avoid
+`git add -A` and `git commit -a`, which can stage or commit their deletions.
+
+Rerun the same `migrate --apply` command after reconciling the paths. When it reports there are
+no tracked old paths to rewrite, review what is staged at the new path before committing. The
+pending marker clears once all follow-up steps finish.
+
 ## Move shared config separately
 
 The project command does not move credentials, profile or registry configuration. You can keep using the selected legacy config, so this step can wait until every client
@@ -212,8 +240,8 @@ using it has been upgraded. Stop all relevant runtimes and installers first. Uns
 `CMOS_CONFIG_DIR`; this command moves only the default shared folder.
 
 ```sh
-npx --prefer-offline -y @aquex/reasonbook@4.17.0 migrate --config
-npx --prefer-offline -y @aquex/reasonbook@4.17.0 migrate --config --apply
+npx --prefer-offline -y @aquex/reasonbook@4.18.0 migrate --config
+npx --prefer-offline -y @aquex/reasonbook@4.18.0 migrate --config --apply
 ```
 
 It moves `~/.config/cmos-mcp` to `~/.config/rbook`, preserving filenames and creating
@@ -239,6 +267,11 @@ during a move that refuses is kept, and the refusal names the file. A file that 
 name in `rbook/db/` is another program's database, not the record's: inspect it and move it aside
 before retrying. When a refusal cannot undo itself this way, the root `.gitignore` keeps the `/rbook/`
 lines the move added, which the refusal names; remove them if the record stays in `cmos/`.
+
+An interrupted move and its retry can each leave a backup. The receipt names the earlier backup at
+the path where it survives. A refusal also names matching ancestor ignore rules it can still see
+and says when it can verify an addition. A successful retry reports a preserved edit at its current
+record path.
 
 A failure after the project move can leave the new store intact with
 `.rbook-migration-pending.json`. Restore the missing precondition and rerun the project

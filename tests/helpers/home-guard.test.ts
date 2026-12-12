@@ -15,14 +15,19 @@ it('uses one patch per worker and keeps the read accessor independent of the act
   const original = path.join(os.tmpdir(), 'original-home');
   const first = path.join(os.tmpdir(), 'sentinel-first');
   const second = path.join(os.tmpdir(), 'sentinel-next');
-  const workerOs = { homedir: () => original };
+  const workerOs = { homedir: () => original, userInfo: os.userInfo };
   const unguarded = workerOs.homedir;
+  const unguardedAccount = workerOs.userInfo;
   installHomeGuard(workerOs, first);
   const patched = workerOs.homedir;
+  const patchedAccount = workerOs.userInfo;
   expect(workerOs.homedir()).toBe(first);
+  expect(workerOs.userInfo().homedir).toBe(first);
   installHomeGuard(workerOs, second);
   expect(workerOs.homedir).toBe(patched);
+  expect(workerOs.userInfo).toBe(patchedAccount);
   expect(workerOs.homedir()).toBe(second);
+  expect(workerOs.userInfo({ encoding: 'buffer' }).homedir).toEqual(Buffer.from(second));
   expect(fixtureReadHome({ HOME: second, JEST_RECORD_FIXTURE_HOME: original })).toBe(original);
   expect(workerOs.homedir()).toBe(second);
   expect(() => fixtureReadHome({ HOME: second })).toThrow('Jest fixture read home is unavailable');
@@ -30,6 +35,7 @@ it('uses one patch per worker and keeps the read accessor independent of the act
   expect(workerOs.homedir).toBe(patched);
   restoreHomeGuard(workerOs, second);
   expect(workerOs.homedir).toBe(unguarded);
+  expect(workerOs.userInfo).toBe(unguardedAccount);
 });
 
 it('reports and unlinks a sentinel symlink without inspecting or changing its target', () => {

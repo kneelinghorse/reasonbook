@@ -15,11 +15,13 @@ import childProcess from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import Database from 'better-sqlite3';
 import { migrateProject } from '../../src/cli/migrate';
 import { cutoverSeams, JOURNAL } from '../../src/cli/migrate-store';
-import type { CheckPoint } from '../../src/cli/migrate-state';
+import { recordIgnoreTemporary, type CheckPoint } from '../../src/cli/migrate-state';
 import { LEGACY } from '../../src/intelligence/legacy-compat';
 import { fixtureKeepAlive } from '../helpers/fixture-keep-alive';
+import { migrationAccountHomePreload } from '../helpers/migration-account-home';
 import { buildShape, git, unlockShapes, type Shape } from '../helpers/migrate-shapes';
 import {
   prepareUploadServerSources,
@@ -81,7 +83,8 @@ function dieAt(
   const script = path.join(tmp, 'die.cjs');
   fs.writeFileSync(
     script,
-    `${uploadServerSourceLoader(compiled)}
+    `${migrationAccountHomePreload(tmp)}
+${uploadServerSourceLoader(compiled)}
 const state = require(${JSON.stringify(path.join(REPO, 'src/cli/migrate-state.ts'))});
 state.cutoverSeams.atCheck = (point) => {
   if (point === 'renamed' && process.env.EDIT_DURING) require('fs').writeFileSync(process.env.EDIT_DURING, '');
@@ -92,7 +95,7 @@ state.cutoverSeams.atCheck = (point) => {
 const fsModule = require('fs');
 const realRename = fsModule.renameSync;
 fsModule.renameSync = (from, to) => {
-  if (process.env.DIE_AT === 'ignore write' && String(from).includes('.gitignore.rbook-')) process.kill(process.pid, 'SIGKILL');
+  if (process.env.DIE_AT === 'ignore write' && from === state.recordIgnoreTemporary(process.env.ROOT)) process.kill(process.pid, 'SIGKILL');
   return realRename(from, to);
 };
 require(${JSON.stringify(path.join(REPO, 'src/cli/migrate.ts'))})
@@ -303,6 +306,86 @@ describe('when the rename back or its phase write cannot be done (s114-m06)', ()
     expect(onDisk(shape).stores).toEqual(['rbook/db/rbook.sqlite']);
   });
 
+  it('retains an empty legacy directory created after the store rename back and can retry', async () => {
+    const shape = buildShape(tmp, 'control');
+    const legacy = path.join(shape.top, OLD);
+    let occupant: bigint | undefined;
+    cutoverSeams.atCheck = (point) => {
+      if (point === 'renamed') fs.writeFileSync(editDuring(shape), '');
+      if (point === 'store back' && !occupant) {
+        fs.mkdirSync(legacy);
+        occupant = fs.lstatSync(legacy, { bigint: true }).ino;
+      }
+    };
+    const refusal = await run(shape);
+    expect(refusal.error?.message).toContain(legacy);
+    expect(fs.lstatSync(legacy, { bigint: true }).ino).toBe(occupant);
+    expect(fs.readdirSync(legacy)).toEqual([]);
+    expect(onDisk(shape)).toEqual({
+      phase: 'database',
+      guard: true,
+      folders: [OLD, 'rbook'],
+      stores: [`rbook/db/${STORE}`],
+    });
+    fs.rmdirSync(legacy);
+    ownerEnded(shape.top);
+    cutoverSeams.atCheck = () => undefined;
+    succeeded(await run(shape));
+    const db = new Database(path.join(shape.top, 'rbook', 'db', 'rbook.sqlite'), {
+      readonly: true,
+      fileMustExist: true,
+    });
+    try {
+      expect(db.pragma('integrity_check', { simple: true })).toBe('ok');
+    } finally {
+      db.close();
+    }
+    expect(onDisk(shape).guard).toBe(false);
+  });
+
+  it.each([false, true])(
+    'names both backups, the saved owner edit and the ancestor twin on refusal (older journal: %s)',
+    async (older) => {
+      const shape = buildShape(tmp, 'twin');
+      const journal = path.join(shape.top, JOURNAL);
+      const recordIgnore = path.join(shape.top, OLD, '.gitignore');
+      const ancestorIgnore = path.join(shape.top, '.gitignore');
+      if (older) fs.appendFileSync(ancestorIgnore, '/rbook/jobs/*.pdf\n');
+      const killed = dieAt(shape, 'renamed', false, {
+        APPEND_DURING: path.join(shape.top, 'rbook', '.gitignore'),
+      });
+      expect(killed.signal).toBe('SIGKILL');
+      const state = JSON.parse(fs.readFileSync(journal, 'utf8'));
+      if (older) {
+        delete state.ancestorTwins;
+        fs.writeFileSync(journal, JSON.stringify(state));
+      }
+      cutoverSeams.atCheck = (point) => {
+        if (point === 'renamed') fs.appendFileSync(ancestorIgnore, '\n!*.tmp\n');
+      };
+      const refusal = await run(shape);
+      const originalBackup = path.join(
+        shape.top,
+        OLD,
+        'db',
+        'snapshots',
+        path.basename(state.backup)
+      );
+      expect(refusal.error?.message).toContain(
+        `The interrupted move left a backup, ${originalBackup}`
+      );
+      expect(refusal.error?.message).toMatch(/The attempt left a backup, /);
+      expect(refusal.error?.message).toContain(`${recordIgnore} changed during the move`);
+      expect(refusal.error?.message).toContain(ancestorIgnore);
+      expect(refusal.error?.message).toContain('/rbook/jobs/*.pdf');
+      expect(refusal.error?.message).toContain(
+        older ? 'may have already been present' : 'migrate added'
+      );
+      expect(fs.readFileSync(recordIgnore, 'utf8')).toContain('owner/');
+      expect(fs.lstatSync(originalBackup).isFile()).toBe(true);
+    }
+  );
+
   it("a refusal whose own undo fails names the rbook/ lines it leaves in the root .gitignore (the plan's admitted residue)", async () => {
     const shape = buildShape(tmp, 'twin');
     fs.writeFileSync(path.join(shape.top, OLD, 'future.ignore'), '*.later\n');
@@ -326,7 +409,7 @@ describe('when the rename back or its phase write cannot be done (s114-m06)', ()
     const bytes = fs.readFileSync(ignore);
     const rename = fs.renameSync;
     jest.spyOn(fs, 'renameSync').mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
-      if (String(from).startsWith(`${ignore}.rbook-`))
+      if (from === recordIgnoreTemporary(shape.top))
         throw Object.assign(new Error('ENOSPC: no space left on device (test)'), {
           code: 'ENOSPC',
         });
@@ -361,13 +444,12 @@ describe('when the rename back or its phase write cannot be done (s114-m06)', ()
     const shape = buildShape(tmp, 'control');
     fs.appendFileSync(path.join(shape.top, OLD, '.gitignore'), 'SESSIONS.jsonl\n');
     git(shape.top, ['commit', '-qam', 'session rule'], shape.env);
-    const ignore = path.join(shape.top, OLD, '.gitignore');
     const open = fs.openSync;
     cutoverSeams.atCheck = (point) => {
       if (point === 'renamed') fs.writeFileSync(editDuring(shape), '');
       if (point !== 'prepared') return;
       jest.spyOn(fs, 'openSync').mockImplementation(((file: fs.PathLike, ...rest: unknown[]) => {
-        if (String(file).startsWith(`${ignore}.rbook-`))
+        if (file === recordIgnoreTemporary(shape.top))
           throw Object.assign(new Error('ENOSPC: no space left on device (test)'), {
             code: 'ENOSPC',
           });
@@ -405,13 +487,21 @@ describe('when the rename back or its phase write cannot be done (s114-m06)', ()
       APPEND_DURING: path.join(shape.top, 'rbook', '.gitignore'),
     });
     expect(killed.signal).toBe('SIGKILL');
+    const oldTemporary = path.join(shape.top, 'rbook', '.gitignore.rbook-8123.tmp');
+    fs.writeFileSync(oldTemporary, 'left by an older recovery');
     const next = await run(shape);
     succeeded(next);
+    const ignore = path.join(shape.top, 'rbook', '.gitignore');
     expect(next.data?.left).toContainEqual(
-      expect.stringContaining('changed during the move, so migrate left it as it is')
+      expect.stringContaining(
+        `${ignore} changed during the move, so recovery preserved the owner's edits`
+      )
     );
-    expect(fs.readFileSync(path.join(shape.top, 'rbook', '.gitignore'), 'utf8')).toContain(
-      'owner/'
+    expect(next.data?.left).toContainEqual(
+      expect.stringContaining(path.join(shape.top, 'rbook', 'db', 'snapshots'))
     );
+    expect(next.data?.left).toContainEqual(expect.stringContaining(oldTemporary));
+    expect(fs.readFileSync(oldTemporary, 'utf8')).toBe('left by an older recovery');
+    expect(fs.readFileSync(ignore, 'utf8')).toContain('owner/');
   });
 });

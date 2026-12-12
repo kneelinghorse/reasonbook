@@ -12,6 +12,7 @@ import {
   LOCK,
   pendingAfterCommit,
   PENDING,
+  recordIgnoreTemporary,
   release,
   replaceWhole,
   writeMigrationState,
@@ -25,10 +26,10 @@ import {
   listIgnored,
   liveBackstop,
   planIgnores,
-  recordIgnoreEdit,
+  planRecordIgnore,
   visibleToGit,
 } from './migrate-ignore';
-import { restoreTwins, shown, writeTwins, type WrittenTwins } from './migrate-twins';
+import { restoreTwins, shown, twinEvidence, writeTwins, type WrittenTwins } from './migrate-twins';
 import {
   attribute,
   checkAfter,
@@ -182,27 +183,21 @@ export function moveRecord(
     // s109-m01: judged by the backstop after migrate's writes, listed before any of them.
     const listed = listIgnored(ignores);
     const ignore = path.join(source, '.gitignore');
-    const ignoreStat = fs.lstatSync(ignore, { throwIfNoEntry: false });
-    // s109-m01: never written through a link, which git does not read as a .gitignore.
-    const edited = !ignoreStat?.isSymbolicLink();
-    const original = ignoreStat && edited ? fs.readFileSync(ignore) : null;
-    const edit = edited
-      ? recordIgnoreEdit(original?.toString('latin1') ?? '', ignores.trackedSnapshots)
-      : null;
+    const edit = planRecordIgnore(ignore, ignores.trackedSnapshots);
+    const original = edit?.before;
+    const editBytes = edit?.after;
     journal = {
       pid: process.pid,
       source,
       destination,
       originalIgnore: original?.toString('utf8') ?? null,
       ...(original ? { originalIgnoreBytes: original.toString('base64') } : {}),
-      ignoreEdited: edited,
-      ignoreMode: ignoreStat && edited ? ignoreStat.mode & 0o7777 : 0o644,
+      ignoreEdited: Boolean(editBytes),
+      ignoreMode: edit?.mode ?? 0o644,
       // s114-m06: what migrate writes, so rollback puts the old bytes back only over its own edit.
-      ...(edit !== null
+      ...(edit && editBytes
         ? {
-            writtenIgnoreSha256: createHash('sha256')
-              .update(Buffer.from(edit, 'latin1'))
-              .digest('hex'),
+            writtenIgnoreSha256: createHash('sha256').update(editBytes).digest('hex'),
           }
         : {}),
       backup: path.join(destination, backupRelative),
@@ -212,12 +207,17 @@ export function moveRecord(
       phase: 'prepared',
     };
     writeMigrationState(file, journal);
-    if (edit !== null) {
-      replaceWhole(ignore, Buffer.from(edit, 'latin1'), journal.ignoreMode);
-      left.push(
-        `${path.join(destination, '.gitignore')}: migrate added its store and backup lines.`
-      );
-    } else
+    if (edit && editBytes) {
+      replaceWhole(ignore, editBytes, edit.mode, recordIgnoreTemporary(root));
+      // A prepared journal records intent. The next phase can record which lines landed.
+      journal = { ...journal, addedIgnoreRules: edit.added };
+      const change = !original
+        ? 'added its store and backup lines'
+        : edit.added.length
+          ? `added ${edit.added.map(shown).join(', ')}`
+          : 'updated the existing store rules';
+      left.push(`${path.join(destination, '.gitignore')}: migrate ${change}.`);
+    } else if (!edit)
       left.push(
         `${path.join(destination, '.gitignore')} is a symlink, which git does not read as a .gitignore; migrate did not write through it.`
       );
@@ -227,6 +227,7 @@ export function moveRecord(
     // s109-m01: the twins match nothing until the rename; the backstop checks that no ignored file
     // would become visible with them in place, judged by each file's deciding rule.
     twins = writeTwins(ignores);
+    journal = { ...journal, ancestorTwins: twinEvidence(ignores) };
     const exposed = liveBackstop(ignores, listed);
     if (exposed.length) throw new Error(exposureRefusal(exposed));
     for (const link of ignores.chain)

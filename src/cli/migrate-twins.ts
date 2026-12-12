@@ -2,7 +2,76 @@
 // ABOUTME: Writes migrate's rbook/ twins into the .gitignore files above the record and puts them back, each
 // ABOUTME: file replaced whole through a temporary file, so a cut leaves its old bytes or its new ones.
 import fs from 'fs';
-import type { ChainFile, IgnorePlan } from './migrate-ignore';
+import { createHash } from 'crypto';
+import { inspectIgnoreTwins, type ChainFile, type IgnorePlan } from './migrate-ignore';
+
+export interface AncestorTwinEvidence {
+  readonly dirRel: string;
+  readonly added: readonly string[];
+  readonly afterSha256: string;
+  readonly writtenBytes: number;
+}
+
+/** Evidence for the changes after writeTwins has successfully written its entire plan. */
+export function twinEvidence(plan: IgnorePlan): AncestorTwinEvidence[] {
+  return plan.chain.flatMap(({ dirRel, after, added }) =>
+    after !== null && added.length
+      ? [{ dirRel, added, afterSha256: ignoreHash(after), writtenBytes: after.length }]
+      : []
+  );
+}
+
+const ignoreHash = (text: string): string =>
+  createHash('sha256').update(text, 'latin1').digest('hex');
+
+/** Reports surviving twins without attributing an old checkout's already-matching lines to migrate. */
+export function interruptedTwinNotes(
+  root: string,
+  env: NodeJS.ProcessEnv,
+  folder: string,
+  evidence: readonly AncestorTwinEvidence[] | undefined
+): string[] {
+  try {
+    return inspectIgnoreTwins(root, env, folder).flatMap(
+      ({ file, dirRel, before, matching, added }) => {
+        if (before === null) return [];
+        const present = new Set(before.split('\n'));
+        const journal: AncestorTwinEvidence | undefined = Array.isArray(evidence)
+          ? evidence.find((entry) => entry?.dirRel === dirRel && Array.isArray(entry.added))
+          : undefined;
+        const inserted = Array.isArray(journal?.added)
+          ? journal.added.filter((line: unknown): line is string => typeof line === 'string')
+          : [];
+        // Also allow an unrelated append. The prefix must still be the exact bytes of the edit.
+        const verified =
+          journal &&
+          Number.isSafeInteger(journal.writtenBytes) &&
+          journal.writtenBytes > 0 &&
+          ignoreHash(before.slice(0, journal.writtenBytes)) === journal.afterSha256;
+        const known = new Set(verified ? inserted.filter((line) => present.has(line)) : []);
+        const possible = [...new Set([...matching, ...added, ...inserted])].filter(
+          (line) => present.has(line) && !known.has(line)
+        );
+        return [
+          ...(known.size
+            ? [
+                `${file} still has the rbook/ lines migrate added (${[...known].map(shown).join(', ')}).`,
+              ]
+            : []),
+          ...(possible.length
+            ? [
+                `${file} has matching rbook/ lines (${possible.map(shown).join(', ')}); they may have already been present.`,
+              ]
+            : []),
+        ];
+      }
+    );
+  } catch (error) {
+    return [
+      `Could not check for surviving ancestor ignore rules above ${root}: ${(error as Error).message}`,
+    ];
+  }
+}
 
 /**
  * Verifier B round 2: a .gitignore is replaced whole, through a temporary file renamed over it with its
@@ -87,7 +156,7 @@ export function twinsWaitingNote(
   if (onlyInIndex === null) return note;
   const one = onlyInIndex.length === 1;
   const commitAll = onlyInIndex.length
-    ? `, or with git commit -a, which would commit ${onlyInIndex.join(', ')} as ${one ? 'it is' : 'they are'} on disk, without the rbook/ lines git's index holds for ${one ? 'it' : 'them'}`
+    ? `, or with git commit -a, which could commit ${onlyInIndex.join(', ')} as ${one ? 'it is' : 'they are'} on disk, without the rbook/ lines git's index holds for ${one ? 'it' : 'them'}`
     : '';
   return `${note} Until then, do not commit with git add -A, which would commit files under rbook/ that those rules ignore under ${folder}/${commitAll}.`;
 }

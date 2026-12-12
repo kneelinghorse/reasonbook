@@ -604,7 +604,7 @@ exports[`pins all thirteen local tools with a separate measured wire budget: dir
           "type": "string",
         },
         "reason": {
-          "description": "complete/drop: why",
+          "description": "complete/drop: why, up to 500 code points",
           "type": "string",
         },
         "recencyWeight": {
@@ -1506,4 +1506,4 @@ exports[`pins all thirteen local tools with a separate measured wire budget: dir
 ]
 `;
 
-exports[`pins all thirteen local tools with a separate measured wire budget: directory wire characters 1`] = `25128`;
+exports[`pins all thirteen local tools with a separate measured wire budget: directory wire characters 1`] = `25151`;

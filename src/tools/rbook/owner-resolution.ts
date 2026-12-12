@@ -116,11 +116,13 @@ function writeMetadata(
  *   3. Otherwise return { owner: null, source: 'unresolved' }.
  *
  * Dashboard errors retain the local identity and carry safety evidence for uploads.
+ * The checkpoint can receive a verified missing ID privately for its registration refusal.
  * A failed metadata read throws instead of silently treating a registered store as new.
  */
 export async function resolveAndPersistOwner(
   client: RbookDatabaseClient,
-  dashClientOverride?: DashboardClient
+  dashClientOverride?: DashboardClient,
+  onUnlistedProjectId?: (id: string) => void
 ): Promise<OwnerResolutionResult> {
   const existing = readMetadata(client, 'owner');
   // s96-m13 (design §s96-m13 item 3): a member's copy of a shared record keeps the owner and the
@@ -156,7 +158,7 @@ export async function resolveAndPersistOwner(
   }
 
   // This listing is the latest account and project evidence before an upload.
-  const probe = await dashClient.getMyProjects();
+  const probe = await dashClient.getMyProjects({ requireProjectIds: localProjectId !== null });
   if (!probe.success || !probe.data)
     return unavailable(probe.error ?? RbookErrors.dashboardError('The owner listing had no data.'));
   const ownerConfirmed = Boolean(existing && probe.data.user?.username === existing);
@@ -288,6 +290,7 @@ export async function resolveAndPersistOwner(
   const trimmed = username.trim();
   writeMetadata(client, 'owner', trimmed, warnings);
   writeMetadata(client, 'dashboard_username', trimmed, warnings);
+  if (localProjectId && ownerConfirmed && !confirmed) onUnlistedProjectId?.(localProjectId);
   return {
     owner: trimmed,
     source: 'dashboard',

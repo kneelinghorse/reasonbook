@@ -92,6 +92,7 @@ import {
   type DeviceTokenSuccess,
 } from '../../auth/device-code';
 import { appendWarnings } from './format-warnings';
+import { ERROR_FIELD_LIMIT } from './error-bounds';
 import { dashboardOwnerError } from '../../auth/dashboard-owner';
 
 export const RBOOK_AUTH_ACTIONS = [
@@ -670,10 +671,14 @@ async function handleRotate(
     // credential actually went on the wire, which a caller-injected resolver can
     // change. The error CODE is unchanged so no consumer branch breaks.
     if (rotate.error?.code === 'DASHBOARD_AUTH_FAILED') {
+      const reissue = `Run rbook_auth(action="reissue", projectRoot=${JSON.stringify(params.projectRoot)}).`;
       return createError<RbookAuthResult>({
         code: 'DASHBOARD_AUTH_FAILED',
         message: `${rotate.error.message} — rotate authenticates with the project-scoped credential resolved for ${params.projectRoot}; the local row for that root is keyId=${existing.keyId}. If that key was revoked dashboard-side, rotate cannot recover it.`,
-        suggestion: `Run rbook_auth(action="reissue", projectRoot="${params.projectRoot}") to mint a fresh project key using your user-scoped credential.`,
+        suggestion:
+          JSON.stringify(reissue).length <= ERROR_FIELD_LIMIT
+            ? reissue
+            : 'Run rbook_auth(action="reissue") with projectRoot set to the absolute folder of the project named in this request.',
       });
     }
     return createError<RbookAuthResult>(

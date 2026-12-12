@@ -8,13 +8,56 @@ import Database from 'better-sqlite3';
 import { LEGACY, getSetting } from '../intelligence/legacy-compat';
 import type { RbookToolResult } from '../tools/rbook/types';
 import { assertModernClients, assertNoRecordProcesses, assertNoOpenFiles } from './migrate-guard';
-import { acquireMigrationExclusion } from './migrate-exclusion';
-import { writeMigrationState } from './migrate-store';
+import { acquireMigrationExclusion, migrationRootIdentity } from './migrate-exclusion';
+import { migrationOwnersAreDead, writeMigrationState } from './migrate-state';
 import { CLIENT_BUSY_MS, walFailure } from './migrate-wal';
 import type { MigrationResult } from './migrate';
 
 /** A registry left out of WAL, and why: another program's lock, or the error itself. */
 type Held = readonly [name: string, reason: string];
+
+const entryAt = (file: string) => fs.lstatSync(file, { throwIfNoEntry: false });
+
+function namesConfigParent(
+  receipt: { source: string; destination: string },
+  parent: string
+): boolean {
+  const { source, destination } = receipt;
+  if (
+    typeof source !== 'string' ||
+    typeof destination !== 'string' ||
+    !path.isAbsolute(source) ||
+    !path.isAbsolute(destination) ||
+    path.basename(source) !== LEGACY.configDirectory ||
+    path.basename(destination) !== 'rbook'
+  )
+    return false;
+  try {
+    const identity = migrationRootIdentity(parent);
+    return [source, destination].every(
+      (file) => migrationRootIdentity(path.dirname(file)) === identity
+    );
+  } catch {
+    return false;
+  }
+}
+
+function configFolderExists(file: string): boolean {
+  const entry = entryAt(file);
+  if (entry && !entry.isDirectory())
+    throw new Error(`Migration will not overwrite ${file}; expected a shared config directory.`);
+  return entry !== undefined;
+}
+
+function requireVacantConfigPath(file: string): void {
+  if (entryAt(file)) throw new Error(`Migration will not overwrite ${file}; the path is occupied.`);
+}
+
+function renameConfigFolder(from: string, to: string): void {
+  if (!configFolderExists(from)) throw new Error(`Shared config folder is missing at ${from}.`);
+  requireVacantConfigPath(to);
+  fs.renameSync(from, to);
+}
 
 /**
  * s109-m01 (#913's class): a note for each registry a refusal or a result says stayed out of WAL,
@@ -76,15 +119,29 @@ export async function migrateConfig(
       throw new Error(
         'Unset RBOOK_CONFIG_DIR and its legacy setting before moving the default shared config folder.'
       );
-    if (apply && fs.existsSync(parent)) release = acquireMigrationExclusion(parent);
-    if (fs.existsSync(recovery) || fs.existsSync(lock)) {
+    if (apply) {
+      // A missing parent has no state to migrate. Do not look for it again without a coordinator.
+      if (!entryAt(parent))
+        return { success: true, data: { dryRun: false, moved: false, changed: [], left: [] } };
+      release = acquireMigrationExclusion(parent);
+    }
+    const journalEntry = entryAt(recovery);
+    const guardEntry = entryAt(lock);
+    if (journalEntry || guardEntry) {
       if (!apply)
         throw new Error(
           `An interrupted config migration needs reasonbook migrate --config --apply; recovery record: ${recovery}`
         );
       assertModernClients(home, true);
       assertNoRecordProcesses();
-      const receipt = fs.existsSync(recovery)
+      if (
+        !guardEntry?.isDirectory() ||
+        (journalEntry && (!journalEntry.isFile() || journalEntry.nlink !== 1))
+      )
+        throw new Error(
+          `Unexpected config recovery entries at ${recovery} or ${lock}; no files were changed.`
+        );
+      const receipt = journalEntry
         ? (JSON.parse(fs.readFileSync(recovery, 'utf8')) as {
             pid: number;
             source: string;
@@ -93,40 +150,43 @@ export async function migrateConfig(
           })
         : null;
       const ownerFile = path.join(lock, 'owner.json');
-      const pid =
-        receipt?.pid ??
-        (fs.existsSync(ownerFile)
-          ? (JSON.parse(fs.readFileSync(ownerFile, 'utf8')) as { pid: number }).pid
-          : null);
-      let alive = true;
-      if (pid && Number.isInteger(pid)) {
-        try {
-          process.kill(pid, 0);
-        } catch (error) {
-          alive = (error as NodeJS.ErrnoException).code !== 'ESRCH';
-        }
+      let guardPid: unknown;
+      try {
+        if (entryAt(ownerFile)?.isFile())
+          guardPid = JSON.parse(fs.readFileSync(ownerFile, 'utf8'))?.pid;
+      } catch {
+        // A readable journal may establish a dead owner when its adjacent owner file is malformed.
       }
-      if (alive) throw new Error(`Config migration has a live or unknown owner; retained ${lock}.`);
-      if (receipt && (receipt.source !== source || receipt.destination !== destination))
+      if (!migrationOwnersAreDead(journalEntry ? receipt?.pid : guardPid, guardPid))
+        throw new Error(`Config migration has a live or unknown owner; retained ${lock}.`);
+      // A receipt can name the same parent through a different HOME spelling. Only use this
+      // call's paths after verifying both receipt paths against the locked parent's identity.
+      if (receipt && !namesConfigParent(receipt, parent))
         throw new Error(`Invalid recovery paths in ${recovery}.`);
-      if (fs.existsSync(source) && fs.existsSync(destination))
+      const oldFolder = configFolderExists(source);
+      const movedFolder = configFolderExists(destination);
+      if (oldFolder && movedFolder)
         throw new Error(
-          'Cannot recover config while both directories exist; neither was overwritten.'
+          `Cannot recover config while both directories exist at ${source} and ${destination}; neither was overwritten.`
         );
-      const current = fs.existsSync(destination) ? destination : source;
+      if (!oldFolder && !movedFolder)
+        throw new Error(
+          `Cannot recover config; no folder exists at ${source} or ${destination}. Retained ${recovery} and the migration guard.`
+        );
       // s109-m01 (#913): with the folder where it was, recovery renames nothing, so a program
       // holding a file there no longer keeps the guard that refuses every client's shared config.
-      if (current === destination) {
-        assertNoOpenFiles(current);
-        fs.renameSync(destination, source);
+      if (movedFolder) {
+        assertNoOpenFiles(destination);
+        renameConfigFolder(destination, source);
       }
-      recoveredHeld = receipt ? restoreModes(source, receipt.modes, current === destination) : [];
+      recoveredHeld = receipt ? restoreModes(source, receipt.modes, movedFolder) : [];
       fs.rmSync(recovery, { force: true });
       fs.rmSync(lock, { recursive: true, force: true });
     }
-    if (fs.existsSync(source) && fs.existsSync(destination))
+    const oldFolder = configFolderExists(source);
+    if (oldFolder && configFolderExists(destination))
       throw new Error('Refusing config migration because both config folders exist.');
-    if (!fs.existsSync(source))
+    if (!oldFolder)
       return {
         success: true,
         data: {
@@ -175,7 +235,7 @@ export async function migrateConfig(
       phase: 'prepared',
     });
     assertNoOpenFiles(source);
-    fs.renameSync(source, destination);
+    renameConfigFolder(source, destination);
     // s109-m01: a registry another program keeps in rollback-journal mode no longer rolls the
     // completed move back; the result says which.
     const held = restoreModes(destination, modes);
@@ -194,18 +254,17 @@ export async function migrateConfig(
   } catch (error) {
     let held: Held[] = [];
     try {
-      let renamedBack = false;
-      if (acquired && fs.existsSync(destination)) {
-        if (fs.existsSync(source))
-          throw new Error(`Cannot restore ${source}: another writer created it.`);
-        assertNoOpenFiles(destination);
-        fs.renameSync(destination, source);
-        renamedBack = true;
-      }
       if (acquired) {
+        const renamedBack = configFolderExists(destination);
+        if (renamedBack) {
+          requireVacantConfigPath(source);
+          assertNoOpenFiles(destination);
+          renameConfigFolder(destination, source);
+        }
+        if (!configFolderExists(source))
+          throw new Error(`Shared config folder is missing at ${source}.`);
         // s109-m01: a refusal after a registry left WAL puts it back, or says which stayed out.
-        if (Object.keys(modes).length && fs.existsSync(source))
-          held = restoreModes(source, modes, renamedBack);
+        if (Object.keys(modes).length) held = restoreModes(source, modes, renamedBack);
         fs.rmSync(recovery, { force: true });
         fs.rmSync(lock, { recursive: true, force: true });
       }

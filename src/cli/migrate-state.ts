@@ -4,6 +4,7 @@
 import fs from 'fs';
 import path from 'path';
 import { LEGACY } from '../intelligence/legacy-compat';
+import type { AncestorTwinEvidence } from './migrate-twins';
 
 export const PENDING = '.rbook-migration-pending.json';
 export const JOURNAL = '.rbook-migration.json';
@@ -25,12 +26,74 @@ export interface Journal {
    * journal without it (4.15.0 and older) is restored as before.
    */
   readonly writtenIgnoreSha256?: string;
+  readonly addedIgnoreRules?: readonly string[];
+  readonly ancestorTwins?: readonly AncestorTwinEvidence[];
   readonly backup: string;
   readonly journalMode: string;
   /** s109-m01: the old folder's spelling on disk, which the git index step looks for. */
   readonly folder?: string;
   readonly steps?: string[];
   phase: 'prepared' | 'folder' | 'database' | 'committed';
+}
+
+export function validateJournal(journal: Journal, file: string): void {
+  const {
+    phase,
+    journalMode,
+    originalIgnore,
+    originalIgnoreBytes,
+    ignoreEdited,
+    ignoreMode,
+    writtenIgnoreSha256,
+    addedIgnoreRules,
+    steps,
+  } = journal;
+  if (
+    !['prepared', 'folder', 'database', 'committed'].includes(phase) ||
+    typeof journalMode !== 'string' ||
+    (originalIgnore !== null && typeof originalIgnore !== 'string') ||
+    (originalIgnoreBytes !== undefined &&
+      (originalIgnore === null ||
+        typeof originalIgnoreBytes !== 'string' ||
+        Buffer.from(originalIgnoreBytes, 'base64').toString('base64') !== originalIgnoreBytes)) ||
+    (ignoreEdited !== undefined && typeof ignoreEdited !== 'boolean') ||
+    !Number.isInteger(ignoreMode) ||
+    ignoreMode < 0 ||
+    ignoreMode > 0o7777 ||
+    (writtenIgnoreSha256 !== undefined &&
+      (typeof writtenIgnoreSha256 !== 'string' ||
+        writtenIgnoreSha256.length !== 64 ||
+        !/^[a-f0-9]{64}$/.test(writtenIgnoreSha256))) ||
+    (steps !== undefined && (!isStringList(steps) || steps.length === 0)) ||
+    (addedIgnoreRules !== undefined && !isStringList(addedIgnoreRules))
+  )
+    throw new Error(`Invalid migration journal at ${file}; no files were changed.`);
+}
+
+function isStringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+/** The journal establishes the primary owner. An additional live guard owner also blocks recovery. */
+export function migrationOwnersAreDead(primary: unknown, guard: unknown): boolean {
+  return (
+    isOwnerPid(primary) &&
+    ownerIsDead(primary) &&
+    (!isOwnerPid(guard) || guard === primary || ownerIsDead(guard))
+  );
+}
+
+function isOwnerPid(pid: unknown): pid is number {
+  return typeof pid === 'number' && Number.isInteger(pid) && pid >= 1 && pid <= 2147483647;
+}
+
+function ownerIsDead(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH';
+  }
 }
 
 /** s114-m06: the points of the check where a test stops or kills the move, in their order. */
@@ -56,10 +119,30 @@ export const cutoverSeams = {
 };
 
 export function release(root: string): void {
-  fs.rmSync(path.join(root, JOURNAL), { force: true });
   // A journal write that failed leaves its temporary file (build critic A, note 10).
   fs.rmSync(path.join(root, `${JOURNAL}.tmp`), { force: true });
+  fs.rmSync(path.join(root, JOURNAL), { force: true });
   fs.rmSync(path.join(root, LOCK), { recursive: true, force: true });
+}
+
+/** Fixed, guard-owned path so a killed replacement can be safely retried by another process. */
+export const recordIgnoreTemporary = (root: string): string =>
+  path.join(root, LOCK, 'record-ignore.tmp');
+
+function openGuardTemporary(temporary: string, mode: number): number {
+  const directory = path.dirname(temporary);
+  const guard = fs.lstatSync(directory, { throwIfNoEntry: false });
+  if (!guard?.isDirectory() || (process.getuid && guard.uid !== process.getuid()))
+    throw new Error(`Unexpected migration guard at ${directory}; inspect it before retrying.`);
+  const prior = fs.lstatSync(temporary, { throwIfNoEntry: false });
+  if (prior) {
+    if (!prior.isFile() || prior.nlink !== 1 || (process.getuid && prior.uid !== process.getuid()))
+      throw new Error(
+        `Unexpected recovery temporary file at ${temporary}; inspect it before retrying.`
+      );
+    fs.unlinkSync(temporary);
+  }
+  return fs.openSync(temporary, 'wx', mode);
 }
 
 /**
@@ -67,10 +150,9 @@ export function release(root: string): void {
  * over it, so a full disk or a kill leaves its old bytes or its new ones, never a cut file that
  * rollback would take for someone's edit. The temporary file goes when the write fails.
  */
-export function replaceWhole(file: string, data: Buffer, mode: number): void {
-  const temporary = `${file}.rbook-${process.pid}.tmp`;
+export function replaceWhole(file: string, data: Buffer, mode: number, temporary: string): void {
+  const fd = openGuardTemporary(temporary, mode);
   try {
-    const fd = fs.openSync(temporary, 'w', mode);
     try {
       fs.writeFileSync(fd, data);
       fs.fsyncSync(fd);
@@ -86,9 +168,11 @@ export function replaceWhole(file: string, data: Buffer, mode: number): void {
 }
 
 /** Flush each phase before its rename, so recovery sees an intent even after a process crash. */
-export function writeMigrationState(file: string, data: unknown): void {
-  const temporary = `${file}.tmp`;
-  const fd = fs.openSync(temporary, 'w', 0o600);
+export function writeMigrationState(file: string, data: unknown, guardedTemporary?: string): void {
+  const temporary = guardedTemporary ?? `${file}.tmp`;
+  const fd = guardedTemporary
+    ? openGuardTemporary(temporary, 0o600)
+    : fs.openSync(temporary, 'w', 0o600);
   try {
     fs.writeFileSync(fd, JSON.stringify(data, null, 2));
     fs.fsyncSync(fd);

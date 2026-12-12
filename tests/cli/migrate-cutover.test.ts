@@ -11,6 +11,7 @@ import path from 'path';
 import { LEGACY } from '../../src/intelligence/legacy-compat';
 import { getServerVersion } from '../../src/server-version';
 import { seedLegacyMigrationStore } from '../helpers/legacyMigrationStore';
+import { migrationAccountHomePreload } from '../helpers/migration-account-home';
 import { RawStdioServer } from '../helpers/raw-stdio-server';
 import {
   prepareUploadServerSources,
@@ -42,7 +43,6 @@ afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 const isolated = (): Record<string, string> => ({
   PATH: process.env.PATH ?? path.dirname(process.execPath),
-  // One temporary folder for every child, so all of them find one migration coordinator.
   TMPDIR: os.tmpdir(),
   HOME: path.join(tmp, 'home'),
   RBOOK_CONFIG_DIR: path.join(tmp, 'config'),
@@ -73,7 +73,8 @@ function migrator(spelling: string, options: { seam?: boolean; watch?: number[] 
   const seam = fs.mkdtempSync(path.join(tmp, 'seam-'));
   const file = bootstrap(
     'migrator/run.cjs',
-    `const childProcess = require('child_process');
+    `${migrationAccountHomePreload(tmp)}
+const childProcess = require('child_process');
 const watched = (process.env.TEST_PS_PIDS || '').split(',').filter(Boolean);
 const realSpawnSync = childProcess.spawnSync;
 childProcess.spawnSync = (command, args, options) => {

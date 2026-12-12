@@ -611,6 +611,7 @@ export async function rbookReview(
       ),
     ]),
   ];
+  if (!missionStatus) reviewWarnings.push(QUEUE_SAMPLE_WARNING);
   if (sharedRecord?.warning) reviewWarnings.push(sharedRecord.warning);
   // s107-m04: a freshness check that could not run is said, never read as fresh.
   const freshnessFailure = gatedBuildFreshness
@@ -677,15 +678,14 @@ function buildDigest(
   };
 
   // Bucket work queue. Prefer rbook_mission_status when available — it gives
-  // us proper full buckets per status. Fall back to rbook_agent_onboard's
-  // pendingMissions (which mixes In Progress + Current + Queued under a
-  // single LIMIT 5 cap) when mission-status fails.
+  // us totals per status. Onboard limits its mixed open list to five and its
+  // blocked list to three, so the fallback's counts are only samples.
   const workQueue = missionStatus
     ? bucketFromMissionStatus(missionStatus)
     : bucketFromOnboardFallback(onboard);
   // s92-m06: a general-tier project has no missions or sprints (rbook-seed/tiers/general.md), so
   // an empty queue prescribes nothing to it; the text answer also omits the queue lines.
-  if (project.tier === 'general' && workQueueIsEmpty(workQueue)) {
+  if (missionStatus && project.tier === 'general' && workQueueIsEmpty(workQueue)) {
     workQueue.nextAction = GENERAL_TIER_IDLE;
   }
 
@@ -1591,6 +1591,12 @@ function trimToBudget(digest: RbookReviewResult): RbookReviewResult {
 /** What review says of a general-tier project with no missions: nothing to prescribe. */
 export const GENERAL_TIER_IDLE = 'Nothing in progress.';
 
+const RETRY_QUEUE_STATUS = `Retry ${callText('rbook_mission', {
+  action: 'status',
+  includeBlocked: true,
+})} for totals.`;
+const QUEUE_SAMPLE_WARNING = `Work queue totals unavailable. All work-queue counts show only the onboarding sample. ${RETRY_QUEUE_STATUS}`;
+
 function workQueueIsEmpty(queue: RbookReviewResult['workQueue']): boolean {
   return (
     queue.inProgress.count + queue.current.count + queue.queued.count + queue.blocked.count === 0
@@ -1610,7 +1616,7 @@ function bucketFromMissionStatus(
       top: status.current.slice(0, WORK_QUEUE_TOP_N).map(toWorkItem),
     },
     queued: {
-      count: status.queued.length,
+      count: status.summary.queuedCount,
       top: status.queued.slice(0, WORK_QUEUE_TOP_N).map(toWorkItem),
     },
     blocked: { count: status.blocked?.length ?? 0 },
@@ -1652,7 +1658,7 @@ function bucketFromOnboardFallback(
             ? `Promote and start ${ready.id}`
             : queuedListed.length > 0
               ? `No queued mission listed is ready: ${queuedListed[0].id} waits on ${queuedListed[0].waitsOn?.join(', ')}`
-              : 'No missions in queue. Add new missions to continue work.',
+              : RETRY_QUEUE_STATUS,
   };
 }
 
@@ -1758,8 +1764,11 @@ export function formatReviewForLLM(result: RbookToolResult<RbookReviewResult>): 
   // s92-m06: a general-tier project with no missions sees no queue: that tier has none.
   const showQueue = !(d.project.tier === 'general' && workQueueIsEmpty(d.workQueue));
   if (showQueue) {
+    const heading = result.warnings?.includes(QUEUE_SAMPLE_WARNING)
+      ? 'Work queue sample'
+      : 'Work queue';
     lines.push(
-      `Work queue — InProgress:${d.workQueue.inProgress.count} Current:${d.workQueue.current.count} Queued:${d.workQueue.queued.count} Blocked:${d.workQueue.blocked.count}`
+      `${heading} — InProgress:${d.workQueue.inProgress.count} Current:${d.workQueue.current.count} Queued:${d.workQueue.queued.count} Blocked:${d.workQueue.blocked.count}`
     );
   }
   // s84-m03 (FORK-5): the mission-status nextAction embeds `<id>: <FULL name>` of the

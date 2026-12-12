@@ -21,7 +21,7 @@ export function configuredExcludes(context: GitContext): string | null {
       context.env,
       undefined,
       [0, 1]
-    ).trim(),
+    ).replace(/\n$/, ''),
     'latin1'
   ).toString('utf8');
   return value ? path.resolve(context.top, value) : null;

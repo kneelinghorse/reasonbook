@@ -12,8 +12,10 @@ import { backfillUnknownRbookAddress } from './project-identity';
 import { checkWrite } from './write-guard';
 import { captureRegisterResponse } from '../../auth/project-key-capture';
 import type { KeySource } from '../../intelligence/credential-store';
+import { REGISTRATION_CONFLICT_PREFIX } from '../../intelligence/project-upload-reader';
 import { registrationRefusal, storeReadFailure } from './registration-checks';
 import { withUploadSnapshot, uploadLog as log } from './dashboard-upload';
+import { boundErrorValue } from './error-bounds';
 
 interface CheckResult {
   error?: RbookToolError;
@@ -151,8 +153,11 @@ export async function checkAndRegister(
         let incumbentConfirmed = false;
         let listedAsOwned = false;
         let listedName: string | undefined;
+        let unlistedProjectId: string | undefined;
         try {
-          const ownerResult = await resolveAndPersistOwner(client, dashClient);
+          const ownerResult = await resolveAndPersistOwner(client, dashClient, (id) => {
+            unlistedProjectId = id;
+          });
           incumbentConfirmed = ownerResult.incumbentConfirmed;
           listedAsOwned = ownerResult.listedAsOwned === true;
           listedName = ownerResult.listedName;
@@ -239,6 +244,16 @@ export async function checkAndRegister(
               suggestion: listedName
                 ? `If this store is "${listedName}", give it that name with rbook_project(action="init", projectRoot="${folder}", projectName="${listedName}") and close again. If it is another project, ${revoke}`
                 : `If this store is another project, ${revoke}`,
+            };
+            log(captured.error.message);
+            return createSuccess(undefined);
+          }
+          if (unlistedProjectId) {
+            const savedId = boundErrorValue(JSON.stringify(unlistedProjectId));
+            captured.error = {
+              code: 'DASHBOARD_PROJECT_NOT_LISTED',
+              message: `${REGISTRATION_CONFLICT_PREFIX}this local record holds a saved dashboard project ID absent from the confirmed owner's project listing. Nothing was uploaded.`,
+              suggestion: `Look for the same project ID in the owner's Dashboard. If it is listed as archived, use Un-archive. Keep this folder's project key and close again after the restore. Saved dashboard project ID: ${savedId}.`,
             };
             log(captured.error.message);
             return createSuccess(undefined);

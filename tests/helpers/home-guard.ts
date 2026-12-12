@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// ABOUTME: Redirects homedir once per Jest worker and detects default config and npm writes.
+// ABOUTME: Redirects home lookups once per Jest worker and detects default config and npm writes.
 // ABOUTME: Only the two curated read fixtures use the original home's path.
 import fs from 'fs';
 import type os from 'os';
@@ -8,8 +8,8 @@ import { verifyHomeSentinel, verifyPrivateDirectory } from './jest-run-directory
 
 export const HOME_RESIDUE_CHECK = Symbol.for('rbook.tests.home-guard');
 const identity = Symbol.for('rbook.tests.home-guard.os');
-type WorkerOs = Pick<typeof os, 'homedir'> & {
-  [identity]?: { original: typeof os.homedir; home: string };
+type WorkerOs = Pick<typeof os, 'homedir' | 'userInfo'> & {
+  [identity]?: { homedir: typeof os.homedir; userInfo: typeof os.userInfo; home: string };
 };
 type GuardGlobal = typeof globalThis & { [HOME_RESIDUE_CHECK]?: () => void };
 
@@ -19,15 +19,23 @@ export function installHomeGuard(workerOs: WorkerOs, home: string): void {
     existing.home = home;
     return;
   }
-  const state = { original: workerOs.homedir, home };
+  const state = { homedir: workerOs.homedir, userInfo: workerOs.userInfo, home };
   workerOs[identity] = state;
   workerOs.homedir = () => state.home;
+  workerOs.userInfo = ((options?: os.UserInfoOptions) => {
+    const account = options ? state.userInfo(options) : state.userInfo();
+    return {
+      ...account,
+      homedir: Buffer.isBuffer(account.homedir) ? Buffer.from(state.home) : state.home,
+    };
+  }) as typeof os.userInfo;
 }
 
 export function restoreHomeGuard(workerOs: WorkerOs, expectedHome?: string): void {
   const state = workerOs[identity];
   if (!state || (expectedHome !== undefined && state.home !== expectedHome)) return;
-  workerOs.homedir = state.original;
+  workerOs.homedir = state.homedir;
+  workerOs.userInfo = state.userInfo;
   delete workerOs[identity];
 }
 
