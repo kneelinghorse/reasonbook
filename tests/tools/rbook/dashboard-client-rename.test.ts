@@ -4,7 +4,11 @@
 
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { DashboardClient } from '../../../src/tools/rbook/dashboard-client';
-import type { RbookToolResult } from '../../../src/tools/rbook/types';
+import { requireUploadSource } from '../../../src/tools/rbook/dashboard-upload-policy';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { seedRbookDb } from '../../helpers/seedRbookDb';
 
 interface ExpectedRenameReceipt {
   readonly id: string;
@@ -14,17 +18,9 @@ interface ExpectedRenameReceipt {
   readonly newSlug: string;
 }
 
-// Keep this contract executable on the pre-rename release: absence must fail at runtime.
-type RenameClient = DashboardClient & {
-  renameProject(
-    projectId: string,
-    name: string,
-    slug: string
-  ): Promise<RbookToolResult<ExpectedRenameReceipt>>;
-};
-
 describe('DashboardClient.renameProject', () => {
-  let client: RenameClient;
+  let client: DashboardClient;
+  let root: string;
   let fetchMock: jest.SpiedFunction<typeof fetch>;
   const projectId = 'project-001';
   const name = 'Renamed Project';
@@ -38,22 +34,25 @@ describe('DashboardClient.renameProject', () => {
   };
 
   beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'rename-request-'));
+    seedRbookDb(root);
     fetchMock = jest.spyOn(global, 'fetch');
     client = new DashboardClient({
       baseUrl: 'http://localhost:3100',
       apiKey: 'cmk_test',
       timeoutMs: 100,
-    }) as RenameClient;
+    });
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
+    fs.rmSync(root, { recursive: true, force: true });
   });
 
   it('sends the combined name-and-slug PATCH and returns its confirmed identity', async () => {
     fetchMock.mockResolvedValueOnce(Response.json({ success: true, updated }));
 
-    const result = await client.renameProject(projectId, name, slug);
+    const result = await client.renameProject(projectId, name, slug, requireUploadSource(root));
 
     expect(result).toEqual({ success: true, data: updated });
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -61,6 +60,7 @@ describe('DashboardClient.renameProject', () => {
       `http://localhost:3100/api/projects/${projectId}`,
       expect.objectContaining({
         method: 'PATCH',
+        redirect: 'manual',
         headers: expect.objectContaining({ Authorization: 'Bearer cmk_test' }),
         body: JSON.stringify({ name, slug }),
       })
@@ -71,7 +71,7 @@ describe('DashboardClient.renameProject', () => {
     const unchanged = { ...updated, oldName: name, oldSlug: slug };
     fetchMock.mockResolvedValueOnce(Response.json({ success: true, updated: unchanged }));
 
-    expect(await client.renameProject(projectId, name, slug)).toEqual({
+    expect(await client.renameProject(projectId, name, slug, requireUploadSource(root))).toEqual({
       success: true,
       data: unchanged,
     });
@@ -88,7 +88,7 @@ describe('DashboardClient.renameProject', () => {
       Response.json({ error: 'Rename refused', hint: 'Check the requested project.' }, { status })
     );
 
-    const result = await client.renameProject(projectId, name, slug);
+    const result = await client.renameProject(projectId, name, slug, requireUploadSource(root));
 
     expect(result.success).toBe(false);
     expect(result.error).toMatchObject({ code, currentState: { httpStatus: status } });
@@ -100,7 +100,7 @@ describe('DashboardClient.renameProject', () => {
   it.each([500, 503])('preserves HTTP %i as an unknown outcome for read-back', async (status) => {
     fetchMock.mockResolvedValueOnce(Response.json({ error: 'Server failure' }, { status }));
 
-    const result = await client.renameProject(projectId, name, slug);
+    const result = await client.renameProject(projectId, name, slug, requireUploadSource(root));
 
     expect(result.success).toBe(false);
     expect(result.error).toMatchObject({
@@ -117,7 +117,7 @@ describe('DashboardClient.renameProject', () => {
       if (kind === 'timeout') error.name = 'AbortError';
       fetchMock.mockRejectedValueOnce(error);
 
-      const result = await client.renameProject(projectId, name, slug);
+      const result = await client.renameProject(projectId, name, slug, requireUploadSource(root));
 
       expect(result.success).toBe(false);
       expect(result.error?.code).toBe('DASHBOARD_UNREACHABLE');
@@ -140,7 +140,7 @@ describe('DashboardClient.renameProject', () => {
   ])('does not authorize local writes from %s', async (_label, body) => {
     fetchMock.mockResolvedValueOnce(Response.json(body));
 
-    const result = await client.renameProject(projectId, name, slug);
+    const result = await client.renameProject(projectId, name, slug, requireUploadSource(root));
 
     expect(result.success).toBe(false);
     expect(result.error?.code).toBe('DASHBOARD_ERROR');

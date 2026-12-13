@@ -306,6 +306,44 @@ describe('with no stored slug, a derived one, said to be derived', () => {
     expect(seen.map((request) => request.path)).toEqual(['/api/projects/mine']);
   });
 
+  it.each(['off', 'damaged'])(
+    'a derived slug mismatch still refuses purge without a false repair when uploads are %s',
+    async (state) => {
+      mine = {
+        success: true,
+        data: {
+          projects: [
+            {
+              id: '0f5f04b2-7e66-4390-a492-c2f5f8f1757f',
+              slug: STORED,
+              name: NAME,
+              localDbPath: dbPath,
+            },
+          ],
+        },
+      };
+      fs.writeFileSync(
+        path.join(path.dirname(dbPath), 'dashboard-uploads.off'),
+        state === 'off' ? 'Reasonbook dashboard uploads off\n' : 'partial'
+      );
+      const reply = await executeMissionProtocolTool(
+        'rbook_db',
+        { action: 'purge', confirm: true, projectRoot: projectRoot() },
+        await buildMissionProtocolContext()
+      );
+      expect(reply.structuredContent).toMatchObject({
+        success: false,
+        error: { code: 'PURGE_SLUG_UNCONFIRMED', message: expect.stringContaining(STORED) },
+      });
+      const rendered = reply.content.map((c) => (c.type === 'text' ? c.text : '')).join('\n');
+      for (const answer of [rendered, JSON.stringify(reply.structuredContent)]) {
+        expect(answer).not.toMatch(/close a session|rbook_session|next upload stores/i);
+        expect(answer).toMatch(state === 'off' ? /uploads are off/i : /withheld/i);
+      }
+      expect(slugsAsked()).toEqual([]);
+    }
+  );
+
   // Critic round 1, F3: a record naming this store's file under another slug is this store's mirror,
   // so the refusal names that slug and the step that stores it, not the path it already has.
   it.each([

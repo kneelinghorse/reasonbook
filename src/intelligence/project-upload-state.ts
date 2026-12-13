@@ -7,6 +7,9 @@ import { randomUUID } from 'crypto';
 import { hostname } from 'os';
 import { legacyUploadPause, readUploadState, UPLOAD_STAMP_SQL } from './project-upload-reader';
 import { boundUploadError, pauseStartedAt } from './project-upload-reader';
+import { CLAIM_FIELDS, readClaimFields } from './project-upload-cancel';
+import type { ClaimedUpload, UploadLease } from './project-upload-cancel';
+export { cancelUpload, type ClaimedUpload, type UploadLease } from './project-upload-cancel';
 export { legacyUploadPause, readUploadState } from './project-upload-reader';
 
 export const UPLOAD_QUIET_MS = 5 * 60_000;
@@ -41,11 +44,6 @@ export interface UploadState {
   readonly authFirstFailedAt: number | null;
   readonly failureCount: number;
   readonly nextAttemptAt: number | null;
-}
-
-export interface UploadLease {
-  readonly token: string;
-  readonly generation: number;
 }
 
 export interface UploadOutcome {
@@ -149,12 +147,13 @@ export function claimUpload(
   id: string,
   now: number,
   explicit: boolean
-): UploadLease | null {
+): ClaimedUpload | null {
   return db
     .transaction(() => {
       const seen = readUploadState(db, id);
       const deadToken = seen && !uploadLeaseIsLive(seen, now) ? seen.leaseToken : null;
-      if (!seen) return null;
+      const before = readClaimFields(db, id);
+      if (!seen || !before) return null;
       const token = randomUUID();
       // The holder and token change together; the dead-holder branch is a compare-and-swap.
       const row = db
@@ -175,7 +174,7 @@ export function claimUpload(
       AND @auth IS NULL AND COALESCE(@nextAttempt,0) <= @now
       AND (upload_lease_token = @deadToken OR upload_explicit_generation IS NOT NULL OR upload_latest_write_at <= @quiet
         OR upload_first_owed_at <= @ceiling)))
-    RETURNING COALESCE(upload_generation,0) AS generation`
+    RETURNING COALESCE(upload_generation,0) AS generation, ${CLAIM_FIELDS}`
         )
         .get({
           token,
@@ -193,8 +192,8 @@ export function claimUpload(
           explicit: explicit ? 1 : 0,
           quiet: now - UPLOAD_QUIET_MS,
           ceiling: now - UPLOAD_MAX_WAIT_MS,
-        }) as { generation: number } | undefined;
-      return row ? { token, generation: row.generation } : null;
+        }) as (ClaimedUpload['claimed'] & { generation: number }) | undefined;
+      return row ? { token, generation: row.generation, before, claimed: row } : null;
     })
     .immediate();
 }

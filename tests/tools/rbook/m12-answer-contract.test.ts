@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // ABOUTME: Real initialized stores exercise concise status, project freshness preferences and first-write answers.
-// ABOUTME: Upload history remains visible when meaningful and a pristine local project stays quiet.
+// ABOUTME: Upload policy remains visible without implying a pristine project has upload history.
 
 import Database from 'better-sqlite3';
 import * as fs from 'fs';
@@ -213,11 +213,11 @@ it('the seed starts current, so its first upkeep has no legacy blob migration to
   });
 });
 
-it('a pristine project has no upload status, but actual upload debt remains visible', async () => {
+it('a pristine project shows only the upload setting, then shows actual upload debt', async () => {
   const graph = await ProjectGraphRegistry.create();
   const id = graph.getByStorePath(root);
   expect(id).toBeTruthy();
-  expect(await readDashboardUploadStatus(root)).toBeNull();
+  expect(await readDashboardUploadStatus(root)).toBe('Dashboard upload: project uploads inherit.');
   expect(graph.markUploadOwed(id!)).toBe(true);
   expect(await readDashboardUploadStatus(root)).toContain('pending');
 });

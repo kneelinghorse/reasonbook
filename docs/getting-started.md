@@ -21,16 +21,16 @@ Pick one:
 
 ```bash
 # Recommended: a global install of this release. It starts from disk, with no registry lookup.
-npm install -g @aquex/reasonbook@4.18.1
+npm install -g @aquex/reasonbook@4.19.0
 
 # Or run on demand via npx: pinned, and preferring the local cache. The first launch downloads
 # the package; later launches reuse the npm cache.
-npx --prefer-offline -y @aquex/reasonbook@4.18.1
+npx --prefer-offline -y @aquex/reasonbook@4.19.0
 ```
 
 If you installed only a plugin, its private runtime does not add `reasonbook` to your terminal
 PATH. For any CLI example here, replace `reasonbook` with
-`npx --prefer-offline -y @aquex/reasonbook@4.18.1`, or install the pinned global CLI above.
+`npx --prefer-offline -y @aquex/reasonbook@4.19.0`, or install the pinned global CLI above.
 
 If the former package is installed globally, run `npm uninstall -g @aquex/cmos-mcp` first. Version 4 provides only the `reasonbook` command; update scripts and MCP configurations that use the old command.
 
@@ -39,7 +39,7 @@ Verify it starts:
 ```bash
 reasonbook --version  # if globally installed
 # or
-npx --prefer-offline -y @aquex/reasonbook@4.18.1 --version
+npx --prefer-offline -y @aquex/reasonbook@4.19.0 --version
 ```
 
 Semantic (vector) search is optional: without it, retrieval is keyword-only and the install is about
@@ -53,7 +53,7 @@ Pick the block that matches your tool. The [harness guide](harnesses.md#coverage
 ### Claude Code
 
 ```bash
-claude mcp add-json rbook '{"command":"npx","args":["--prefer-offline","-y","@aquex/reasonbook@4.18.1"]}'
+claude mcp add-json rbook '{"command":"npx","args":["--prefer-offline","-y","@aquex/reasonbook@4.19.0"]}'
 claude mcp list   # confirm it's registered
 ```
 
@@ -71,7 +71,7 @@ Edit `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS), 
       "args": [
         "--prefer-offline",
         "-y",
-        "@aquex/reasonbook@4.18.1",
+        "@aquex/reasonbook@4.19.0",
         "--project-root",
         "/absolute/path/to/your/project"
       ]
@@ -94,7 +94,7 @@ Edit `~/.cursor/mcp.json`:
   "mcpServers": {
     "rbook": {
       "command": "npx",
-      "args": ["--prefer-offline", "-y", "@aquex/reasonbook@4.18.1"]
+      "args": ["--prefer-offline", "-y", "@aquex/reasonbook@4.19.0"]
     }
   }
 }
@@ -109,7 +109,7 @@ Edit your Zed `settings.json`:
   "context_servers": {
     "rbook": {
       "command": "npx",
-      "args": ["--prefer-offline", "-y", "@aquex/reasonbook@4.18.1"]
+      "args": ["--prefer-offline", "-y", "@aquex/reasonbook@4.19.0"]
     }
   }
 }
@@ -130,7 +130,7 @@ your terminal PATH, so the terminal route needs the standalone Claude CLI.
   "mcpServers": {
     "rbook": {
       "command": "npx",
-      "args": ["--prefer-offline", "-y", "@aquex/reasonbook@4.18.1"]
+      "args": ["--prefer-offline", "-y", "@aquex/reasonbook@4.19.0"]
     }
   }
 }
@@ -414,6 +414,14 @@ The [sharing guide](sharing.md#share-a-projects-record) covers [reasonbook.ai](s
 
 The [hosted dashboard guide](sharing.md#optional-connect-the-hosted-dashboard) covers sign-in, whole-file uploads, failure handling and the controls that stop each transfer.
 
+To keep one record out of whole-file Dashboard uploads while using messaging,
+update and restart older servers first. They ignore the local setting. Preview
+`reasonbook config dashboard-upload off --project-root /path/to/project`, check the
+folder and project ID, then add `--apply`. Already admitted requests can finish.
+Requested messages still need a valid sender, and sharing uses separate controls.
+Only restore inheritance at the owner's request. That can send earlier work too.
+See [the project setting](sharing.md#choose-uploads-for-one-project).
+
 ## Rename an owned project
 
 Starting in 4.12.0, preview a name and slug change with:
@@ -427,6 +435,7 @@ derive to the slug by lowercasing and replacing whitespace with hyphens. Slugs c
 letters and digits separated by single hyphens. Sign in as the store's owner; shared records and
 members' copies cannot be renamed.
 
+Rename requires the project to permit whole-file uploads, including for preview.
 The command renames the dashboard display name and slug, updates the local identity and registry,
 and uploads the store. Project ids stay the same, and it does not move the project folder.
 `reasonbook migrate` separately moves a CMOS-era record folder to `rbook/`. If the dashboard changes

@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-// ABOUTME: reasonbook config author sets the author name records carry (ADR s96 §10), as git's user.name does;
-// ABOUTME: with no name it shows what each source gives and which one a write takes.
+// ABOUTME: Route the project-local Dashboard choice separately from this user's author name.
+// ABOUTME: Without a name, config author shows which source a write takes (ADR s96 §10).
 
 import Database from 'better-sqlite3';
 import { parseArgs, resolveCliProject, type CliIo } from './core';
+import { isDashboardUploadConfig } from './usage';
 import { readUserAuthor, validAuthorName, writeUserAuthor } from '../intelligence/user-author';
 import { signedInIdentity } from '../tools/rbook/author-name';
 import { REPLICA_KEYS } from '../tools/rbook/replica-identity';
 
 const USAGE =
-  'reasonbook config author [<name>]: set the author name your records carry, or show where it comes from.';
+  'Use reasonbook config author [<name>] to show or set an author, or reasonbook config dashboard-upload --project-root <folder> to inspect whole-record uploads.';
 
 /** The name an invite gave this project's copy, read without opening the store for writing. */
 function copyAuthor(dbPath: string): string | null {
@@ -60,8 +61,10 @@ function show(io: CliIo, projectRoot: string | undefined): number {
 }
 
 export async function runConfig(argv: readonly string[], io: CliIo): Promise<number> {
+  if (isDashboardUploadConfig(argv))
+    return (await import('./dashboard-upload')).runDashboardUpload(argv, io);
   const { positional, flags } = parseArgs(argv);
-  if (positional[0] !== 'author') {
+  if (positional[0] !== 'author' || flags.apply !== undefined) {
     io.stderr(USAGE);
     return 1;
   }

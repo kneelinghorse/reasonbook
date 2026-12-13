@@ -357,7 +357,8 @@ export async function runCli(argv: readonly string[], io: CliIo = processIo()): 
     io.stderr(directoryEditionError().suggestion!);
     return 1;
   }
-  const { USAGE, firstUnknownOption, unexpectedArgument } = await import('./cli/usage');
+  const { USAGE, firstUnknownOption, unexpectedArgument, isDashboardUploadConfig } =
+    await import('./cli/usage');
   // A paired settlement validates its original arguments. Its preview and refusals leave
   // no durable record, including the normal CLI telemetry file.
   if (
@@ -367,6 +368,14 @@ export async function runCli(argv: readonly string[], io: CliIo = processIo()): 
   ) {
     return (await import('./cli/private-settle')).runPrivateSettle(rest.slice(1), io);
   }
+  // The upload choice requires one explicit folder. Even a preview or refusal must never
+  // let telemetry resolve a parent project or let parseArgs swallow a mode after --apply.
+  if (
+    verb === 'config' &&
+    isDashboardUploadConfig(rest) &&
+    !(rest.length === 2 && rest[0] === 'dashboard-upload' && ['--help', '-h'].includes(rest[1]))
+  )
+    return (await import('./cli/config')).runConfig(rest, io);
   if (argv.includes('--help') || argv.includes('-h')) {
     io.stdout(USAGE);
     return 0;

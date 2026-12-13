@@ -591,16 +591,46 @@ describe('sharing through the dashboard (s97-m11)', () => {
       );
       // Each call carries the fields its handler requires: a start's title, a close's summary.
       expect(refused.error?.suggestion).toContain(
-        'rbook_session(action="start", type="custom", title="Share through the dashboard")'
+        `rbook_session(action="start", type="custom", title="Share through the dashboard", projectRoot="<same folder>")`
       );
       expect(refused.error?.suggestion).toContain(
-        'rbook_session(action="complete", summary="Uploaded to share it")'
+        `rbook_session(action="complete", summary="Requested an upload for sharing", projectRoot="<same folder>")`
       );
+      expect(refused.error?.suggestion).toContain(`rbook_status(projectRoot="<same folder>")`);
+      expect(JSON.stringify(refused.error?.suggestion).length).toBeLessThanOrEqual(512);
       expect(refused.error?.suggestion).not.toMatch(/^Register it first/);
     } finally {
       process.env.RBOOK_CHECKPOINT_SYNC = uploads;
     }
   }, 600000);
+
+  it.each(['off', 'damaged'])(
+    'a first share cannot prescribe a close when project uploads are %s',
+    async (state) => {
+      const root = project(fixture.tmp, 'vetoed');
+      useMachine(fixture.tmp, 'machine-vetoed');
+      writeUserAuthor('Owner');
+      fs.writeFileSync(
+        path.join(path.dirname(dbOf(root)), 'dashboard-uploads.off'),
+        state === 'off' ? 'Reasonbook dashboard uploads off\n' : 'partial'
+      );
+      const reply = await executeMissionProtocolTool(
+        'rbook_project',
+        { action: 'share', via: 'dashboard', projectRoot: root },
+        await buildMissionProtocolContext()
+      );
+      expect(reply.structuredContent).toMatchObject({
+        success: false,
+        error: { message: expect.stringMatching(/not on the dashboard yet/i) },
+      });
+      const rendered = reply.content.map((c) => (c.type === 'text' ? c.text : '')).join('\n');
+      for (const answer of [rendered, JSON.stringify(reply.structuredContent)]) {
+        expect(answer).not.toMatch(/rbook_session|explicit session close/i);
+        expect(answer).toMatch(state === 'off' ? /uploads are off/i : /withheld/i);
+        expect(answer).toMatch(/owner/i);
+      }
+    }
+  );
 
   it('names the missing sign-in, or uploads switched off, where a session close would upload nothing (s100-m02)', async () => {
     // The s97 review's finding 7: signed out, the close the refusal prescribed uploaded nothing, and

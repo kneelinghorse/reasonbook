@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // ABOUTME: A hosted owner's member copy gets actionable membership remedies and truthful peer labels.
-// ABOUTME: Real shared stores also protect quiet pristine upload status and meaningful past debt.
+// ABOUTME: Real shared stores distinguish the local upload setting from meaningful past debt.
 import { ProjectGraphRegistry } from '../../src/intelligence/project-graph-registry';
 import {
   inviteMember,
@@ -106,7 +106,7 @@ it('status and review keep the dashboard name for active, ended and legacy remov
   ]);
 });
 
-it('a real joined member has no pristine upload warning, while meaningful past debt remains visible', async () => {
+it('a real joined member has no invented upload history, while meaningful past debt remains visible', async () => {
   const hosted = await hostProject(fixture.tmp);
   const member = await joinThroughReferee(fixture.tmp, hosted, 'Darryl', 'acct-darryl');
   useMachine(fixture.tmp, member.machine);
@@ -119,11 +119,15 @@ it('a real joined member has no pristine upload warning, while meaningful past d
   for (const name of ['rbook_status', 'rbook_review']) {
     const result = await tool(member, name);
     expect(result.success).toBe(true);
-    expect(JSON.stringify(result.warnings ?? [])).not.toContain('Dashboard upload:');
+    const upload = result.warnings?.filter((line) => line.startsWith('Dashboard upload:')) ?? [];
+    expect(upload).toEqual(
+      name === 'rbook_status' ? ['Dashboard upload: project uploads inherit.'] : []
+    );
   }
   const pristineReview = await rbookReviewPresentation({ projectRoot: member.root });
   expect(pristineReview.result.success).toBe(true);
-  expect(pristineReview.text).not.toContain('Dashboard upload:');
+  expect(pristineReview.text).toContain('Dashboard upload: project uploads inherit.');
+  expect(pristineReview.text).not.toContain('last success never');
   useMachine(fixture.tmp, member.machine);
   // The digest surfaces pending debt after thirty minutes; status always reports it.
   expect((await ProjectGraphRegistry.create()).markUploadOwed(id!, Date.now() - 31 * 60_000)).toBe(

@@ -11,6 +11,13 @@ import { ProjectGraphRegistry } from '../../intelligence/project-graph-registry'
 import type { UploadOutcome } from '../../intelligence/project-upload-state';
 import { isSameDirectory } from '../../intelligence/resolution-policy';
 import { RbookDatabaseClient } from './client';
+import {
+  assertUploadSource,
+  requireUploadSource,
+  uploadPolicyRefusal,
+  UploadPolicyError,
+  type UploadSource,
+} from './dashboard-upload-policy';
 import { isMembersCopy } from './record-membership';
 import {
   sweepStaleRecordCopies as sweepStaleUploadCopies,
@@ -143,21 +150,24 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Remove only copies this process created; shutdown cannot await a stalled upload's finally. */
-export function cleanupActiveUploadCopies(): void {
-  uploadsStopped = true;
-  for (const directory of activeUploadCopies) {
-    try {
-      fs.rmSync(directory, { recursive: true, force: true });
-      activeUploadCopies.delete(directory);
-    } catch (error) {
-      uploadLog(`Could not remove the active upload copy ${directory}: ${errorText(error)}`);
-    }
+// Retain busy copies for shutdown without replacing a refusal or an admitted request's result.
+function removeUploadCopy(directory: string): void {
+  try {
+    fs.rmSync(directory, { recursive: true, force: true });
+    activeUploadCopies.delete(directory);
+  } catch (error) {
+    uploadLog(`Could not remove the active upload copy ${directory}: ${errorText(error)}`);
   }
 }
 
+/** Remove only copies this process created; shutdown cannot await a stalled upload's finally. */
+export function cleanupActiveUploadCopies(): void {
+  uploadsStopped = true;
+  for (const directory of activeUploadCopies) removeUploadCopy(directory);
+}
+
 export async function withUploadSnapshot<T>(
-  dbPath: string,
+  source: UploadSource,
   send: (file: string) => Promise<T>,
   sweep: UploadSweepOptions = {}
 ): Promise<T> {
@@ -166,18 +176,29 @@ export async function withUploadSnapshot<T>(
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), UPLOAD_COPY_PREFIX));
   activeUploadCopies.add(directory);
   const file = path.join(directory, LEGACY.databaseFile);
-  let db: Database.Database | undefined;
   try {
-    db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: 5000 });
-    await db.backup(file);
-    db.close();
-    db = undefined;
+    assertUploadSource(source);
+    try {
+      const db = new Database(source.dbPath, {
+        readonly: true,
+        fileMustExist: true,
+        timeout: 5000,
+      });
+      try {
+        await db.backup(file);
+      } finally {
+        db.close();
+      }
+    } catch (error) {
+      // A moved or withdrawn source is a cancellation. A genuine backup failure still retries.
+      assertUploadSource(source);
+      throw error;
+    }
+    assertUploadSource(source);
     if (uploadsStopped) throw new Error('Dashboard upload skipped: server is shutting down.');
     return await send(file);
   } finally {
-    db?.close();
-    fs.rmSync(directory, { recursive: true, force: true });
-    activeUploadCopies.delete(directory);
+    removeUploadCopy(directory);
   }
 }
 
@@ -185,12 +206,14 @@ export async function withUploadSnapshot<T>(
 export async function withUploadLease(
   projectRoot: string,
   explicit: boolean,
-  send: () => Promise<UploadOutcome>,
-  options: { waitForLease?: boolean } = {}
-): Promise<UploadOutcome | null> {
+  send: (source: UploadSource) => Promise<UploadOutcome>,
+  options: { waitForLease?: boolean; source?: UploadSource } = {}
+): Promise<(UploadOutcome & { readonly unrecordedSuccess?: boolean }) | null> {
+  const source = requireUploadSource(projectRoot, options.source);
   const project = readUploadProject(projectRoot);
   if (!project || (!explicit && !project.registered)) return null;
   const registry = await ProjectGraphRegistry.create();
+  assertUploadSource(source, project.dbPath);
   let entry = registry.get(project.projectId);
   if (!entry && explicit)
     entry = registry.register({
@@ -200,9 +223,11 @@ export async function withUploadLease(
     });
   if (!entry || !isSameDirectory(entry.store_path, project.projectRoot))
     throw new Error('Upload project identity does not match its registered store path.');
+  assertUploadSource(source);
   if (explicit && !registry.markUploadOwed(project.projectId, Date.now(), true))
     throw new Error('Could not mark the explicit upload owed.');
   if (uploadsStopped) return null;
+  assertUploadSource(source);
   let lease = registry.claimUpload(project.projectId, explicit);
   while (!lease && explicit && options.waitForLease !== false && !uploadsStopped) {
     const state = registry.readUploadState(project.projectId);
@@ -213,9 +238,13 @@ export async function withUploadLease(
       break;
     await new Promise((resolve) => setTimeout(resolve, 1000));
     if (uploadsStopped) return null;
+    assertUploadSource(source);
     lease = registry.claimUpload(project.projectId, explicit);
   }
-  if (!lease) return null;
+  if (!lease) {
+    assertUploadSource(source);
+    return null;
+  }
   const claimed = lease;
   let lost = false;
   const keepAlive = setInterval(() => {
@@ -245,24 +274,44 @@ export async function withUploadLease(
   });
   let outcome: UploadOutcome;
   try {
-    outcome = await send();
+    assertUploadSource(source);
+    outcome = await send(source);
   } catch (error) {
+    if (error instanceof UploadPolicyError) {
+      try {
+        if (!registry.cancelUpload(project.projectId, claimed))
+          uploadLog(`Could not cancel the lost upload lease for ${project.projectId}.`);
+      } catch (failure) {
+        uploadLog(
+          `Could not release the upload lease for ${project.projectId}: ${errorText(failure)}`
+        );
+      }
+      throw error;
+    }
     outcome = { success: false, error: error instanceof Error ? error.message : String(error) };
   } finally {
     clearInterval(keepAlive);
     heldUploads.delete(claimed.token);
   }
-  if (lost || !registry.finishUpload(project.projectId, claimed, outcome)) {
-    uploadLog(
-      `Upload result could not be committed for ${project.projectId}; its pending mark remains.`
-    );
-    return {
-      success: false,
-      error:
-        'The upload result could not be committed because its lease was lost or expired; recovery is not confirmed.',
-    };
+  let saved = false;
+  let cause = 'the lease was lost or expired';
+  try {
+    saved = !lost && registry.finishUpload(project.projectId, claimed, outcome);
+  } catch (error) {
+    if (!outcome.success) throw error;
+    uploadLog(`Could not record the upload for ${project.projectId}: ${errorText(error)}`);
+    cause = 'the registry write failed';
   }
-  if (!outcome.success)
-    uploadLog(`Upload failed for ${project.projectId}: ${outcome.error ?? 'unknown'}`);
+  if (!saved) {
+    const error = outcome.success
+      ? `The Dashboard accepted the upload, but its result could not be committed locally because ${cause}.`
+      : 'The upload result could not be committed because its lease was lost or expired; recovery is not confirmed.';
+    uploadLog(`${project.projectId}: ${error}`);
+    return { success: false, error, unrecordedSuccess: outcome.success };
+  }
+  if (!outcome.success) {
+    const detail = uploadPolicyRefusal(projectRoot, source)?.message ?? outcome.error;
+    uploadLog(`Upload failed for ${project.projectId}: ${detail ?? 'unknown'}`);
+  }
   return outcome;
 }

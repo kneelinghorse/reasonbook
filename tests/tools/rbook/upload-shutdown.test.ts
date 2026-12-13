@@ -58,7 +58,8 @@ it.each(['SIGINT', 'SIGTERM', 'stdin close'] as const)(
     const otherCopy = path.join(tmp, 'rbook-dashboard-upload-other-process');
     fs.mkdirSync(otherCopy);
     fs.writeFileSync(path.join(otherCopy, 'rbook.sqlite'), 'another process owns this copy');
-    const source = path.join(directory, 'source.sqlite');
+    const sourceRoot = path.join(directory, 'source');
+    const source = seedRbookDb(sourceRoot, { projectId: 'source' });
     const db = new Database(source);
     db.exec("CREATE TABLE witness(value TEXT); INSERT INTO witness VALUES ('keep the source');");
     db.close();
@@ -96,7 +97,9 @@ it.each(['SIGINT', 'SIGTERM', 'stdin close'] as const)(
     baseUrl: 'http://127.0.0.1:${port}', apiKey: 'test-upload-shutdown'
   });
   if (!resolved.success) throw new Error(JSON.stringify(resolved.error));
-  await withUploadSnapshot(${JSON.stringify(source)}, (file) => resolved.data.client.syncSqliteFile(file, 'shutdown-test'));
+  const { requireUploadSource } = require(${JSON.stringify(path.join(repo, 'src/tools/rbook/dashboard-upload-policy.ts'))});
+  const source = requireUploadSource(${JSON.stringify(sourceRoot)});
+  await withUploadSnapshot(source, (file) => resolved.data.client.syncSqliteFile(file, 'shutdown-test', source));
 })().catch((error) => { console.error(error); process.exit(1); });
 `
     );

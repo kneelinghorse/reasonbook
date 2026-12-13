@@ -93,7 +93,7 @@ export async function spinOut(options: SpinOutOptions): Promise<RbookToolResult<
   const backups: string[] = [];
   const warnings: string[] = [];
   const followUp = [
-    `Source ${sourceRoot}; target ${targetRoot}: each store uploads at its next MCP write.`,
+    `Source ${sourceRoot}; target ${targetRoot}: eligible MCP writes can schedule uploads. Check each project’s upload setting.`,
     `Source ${sourceRoot}; target ${targetRoot}: no sprints are closed automatically; a target next step without a sprint is flagged idle after 42 days.`,
   ];
   const output = (

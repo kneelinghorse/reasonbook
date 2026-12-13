@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // ABOUTME: Read dashboard upload notices without registry migration or the MCP server's import graph.
-// ABOUTME: The registry owns upload state; only session-start notices count project sessions after a hold.
+// ABOUTME: The live project setting controls which registry history and recovery advice can appear.
 
 import Database from 'better-sqlite3';
 import {
@@ -8,10 +8,12 @@ import {
   normalizeUploadState,
   type StoredUploadState,
 } from '../../intelligence/project-upload-reader';
-import { existsSync } from 'fs';
+import { existsSync, lstatSync } from 'fs';
 import * as path from 'path';
 import { resolveConfigDirectory, resolveRecordPaths } from '../../intelligence/legacy-compat';
 import { isSameDirectory } from '../../intelligence/resolution-policy';
+import { uploadPolicyRefusal, type UploadPolicyError } from './dashboard-upload-policy';
+import { plainSqliteFile, sqliteFileSet } from './store-key';
 import {
   legacyUploadPause,
   uploadLeaseIsLive,
@@ -26,7 +28,7 @@ export interface UploadNoticeOptions {
 }
 
 export interface UploadNotice {
-  readonly state: UploadState;
+  readonly state: UploadState | null;
   readonly text: string;
 }
 
@@ -54,24 +56,37 @@ const FIELDS: Readonly<Record<keyof UploadState, string>> = {
 const instant = (value: number | null | undefined): string =>
   value == null ? 'unknown' : new Date(value).toISOString();
 
-/** All callers use this wording; a lease that lost its holder is never reported as uploading. */
-export function formatUploadNotice(state: UploadState, now = Date.now()): string | null {
+/** The policy is independent of the registry. A pristine project has no history to report. */
+export function formatUploadNotice(
+  state: UploadState | null,
+  now = Date.now(),
+  refusal?: UploadPolicyError,
+  compact = false
+): string {
+  const policy = !refusal
+    ? 'project uploads inherit'
+    : refusal.code === 'PROJECT_UPLOAD_OFF'
+      ? 'project uploads off'
+      : `project upload policy unavailable. ${refusal.message.slice(0, 160).replace(/\.$/, '')}`;
+  let text = `Dashboard upload: ${policy}`;
   if (
-    state.lastSyncedAt === null &&
-    state.lastAttemptAt === null &&
-    state.firstOwedAt === null &&
-    state.lastOutcome === null &&
-    state.lastError === null &&
-    !state.blocked
+    !state ||
+    (state.lastSyncedAt === null &&
+      state.lastAttemptAt === null &&
+      state.firstOwedAt === null &&
+      state.lastOutcome === null &&
+      state.lastError === null &&
+      !state.blocked)
   )
-    return null;
-  let text = `Dashboard upload: last success ${state.lastSyncedAt == null ? 'never' : instant(state.lastSyncedAt)}`;
+    return `${text}.`;
+  text += `; last success ${state.lastSyncedAt == null ? 'never' : instant(state.lastSyncedAt)}`;
   if (uploadLeaseIsLive(state, now)) {
     const holder = state.leaseHolder?.match(/^(.+):(\d+)@(.+)$/);
     const pid = holder?.[1] === state.leaseToken ? holder[2] : 'unknown';
     text += `; uploading since ${instant(state.lastAttemptAt)} (process ${pid})`;
   } else if (state.lastOutcome === 'uploading' || state.lastOutcome === 'interrupted') {
-    text += `; interrupted at ${instant(state.lastAttemptAt)}; the next server retries the pending upload`;
+    text += `; interrupted at ${instant(state.lastAttemptAt)}`;
+    if (!refusal) text += '; the next server retries the pending upload';
   } else if (state.lastOutcome) text += `; ${state.lastOutcome}`;
   if (state.firstOwedAt != null) text += '; pending';
   if (state.blocked) {
@@ -81,20 +96,67 @@ export function formatUploadNotice(state: UploadState, now = Date.now()): string
       text +=
         '; closes and manual uploads are held; restoring this as a new project is not available in this version';
   }
+  // Old errors may recommend a close or even a deletion. Leave them intact in the registry.
+  if (refusal) return `${text}.`;
   if (state.nextCheckAt != null) text += `; next check ${instant(state.nextCheckAt)}`;
   else if (state.authFirstFailedAt != null) text += '; credentials awaiting recheck';
   if (!state.blocked && state.authFirstFailedAt == null && state.nextAttemptAt != null)
     text += `; next automatic try ${instant(state.nextAttemptAt)}`;
-  if (state.lastError && !state.blocked)
-    text += `; ${boundUploadError(state.lastError.replace(/[\r\n\t]+/g, ' '), 120)}`;
+  if (state.lastError && !state.blocked) {
+    const error = boundUploadError(state.lastError.replace(/[\r\n\t]+/g, ' '), 120);
+    // Registration and owner conflicts keep up to 2000 characters. Never cut a remedy in half.
+    text +=
+      compact && error.length > 120
+        ? '; see rbook_status for the full error'
+        : `; ${error.replace(/\.$/, '')}`;
+  }
   return `${text}.`;
 }
 
-function startsAfter(root: string, pausedAt: number): number {
-  const file = resolveRecordPaths(root).dbPath;
-  if (!existsSync(file))
-    throw new Error('Upload notice cannot count session starts: the project store is absent.');
+// A migration guard or a second hard link bars sending, not identification of past work.
+// Never follow links inside the root or open a device, pipe or unexpected SQLite sidecar.
+function historyFile(root: string): string {
+  const { directory, dbPath, legacy } = resolveRecordPaths(root, { allowMigration: true });
+  if (
+    (legacy && lstatSync(path.join(root, 'rbook'), { throwIfNoEntry: false })) ||
+    !lstatSync(directory).isDirectory() ||
+    !lstatSync(path.dirname(dbPath)).isDirectory() ||
+    !lstatSync(dbPath).isFile() ||
+    !sqliteFileSet(dbPath).slice(1).every(plainSqliteFile)
+  )
+    throw new Error('Cannot identify a regular project database.');
+  return dbPath;
+}
+
+/** Only the stored ID can connect this live folder to a registry row. Never mint or derive one. */
+export function uploadHistoryProjectId(root: string): string | null {
+  const file = historyFile(root);
+  const before = lstatSync(file, { bigint: true });
   const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 50 });
+  try {
+    db.pragma('trusted_schema = OFF');
+    // Old or foreign stores without metadata have no ID to match. Actual read faults still surface.
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='metadata'").get())
+      return null;
+    const ids = db
+      .prepare("SELECT value FROM metadata WHERE key='project_id' LIMIT 2")
+      .pluck()
+      .all();
+    const after = lstatSync(historyFile(root), { bigint: true });
+    if (
+      before.dev !== after.dev ||
+      before.ino !== after.ino ||
+      before.birthtimeNs !== after.birthtimeNs
+    )
+      throw new Error('The project database changed while reading its ID.');
+    return ids.length === 1 && typeof ids[0] === 'string' && ids[0].trim() ? ids[0] : null;
+  } finally {
+    db.close();
+  }
+}
+
+function startsAfter(root: string, pausedAt: number): number {
+  const db = new Database(historyFile(root), { readonly: true, fileMustExist: true, timeout: 50 });
   try {
     // The hook opens the next session at its first write; three already recorded starts exhaust the notice.
     return (
@@ -110,23 +172,25 @@ function startsAfter(root: string, pausedAt: number): number {
   }
 }
 
-/** Missing or pre-upload registries have no notice. Reads never add a column, row or directory. */
-export function readUploadNotice(
-  root: string,
-  options: UploadNoticeOptions = {}
-): UploadNotice | null {
-  const file = path.join(resolveConfigDirectory(options.env), 'project-graph.sqlite');
+/** Missing or pre-upload registries have no history. Reads never add a column, row or directory. */
+function readHistory(root: string, env?: NodeJS.ProcessEnv): UploadState | null {
+  const file = path.join(resolveConfigDirectory(env), 'project-graph.sqlite');
   if (!existsSync(file)) return null;
   const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 50 });
-  let state: UploadState;
   try {
     const columns = new Set(
       (db.prepare('PRAGMA table_info(projects)').all() as Array<{ name: string }>).map(
         (row) => row.name
       )
     );
-    if (!columns.has('store_path') || ![...columns].some((name) => name.startsWith('upload_')))
+    if (
+      !columns.has('project_id') ||
+      !columns.has('store_path') ||
+      ![...columns].some((name) => name.startsWith('upload_'))
+    )
       return null;
+    const projectId = uploadHistoryProjectId(root);
+    if (!projectId) return null;
     const projection = Object.entries(FIELDS)
       .map(([alias, column]) => {
         const fallback = ['generation', 'failureCount', 'blocked'].includes(alias) ? '0' : 'NULL';
@@ -134,34 +198,67 @@ export function readUploadNotice(
       })
       .join(', ');
     const stamp = columns.has('upload_recovery_state') ? 'upload_recovery_state' : 'NULL';
-    const rows = db
+    const row = db
       .prepare(
-        `SELECT store_path, ${projection}, ${stamp} AS recoveryStamp FROM projects${columns.has('archived_at') ? ' WHERE archived_at IS NULL' : ''}`
+        `SELECT store_path, ${projection}, ${stamp} AS recoveryStamp FROM projects WHERE project_id=?${columns.has('archived_at') ? ' AND archived_at IS NULL' : ''}`
       )
-      .all() as Array<StoredUploadState & { store_path: string }>;
-    const row = rows.find((entry) => isSameDirectory(entry.store_path, root));
-    if (!row) return null;
-    state = normalizeUploadState(row);
+      .get(projectId) as (StoredUploadState & { store_path: string }) | undefined;
+    return row && isSameDirectory(row.store_path, root) ? normalizeUploadState(row) : null;
   } finally {
     db.close();
   }
-  const now = options.now ?? Date.now();
+}
+
+function boundedReason(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error))
+    .replace(/[\r\n\t]+/g, ' ')
+    .slice(0, 160);
+}
+
+export function unavailableUploadHistory(root: string, error: unknown): string {
+  const policy = formatUploadNotice(null, Date.now(), uploadPolicyRefusal(root));
+  return `${policy} Upload history unavailable: ${boundedReason(error)}`;
+}
+
+export function readUploadNotice(
+  root: string,
+  options: UploadNoticeOptions = {}
+): UploadNotice | null {
+  let state: UploadState | null;
+  try {
+    state = readHistory(root, options.env);
+  } catch (error) {
+    return { state: null, text: unavailableUploadHistory(root, error) };
+  }
+  let faded = false;
+  let warning = '';
   if (
+    state &&
     options.sessionStart &&
     (state.pauseReason === 'deleted' || state.pauseReason === 'replaced') &&
-    state.pausedAt !== null &&
-    startsAfter(root, state.pausedAt) >= 3
-  )
-    return null;
-  if (
+    state.pausedAt !== null
+  ) {
+    try {
+      faded = startsAfter(root, state.pausedAt) >= 3;
+    } catch (error) {
+      warning = ` Cannot count session starts: ${boundedReason(error)}`;
+    }
+  }
+  const refusal = uploadPolicyRefusal(root);
+  const now = options.now ?? Date.now();
+  const quiet =
+    state &&
+    !refusal &&
     options.attentionOnly &&
     !state.blocked &&
     state.lastOutcome !== 'failed' &&
     state.lastOutcome !== 'interrupted' &&
     !(state.lastOutcome === 'uploading' && !uploadLeaseIsLive(state, now)) &&
-    (state.firstOwedAt === null || now - state.firstOwedAt <= 30 * 60_000)
-  )
-    return null;
-  const text = formatUploadNotice(state, now);
-  return text ? { state, text } : null;
+    (state.firstOwedAt === null || now - state.firstOwedAt <= 30 * 60_000);
+  const history = faded || quiet ? null : state;
+  if (options.sessionStart && !history && !refusal) return null;
+  return {
+    state,
+    text: formatUploadNotice(history, now, refusal, options.attentionOnly) + warning,
+  };
 }

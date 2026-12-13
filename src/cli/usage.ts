@@ -79,6 +79,19 @@ const OPTIONS: Readonly<
   serve: { values: ROOT, switches: ['version', 'whoami'] },
 };
 
+/** Keep switches separate from positional words, including unquoted names in config author. */
+export function isDashboardUploadConfig(argv: readonly string[]): boolean {
+  if (!argv.includes('dashboard-upload')) return false;
+  // A missing root value can swallow the command word. Only a real author action
+  // may use dashboard-upload as a name or folder and still enter normal telemetry.
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--project-root' && !argv[i + 1]?.startsWith('--')) i++;
+    else if (!arg.startsWith('-')) return arg !== 'author';
+  }
+  return true;
+}
+
 /** Name checks only: handlers keep their established value, duplicate and subcommand checks. */
 export function firstUnknownOption(verb: string, argv: readonly string[]): string | null {
   // Unknown verbs keep their own usage refusal; hooks deliberately accept future harness options.
@@ -91,7 +104,9 @@ export function firstUnknownOption(verb: string, argv: readonly string[]): strin
     const name = option.slice(2);
     if (
       !option.startsWith('--') ||
-      (!options.values.includes(name) && !options.switches?.includes(name))
+      (!options.values.includes(name) &&
+        !options.switches?.includes(name) &&
+        !(verb === 'config' && name === 'apply' && isDashboardUploadConfig(argv)))
     )
       return option;
     // Match parseArgs' value boundary; never reinterpret a short-dash value or rewrite it.
@@ -158,7 +173,9 @@ export function unexpectedArgument(verb: string, argv: readonly string[]): strin
     verb === 'config'
       ? words[0]?.value === 'author'
         ? Infinity
-        : 1
+        : words[0]?.value === 'dashboard-upload'
+          ? 2
+          : 1
       : verb === 'feedback'
         ? ['resolve-fixed', 'reopen-fixed'].includes(words[0]?.value ?? '')
           ? 1
@@ -204,6 +221,9 @@ export const USAGE =
   '                                 list setup drift and the fix for each; writes nothing\n' +
   '  profile show                   the operator profile every project reads\n' +
   '  config author [<name>]         the author name your records carry, or where it comes from\n' +
+  '  config dashboard-upload [off|inherit] --project-root <folder> [--apply]\n' +
+  '                                 show or preview local whole-record Dashboard uploads (full plugin)\n' +
+  '                                 inherit can send the entire record, including work done while off\n' +
   '  repair --guard [--project-root <root>]\n' +
   "                                 rebuild a shared record's write guard\n" +
   '  sync [--bundle-out <file>|--bundle-in <file>|--confirm-owner]\n' +

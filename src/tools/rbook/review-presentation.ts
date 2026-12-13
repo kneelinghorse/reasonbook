@@ -3,6 +3,8 @@
 // ABOUTME: The shared local core is stable; bounded portfolio text follows its pointer and warnings stay explicit.
 
 import { frameInlineIfForeign } from '../../intelligence/provenance-frame';
+import { isDirectoryEdition } from '../../edition';
+import { readUploadNotice } from './dashboard-upload-notice';
 import {
   rbookReview,
   formatReviewForLLM,
@@ -68,19 +70,24 @@ export async function rbookReviewPresentation(
   options: Parameters<typeof rbookReview>[1] = {}
 ): Promise<ReviewPresentation> {
   const result = boundErrorFields(await rbookReview(params, options));
-  // Digest v2 also needs recorded close dates to calculate next-step leases. A legacy
-  // store without that clock can still use the bundled opener and its availability warning.
-  if (
-    !result.success ||
-    !result.data ||
-    result.warnings?.includes(
-      'Due review unavailable: no sprints table with status and end_date columns.'
-    )
-  ) {
+  if (!result.success || !result.data)
     return { result, context: null, text: formatReviewForLLM(result) };
-  }
+  const root = params.projectRoot ?? result.data.projectRoot;
   try {
-    const root = params.projectRoot ?? result.data.projectRoot;
+    // Digest v2 also needs recorded close dates to calculate next-step leases. A legacy
+    // store without that clock can still use the bundled opener and its availability warning.
+    if (
+      result.warnings?.includes(
+        'Due review unavailable: no sprints table with status and end_date columns.'
+      )
+    ) {
+      const lines = [formatReviewForLLM(result)];
+      if (root && !isDirectoryEdition()) {
+        const upload = readUploadNotice(root, { attentionOnly: true });
+        if (upload) lines.push(upload.text);
+      }
+      return { result, context: null, text: lines.join('\n') };
+    }
     if (!root) throw new Error('Resolved project root is unavailable for the digest.');
     const model = await readDigestV2(root);
     const context = renderDigestV2(model, { projectRoot: root, resolvedBy: options.resolvedBy });

@@ -10,6 +10,10 @@ import { createHash } from 'crypto';
 import { ProjectGraphRegistry } from '../../../src/intelligence/project-graph-registry';
 import { UPLOAD_LEASE_MS } from '../../../src/intelligence/project-upload-state';
 import {
+  assertUploadSource,
+  requireUploadSource,
+} from '../../../src/tools/rbook/dashboard-upload-policy';
+import {
   readUploadProject,
   __resetDashboardUploadLifecycle,
   withUploadLease,
@@ -80,7 +84,7 @@ it('uploads a consistent WAL-inclusive backup twice and never changes the source
   const before = [digest(database), digest(database + '-wal')];
   let temp = '';
   for (let n = 0; n < 2; n++) {
-    await withUploadSnapshot(database, async (file) => {
+    await withUploadSnapshot(requireUploadSource(root), async (file) => {
       temp = file;
       expect(file).not.toBe(database);
       const snapshot = new Database(file, { readonly: true });
@@ -148,6 +152,114 @@ it('a racing mark stays owed after a successful snapshot upload', async () => {
   expect(graph.readUploadState('upload-test')?.firstOwedAt).not.toBeNull();
 });
 
+function disableUploads(): void {
+  fs.writeFileSync(
+    path.join(path.dirname(database), 'dashboard-uploads.off'),
+    'Reasonbook dashboard uploads off\n'
+  );
+}
+
+it('a project veto before an explicit mark creates no new debt', async () => {
+  const before = graph.readUploadState('upload-test');
+  const send = jest.fn(async () => ({ success: true }));
+  disableUploads();
+  await expect(withUploadLease(root, true, send)).rejects.toThrow(/off/i);
+  expect(send).not.toHaveBeenCalled();
+  expect(graph.readUploadState('upload-test')).toEqual(before);
+});
+
+it('an admitted mark can finish, but a later veto prevents the claim', async () => {
+  const mark = graph.markUploadOwed.bind(graph);
+  jest.spyOn(graph, 'markUploadOwed').mockImplementationOnce((...args) => {
+    const result = mark(...args);
+    disableUploads();
+    return result;
+  });
+  const claim = jest.spyOn(graph, 'claimUpload');
+  const send = jest.fn(async () => ({ success: true }));
+  await expect(withUploadLease(root, true, send)).rejects.toMatchObject({
+    code: 'PROJECT_UPLOAD_OFF',
+  });
+  expect(claim).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+  expect(graph.readUploadState('upload-test')).toMatchObject({
+    generation: 1,
+    explicitGeneration: 1,
+    lastAttemptAt: null,
+  });
+});
+
+it('a setting fault during automatic work preserves the exact retry state', async () => {
+  const due = Date.now() - 10 * 60000;
+  graph.markUploadOwed('upload-test', due);
+  const first = graph.claimUpload('upload-test', true, due)!;
+  graph.finishUpload('upload-test', first, { success: false, error: 'HTTP 503' }, due);
+  const before = graph.readUploadState('upload-test');
+  await expect(
+    withUploadLease(root, false, async (source) => {
+      fs.mkdirSync(path.join(path.dirname(database), 'dashboard-uploads.lock'));
+      assertUploadSource(source);
+      return { success: true };
+    })
+  ).rejects.toMatchObject({ code: 'UPLOAD_POLICY_UNAVAILABLE' });
+  expect(graph.readUploadState('upload-test')).toEqual(before);
+});
+
+it('a veto immediately after a claim restores the auth pause and leaves the admitted mark owed', async () => {
+  const paused = graph.claimUpload('upload-test', true)!;
+  graph.finishUpload('upload-test', paused, { success: false, pauseReason: 'project-key' });
+  const before = graph.readUploadState('upload-test')!;
+  const claim = graph.claimUpload.bind(graph);
+  jest.spyOn(graph, 'claimUpload').mockImplementationOnce((...args) => {
+    const lease = claim(...args);
+    disableUploads();
+    return lease;
+  });
+  const finish = jest.spyOn(graph, 'finishUpload');
+  const send = jest.fn(async () => ({ success: true }));
+  await expect(withUploadLease(root, true, send)).rejects.toThrow(/off/i);
+  expect(send).not.toHaveBeenCalled();
+  expect(finish).not.toHaveBeenCalled();
+  expect(graph.readUploadState('upload-test')).toEqual({
+    ...before,
+    firstOwedAt: expect.any(Number),
+    latestWriteAt: expect.any(Number),
+    generation: 1,
+    explicitGeneration: 1,
+  });
+});
+
+it('a waiting close observes the veto before trying to claim again', async () => {
+  const current = graph.claimUpload('upload-test', true)!;
+  const claim = graph.claimUpload.bind(graph);
+  const retry = jest.spyOn(graph, 'claimUpload').mockImplementationOnce((...args) => {
+    const lease = claim(...args);
+    queueMicrotask(disableUploads);
+    return lease;
+  });
+  const send = jest.fn(async () => ({ success: true }));
+  // A second claim would otherwise retry until the holder's lease expired.
+  retry.mockImplementation(() => {
+    throw new Error('retried a claim after a project veto');
+  });
+  await expect(withUploadLease(root, true, send)).rejects.toThrow(/off/i);
+  expect(retry).toHaveBeenCalledTimes(1);
+  expect(send).not.toHaveBeenCalled();
+  expect(graph.readUploadState('upload-test')?.leaseToken).toBe(current.token);
+});
+
+it('a veto cannot turn an already admitted success into an unsent attempt', async () => {
+  await withUploadLease(root, true, async () => {
+    disableUploads();
+    return { success: true };
+  });
+  expect(graph.readUploadState('upload-test')).toMatchObject({
+    lastOutcome: 'success',
+    lastSyncedAt: expect.any(Number),
+    firstOwedAt: null,
+  });
+});
+
 // s96-m01 (#629): macOS reaches one folder as /Users/… and as /System/Volumes/Data/…; realpath does
 // not fold the two, so the guard compares device and inode too.
 const DATA_VOLUME = '/System/Volumes/Data';
@@ -162,4 +274,22 @@ itOnMac('accepts a registry row that names the store by its Data volume spelling
     return { success: true };
   });
   expect(ran).toBe(true);
+});
+
+it('a registry exception after acceptance cannot erase the successful transmission', async () => {
+  jest.spyOn(graph, 'finishUpload').mockImplementationOnce(() => {
+    throw new Error('registry busy');
+  });
+  const logged = jest.spyOn(process.stderr, 'write');
+  const result = await withUploadLease(root, true, async () => {
+    disableUploads();
+    return { success: true };
+  });
+  expect(result).toMatchObject({
+    success: false,
+    unrecordedSuccess: true,
+    error: expect.stringMatching(/accepted.*could not be committed/i),
+  });
+  expect(logged.mock.calls.map(([s]) => String(s)).join(' ')).toContain('registry busy');
+  expect(graph.readUploadState('upload-test')?.lastSyncedAt).toBeNull();
 });

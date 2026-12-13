@@ -271,7 +271,7 @@ const SITES_BY_MISSION = {
   ],
   // s93-m05: a failed local v2 digest read is explicit, with a health-check remedy; driven in
   // review-v2-presentation.test.ts rather than returning an apparently empty successful digest.
-  's93-m05': ['src/tools/rbook/review-presentation.ts:102'],
+  's93-m05': ['src/tools/rbook/review-presentation.ts:109'],
   // s93-m08: count each authored suggestion PropertyAssignment, not each branch value: five
   // standalone CLI refusals and two fleet refusals. The CLI's write-failure and sanitized-empty
   // branches share one site. Portable cases drive every non-fault site and execute CLI remedies.
@@ -337,7 +337,7 @@ const SITES_BY_MISSION = {
   // s108-m05: down seven lines (a server that starts mid-move starts), then 13 more in round 1 (a
   // call mid-move is a refusal, and so is --project-root's check).
   's95-m13': [
-    'src/index.ts:1401',
+    'src/index.ts:1406',
     'src/tools/rbook/rbook-message.ts:812',
     'src/tools/rbook/sender-refusal.ts:123',
   ],
@@ -414,8 +414,8 @@ const SITES_BY_MISSION = {
   // restore; and the CLI's bundle for a member (nine of the 72 added at the build-time critics' folds).
   's96-m13': [
     'src/cli/sync.ts:162',
-    'src/tools/rbook/rbook-db-backfill.ts:895',
-    'src/tools/rbook/rbook-db-backfill.ts:170',
+    'src/tools/rbook/rbook-db-backfill.ts:936',
+    'src/tools/rbook/rbook-db-backfill.ts:185',
     'src/tools/rbook/rbook-db-restore.ts:226',
     'src/tools/rbook/rbook-project-shared.ts:146',
     'src/tools/rbook/rbook-project-shared.ts:175',
@@ -511,8 +511,8 @@ const SITES_BY_MISSION = {
   // s99-m10: scoped and global reconciliation refuse an unrecognized table-count payload.
   // Both inherit DASHBOARD_ERROR, are driven by the portable HTTP arm, and prescribe no tool call.
   's99-m10': [
-    'src/tools/rbook/rbook-db-backfill.ts:529',
-    'src/tools/rbook/rbook-db-backfill.ts:628',
+    'src/tools/rbook/rbook-db-backfill.ts:570',
+    'src/tools/rbook/rbook-db-backfill.ts:669',
   ],
   // s96-m08: one common retirement remedy, a local hook-read fault, and owner-key gates.
   // The message-get remedy changes text at its existing site; it is not an added site.
@@ -616,10 +616,10 @@ const SITES_BY_MISSION = {
     'src/tools/rbook/record-dashboard-peer.ts:219',
     'src/tools/rbook/record-dashboard-peer.ts:272',
     'src/tools/rbook/record-dashboard-share.ts:107',
-    'src/tools/rbook/record-dashboard-share-state.ts:67',
-    'src/tools/rbook/record-dashboard-share-state.ts:84',
-    'src/tools/rbook/record-dashboard-share-state.ts:105',
-    'src/tools/rbook/record-dashboard-share-state.ts:178',
+    'src/tools/rbook/record-dashboard-share-state.ts:68',
+    'src/tools/rbook/record-dashboard-share-state.ts:85',
+    'src/tools/rbook/record-dashboard-share-state.ts:106',
+    'src/tools/rbook/record-dashboard-share-state.ts:188',
     'src/tools/rbook/record-dashboard-share.ts:141',
     'src/tools/rbook/record-dashboard-share.ts:231',
     'src/tools/rbook/record-dashboard-share.ts:272',
@@ -635,7 +635,7 @@ const SITES_BY_MISSION = {
   // protocol, a handover to a copy behind a move or from one, a removed copy's sync, and a member's
   // reconcile.
   's100-m01': [
-    'src/tools/rbook/record-dashboard-share-state.ts:94',
+    'src/tools/rbook/record-dashboard-share-state.ts:95',
     'src/tools/rbook/record-dashboard-peer.ts:265',
     'src/tools/rbook/record-decide.ts:136',
     'src/tools/rbook/record-join.ts:130',
@@ -643,13 +643,13 @@ const SITES_BY_MISSION = {
     'src/tools/rbook/record-move-routes.ts:60',
     'src/tools/rbook/record-move-routes.ts:54',
     'src/tools/rbook/record-sync.ts:196',
-    'src/tools/rbook/rbook-db-backfill.ts:487',
+    'src/tools/rbook/rbook-db-backfill.ts:528',
   ],
   // s100-m02: a share of a project the dashboard does not hold yet, refused signed out or with
   // uploads off, where a session close would upload nothing (the s97 review's finding 7).
   's100-m02': [
-    'src/tools/rbook/record-dashboard-share-state.ts:167',
-    'src/tools/rbook/record-dashboard-share-state.ts:173',
+    'src/tools/rbook/record-dashboard-share-state.ts:177',
+    'src/tools/rbook/record-dashboard-share-state.ts:183',
   ],
   // s100-m03: a next-step capture whose table or genesis columns cannot be prepared before the
   // write lock, now that the capture writes its row (#712).
@@ -667,12 +667,12 @@ const SITES_BY_MISSION = {
     'src/tools/rbook/tool-validation.ts:55',
   ],
   // s98-m10: manual backfill refuses before any upload when checkpoint sync is explicitly off.
-  's98-m10': ['src/tools/rbook/rbook-db-backfill.ts:158'],
+  's98-m10': ['src/tools/rbook/rbook-db-backfill.ts:169'],
   // s98-m11: reject unreadable expiry before a capture opens or writes a store.
   's98-m11': ['src/tools/rbook/rbook-session-capture.ts:434'],
   // s98-m12: an already-answered message refuses another response with a read-current-message
   // remedy. The portable HTTP arm drives its 409 and executes that exact message's get remedy.
-  's98-m12': ['src/tools/rbook/dashboard-client.ts:1527'],
+  's98-m12': ['src/tools/rbook/dashboard-client.ts:1540'],
   // s98-m13: two failed session-schema/query reads refuse closeout (FAULT; injected in
   // sprint-close-audit-receipt.test.ts). The peer remedy translator spreads an arbitrary engine
   // code, so it is UNTYPED by this gate's sibling-code rule. member-remedies.test.ts covers its
@@ -737,9 +737,9 @@ const SITES_BY_MISSION = {
   // Keep their trigger classes
   // under the existing sibling-code rule; focused lifecycle tests confer no router-site credit.
   's101-m01': [
-    'src/tools/rbook/rbook-db-backfill.ts:144',
-    'src/tools/rbook/rbook-db-backfill.ts:231',
-    'src/tools/rbook/rbook-db-backfill.ts:241',
+    'src/tools/rbook/rbook-db-backfill.ts:151',
+    'src/tools/rbook/rbook-db-backfill.ts:252',
+    'src/tools/rbook/rbook-db-backfill.ts:270',
     'src/tools/rbook/dashboard-http-error.ts:46',
     'src/tools/rbook/dashboard-upload-auth.ts:88',
     'src/tools/rbook/owner-resolution.ts:169',
@@ -750,14 +750,14 @@ const SITES_BY_MISSION = {
   // s101-m04: actionable unshared-record, never-uploaded and concurrent init refusals.
   's101-m04': [
     'src/tools/rbook/record-context.ts:52',
-    'src/tools/rbook/rbook-db-backfill.ts:182',
+    'src/tools/rbook/rbook-db-backfill.ts:197',
     'src/tools/rbook/rbook-project-init.ts:827',
   ],
   // s101-m10: create-only registration collision, old-server and unsafe-response refusals.
   's101-m10': [
     'src/tools/rbook/registration-error.ts:29',
     'src/tools/rbook/registration-error.ts:48',
-    'src/tools/rbook/dashboard-client.ts:2598',
+    'src/tools/rbook/dashboard-client.ts:2630',
   ],
   // s101-m02: one common delivery notice and three admission/exchange refusals. The helper
   // and readmit spread have no sibling code and remain UNTYPED; this matrix reaches neither.
@@ -769,7 +769,7 @@ const SITES_BY_MISSION = {
   ],
   // s101-m03: the confirmed owner-copy remedy inherits its code through a spread (UNTYPED).
   // Its loopback/CLI/dispatch tests confer no examined-site or wire credit on this matrix.
-  's101-m03': ['src/tools/rbook/record-dashboard-share-state.ts:147'],
+  's101-m03': ['src/tools/rbook/record-dashboard-share-state.ts:148'],
   // s102-m03 (09321121): the correction guard's one refusal in place of s91-m04's two and
   // s94-m04's retry, and the session-link failures of mission transitions and sprint retro.
   // Recorded by s107-m01 (#882): the swap kept the count, so only the labels showed it.
@@ -855,7 +855,7 @@ const SITES_BY_MISSION = {
   // s108-m05 (round 1): a call that meets a record mid-move is refused, with when to retry. Its
   // code is the client's for a record it may not open, so the census reads it as a fault; no router
   // call makes the guard, and migrate-cutover.test.ts checks the answer during a real move.
-  's108-m05': ['src/index.ts:816'],
+  's108-m05': ['src/index.ts:817'],
   // s109-m02 (#893): fromDraft refuses a field a constraint, rule or profile draft's writer would
   // ignore, with the resend without it. Its moves: draft-evaluation.ts's sites down one line for an
   // import, and from the approval refusal on down eighteen, for the settle clause and the
@@ -870,8 +870,8 @@ const SITES_BY_MISSION = {
   // (the skipped-snapshot warning) and forty-five after predictCloseRefusal; src/index.ts's up
   // fourteen, its .env loader now fillFromEnvFile in legacy-compat.ts (verifier B, round 2, N1).
   's109-m04': [
-    'src/tools/rbook/checkpoint-registration.ts:244',
-    'src/tools/rbook/checkpoint-registration.ts:264',
+    'src/tools/rbook/checkpoint-registration.ts:241',
+    'src/tools/rbook/checkpoint-registration.ts:261',
   ],
   // s110-m01 (#920, #808): a request that names this project's slug refuses when the stored slug
   // cannot be read (reconcile, orphans and purge), purge refuses a derived slug /mine does not tie to
@@ -889,11 +889,11 @@ const SITES_BY_MISSION = {
   // `moved || following`; dashboard-client.ts's down six (archivedAt) and fifteen (the local-path
   // update's forbidden code for a redirect).
   's110-m01': [
-    'src/tools/rbook/rbook-db-backfill.ts:563',
-    'src/tools/rbook/rbook-db-backfill.ts:951',
+    'src/tools/rbook/rbook-db-backfill.ts:604',
+    'src/tools/rbook/rbook-db-backfill.ts:992',
     // Critic round 1, F3: the refusal that names the slug /mine lists for this store's file.
-    'src/tools/rbook/rbook-db-backfill.ts:972',
-    'src/tools/rbook/rbook-db-backfill.ts:981',
+    'src/tools/rbook/rbook-db-backfill.ts:1013',
+    'src/tools/rbook/rbook-db-backfill.ts:1023',
     'src/tools/rbook/rbook-context-project-identity.ts:157',
   ],
   // s110-m03: one CLI refusal, three combined-rename client remedies, and the owned-id
@@ -903,10 +903,10 @@ const SITES_BY_MISSION = {
   // registration receipt down sixty more (renameProject); owner-resolution.ts's later sites
   // down three (the saved dashboard display-name tie).
   's110-m03': [
-    'src/cli/rename.ts:111',
-    'src/tools/rbook/dashboard-client.ts:1676',
-    'src/tools/rbook/dashboard-client.ts:1683',
-    'src/tools/rbook/dashboard-client.ts:1702',
+    'src/cli/rename.ts:156',
+    'src/tools/rbook/dashboard-client.ts:1697',
+    'src/tools/rbook/dashboard-client.ts:1704',
+    'src/tools/rbook/dashboard-client.ts:1723',
     'src/tools/rbook/checkpoint-registration.ts:267',
   ],
   // One direct CLI refusal; REGISTRY_REFUSED is STATE under the unchanged sibling-code rule.
@@ -943,7 +943,7 @@ const SITES_BY_MISSION = {
     'src/tools/rbook/registration-checks.ts:54',
     'src/tools/rbook/registration-checks.ts:131',
     'src/tools/rbook/registration-checks.ts:137',
-    'src/tools/rbook/rbook-auth.ts:928',
+    'src/tools/rbook/rbook-auth.ts:929',
   ],
   // s114-m08: the credentials file's refusal before a key is issued (credential-file.ts), revoke's
   // refusal of a stored row with no key id, and a refused address heal told cause first. Its moves:
@@ -955,11 +955,17 @@ const SITES_BY_MISSION = {
     // Critic round 1's fold: the refusal for a key issued before the file broke, naming that key.
     'src/intelligence/credential-file.ts:106',
     'src/intelligence/credential-file.ts:111',
-    'src/tools/rbook/rbook-auth.ts:748',
+    'src/tools/rbook/rbook-auth.ts:749',
     'src/tools/rbook/sender-refusal.ts:44',
   ],
   // s116-m04: a saved dashboard ID absent from the confirmed owner's listing.
-  's116-m04': ['src/tools/rbook/checkpoint-registration.ts:256'],
+  's116-m04': ['src/tools/rbook/checkpoint-registration.ts:253'],
+  // s118-m02: first share, failed upload under veto and loss of the local result after acceptance.
+  's118-m02': [
+    'src/tools/rbook/rbook-db-backfill.ts:263',
+    'src/tools/rbook/rbook-db-backfill.ts:282',
+    'src/tools/rbook/record-dashboard-share-state.ts:165',
+  ],
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 const RATIFIED_SITE_ADDS = Object.values(SITES_BY_MISSION).flat();
 /** s114-m07's sites in ledger order: the local read, the owned-id refusal, the guard's two, reissue's. */
@@ -1064,8 +1070,8 @@ const CONSUMER_RESOLVED_CODES: Readonly<Record<string, string>> = {
   'src/tools/rbook/rbook-context-update.ts:818': 'INVALID_PARAMETER',
   'src/tools/rbook/errors.ts:383': '<expr>',
   // These objects spread dashboardError before overriding its suggestion; proven below.
-  'src/tools/rbook/rbook-db-backfill.ts:529': 'DASHBOARD_ERROR',
-  'src/tools/rbook/rbook-db-backfill.ts:628': 'DASHBOARD_ERROR',
+  'src/tools/rbook/rbook-db-backfill.ts:570': 'DASHBOARD_ERROR',
+  'src/tools/rbook/rbook-db-backfill.ts:669': 'DASHBOARD_ERROR',
 };
 
 type TriggerClass = 'VALIDATION' | 'STATE' | 'FAULT' | 'EXTERNAL' | 'UNTYPED';
@@ -3213,6 +3219,8 @@ const FIRST_RUN_SITES = new Set(FIRST_RUN.map((row) => row.site));
  * fired/non-universe site is stale bookkeeping.
  */
 const EXTERNAL_RESIDUAL_REASONS: Readonly<Record<string, string>> = {
+  'src/tools/rbook/rbook-db-backfill.ts:263':
+    'Dashboard acceptance followed by a lost lease or a registry write failure. This router matrix does not expire an in-flight lease. dashboard-upload-loopback.test.ts drives the post-acceptance expiry with and without a project veto and receives no oracle-site credit.',
   // s114-m07: moved from checkpoint-registration.ts:267, its remedies made ones a user key can follow.
   'src/tools/rbook/registration-checks.ts:54':
     'An owned dashboard id blocks a user-key registration during a detached close upload, including locally renamed and archived records. This synchronous router-refusal matrix does not await close uploads; registration-create-only.test.ts and registration-heal-real-store.test.ts drive the guard and retained remedy separately, granting no oracle-site or wire credit.',
@@ -3222,9 +3230,9 @@ const EXTERNAL_RESIDUAL_REASONS: Readonly<Record<string, string>> = {
   'src/tools/rbook/registration-checks.ts:137':
     'A store that names an owner is refused its first registration under another account, during a detached close upload. This synchronous router-refusal matrix does not await close uploads; registration-create-only.test.ts and registration-owner-guard-real-store.test.ts drive it, the latter through an MCP close of a copy of the live store. No oracle-site credit is claimed.',
   // s109-m04 (verifier A, N2): a detached close upload's refusal, like the 404 below.
-  'src/tools/rbook/checkpoint-registration.ts:244':
+  'src/tools/rbook/checkpoint-registration.ts:241':
     'A store the listing names as owned under another name, closed with its project-scoped key, is refused by name instead of as an unregistered store, during a detached close upload. This synchronous router-refusal matrix does not await close uploads; registration-create-only.test.ts drives it with the names differing in case. No oracle-site credit is claimed.',
-  'src/tools/rbook/checkpoint-registration.ts:256':
+  'src/tools/rbook/checkpoint-registration.ts:253':
     "The confirmed owner's verified listing omits the saved dashboard project ID. Registration-create-only.test.ts waits for the detached close upload and verifies the refusal through registered status. That notice is outside this synchronous refusal matrix's budget and receives no oracle-site credit.",
   'src/tools/rbook/registration-error.ts:48':
     'An old dashboard returns 404 for the create-only registration endpoint during a detached close upload. This synchronous router-refusal matrix does not await that background registration. Separate loopback/MCP-close tests confer no oracle-site credit.',
@@ -3247,14 +3255,14 @@ const HTTP_EXTERNAL_SITES = new Set([
   'src/tools/rbook/dashboard-upload-auth.ts:88',
   'src/tools/rbook/owner-resolution.ts:169',
   'src/tools/rbook/owner-resolution.ts:258',
-  'src/tools/rbook/rbook-db-backfill.ts:241',
-  'src/tools/rbook/dashboard-client.ts:1527',
-  'src/tools/rbook/rbook-db-backfill.ts:529',
-  'src/tools/rbook/rbook-db-backfill.ts:628',
-  'src/tools/rbook/rbook-auth.ts:679',
-  'src/tools/rbook/rbook-auth.ts:1352',
-  'src/tools/rbook/rbook-auth.ts:1361',
-  'src/tools/rbook/rbook-auth.ts:1369',
+  'src/tools/rbook/rbook-db-backfill.ts:270',
+  'src/tools/rbook/dashboard-client.ts:1540',
+  'src/tools/rbook/rbook-db-backfill.ts:570',
+  'src/tools/rbook/rbook-db-backfill.ts:669',
+  'src/tools/rbook/rbook-auth.ts:680',
+  'src/tools/rbook/rbook-auth.ts:1354',
+  'src/tools/rbook/rbook-auth.ts:1363',
+  'src/tools/rbook/rbook-auth.ts:1371',
   'src/tools/rbook/rbook-message.ts:1179',
   'src/tools/rbook/errors.ts:427',
   'src/tools/rbook/errors.ts:443',
@@ -3264,21 +3272,21 @@ const HTTP_EXTERNAL_SITES = new Set([
   'src/tools/rbook/errors.ts:502',
 ]);
 const SYNTHETIC_EXTERNAL_SITES = new Set([
-  'src/tools/rbook/rbook-db-backfill.ts:182',
+  'src/tools/rbook/rbook-db-backfill.ts:197',
   'src/auth/dashboard-owner.ts:19',
-  'src/tools/rbook/rbook-auth.ts:639',
-  'src/tools/rbook/rbook-auth.ts:648',
-  'src/tools/rbook/rbook-auth.ts:739',
+  'src/tools/rbook/rbook-auth.ts:640',
+  'src/tools/rbook/rbook-auth.ts:649',
+  'src/tools/rbook/rbook-auth.ts:740',
   // s114-m08: revoke refuses a stored project key row with no key id, before any request.
-  'src/tools/rbook/rbook-auth.ts:748',
+  'src/tools/rbook/rbook-auth.ts:749',
   // s114-m07 round 1: reissue's refusal for a store that records its dashboard id without its flag.
-  'src/tools/rbook/rbook-auth.ts:928',
-  'src/tools/rbook/rbook-auth.ts:933',
-  'src/tools/rbook/rbook-auth.ts:1081',
-  'src/tools/rbook/rbook-auth.ts:1088',
-  'src/tools/rbook/rbook-auth.ts:1289',
-  'src/tools/rbook/rbook-auth.ts:1298',
-  'src/tools/rbook/dashboard-client.ts:286',
+  'src/tools/rbook/rbook-auth.ts:929',
+  'src/tools/rbook/rbook-auth.ts:935',
+  'src/tools/rbook/rbook-auth.ts:1083',
+  'src/tools/rbook/rbook-auth.ts:1090',
+  'src/tools/rbook/rbook-auth.ts:1291',
+  'src/tools/rbook/rbook-auth.ts:1300',
+  'src/tools/rbook/dashboard-client.ts:291',
   'src/tools/rbook/errors.ts:492',
 ]);
 
@@ -3673,7 +3681,7 @@ describe('s89-m08 T5 — every authored suggestion naming a shipped tool yields 
     expect(narrowOffenders).toEqual([
       'src/tools/rbook/errors.ts:399',
       'src/tools/rbook/errors.ts:408',
-      'src/tools/rbook/rbook-db-backfill.ts:241',
+      'src/tools/rbook/rbook-db-backfill.ts:270',
       'src/tools/rbook/rbook-decisions-update.ts:98',
       'src/tools/rbook/rbook-feedback.ts:608',
       'src/tools/rbook/rbook-learnings-reaffirm.ts:91',
@@ -4794,7 +4802,7 @@ describe('s90-m07 PORTABLE EXTERNAL + FIRST-RUN LEDGER — loopback, never live 
         name: 'backfill reports an initial terminal hold through its status remedy',
         code: 'DASHBOARD_UPLOAD_FAILED',
         steps: [ownerListing('fixture-owner', 'replacement-id')],
-        site: 'src/tools/rbook/rbook-db-backfill.ts:241',
+        site: 'src/tools/rbook/rbook-db-backfill.ts:270',
       },
       {
         name: 'backfill preserves the dashboard tombstone refusal',
@@ -6373,6 +6381,8 @@ interface Replay {
  * The shape is `migration-warning-reachability.test.ts`'s.
  */
 const RESIDUAL_REASONS: Readonly<Record<string, string>> = {
+  'src/tools/rbook/record-dashboard-share-state.ts:165':
+    'A first Dashboard share while the project declines uploads or its setting is unreadable. This matrix leaves uploads inherited. dashboard-sharing.test.ts checks both refusals through rbook_project, including the rendered remedy.',
   // s114-m08: two refusals the generic matrix seeds no state for, each driven through real dispatch.
   'src/intelligence/credential-file.ts:111':
     'A credentials.json that exists but cannot be read, parsed or validated is refused before any key request, at login_init, login_complete, login, reissue, startup recovery and the close registration a user key signs. The matrix seeds usable credential files only; credentials-file-unusable.test.ts drives every site in three arms, granting no oracle-site credit.',
@@ -6384,11 +6394,11 @@ const RESIDUAL_REASONS: Readonly<Record<string, string>> = {
     'The generic router matrix sends no decision evidence. decision-builds-on.test.ts exercises malformed, missing, foreign and shared-copy remedies through real MCP dispatch, granting no oracle-site credit.',
   'src/cli/registry.ts:89':
     'Registry maintenance is dispatched directly by the CLI, outside every MCP router in this matrix. The portable registry CLI arm here refuses an unknown folder, wrong configuration and review-role apply, then executes the advertised preview with the registered root/configuration and no apply; tests/cli/registry.test.ts covers apply and other refusals. No router examined-site or wire credit is claimed.',
-  'src/cli/rename.ts:111':
+  'src/cli/rename.ts:156':
     'The direct CLI rename reports preflight, remote-outcome, local-transaction and upload refusals. No MCP router calls runRename; tests/cli/rename.test.ts and rename-recovery.test.ts drive the refusals and converging retries separately, granting no oracle-site or wire credit.',
-  'src/tools/rbook/dashboard-client.ts:1676':
+  'src/tools/rbook/dashboard-client.ts:1697':
     'The combined rename endpoint returns HTTP 400. Its only production caller is the direct CLI, outside this MCP router matrix; dashboard-client-rename.test.ts verifies its typed refusal and rename.test.ts verifies no local or lease write, granting no oracle-site credit.',
-  'src/tools/rbook/dashboard-client.ts:1683':
+  'src/tools/rbook/dashboard-client.ts:1704':
     'The combined rename endpoint returns HTTP 409 for a conflicting name or slug. Its only production caller is the direct CLI; dashboard-client-rename.test.ts verifies its typed refusal and rename.test.ts verifies no local or lease write, granting no oracle-site credit.',
   // s108-m02: the matrix has no date axis. The s111-m04 feedback cases exercise the shared
   // applicability refusal. The date-specific cases below keep their separate coverage. The
@@ -6408,11 +6418,11 @@ const RESIDUAL_REASONS: Readonly<Record<string, string>> = {
   'src/tools/rbook/record-exchange.ts:345':
     'The ordinary exchange withholds changes from an older member after accepting its own push. This router matrix establishes no mixed-version exchange; separate transport and published-copy tests grant no examined-site or remedy-replay credit.',
   // s109-m04 (#907): the project-key refusal is a detached close upload's, as the collision below is.
-  'src/tools/rbook/checkpoint-registration.ts:264':
+  'src/tools/rbook/checkpoint-registration.ts:261':
     'A registration a project-scoped key would send is refused before it is sent, during a detached close upload. This synchronous router-refusal matrix does not await close uploads; registration-create-only.test.ts drives it directly and through an MCP close with a stored project key, and checks the stored outcome keeps the remedy. No oracle-site credit is claimed.',
   'src/tools/rbook/registration-error.ts:29':
     'An exact owner/name collision refuses detached first registration, including archived names and concurrent stores. This synchronous router-refusal matrix does not await close uploads; the separate real-store loopback and MCP-close suite grants no oracle-site credit.',
-  'src/tools/rbook/dashboard-client.ts:2598':
+  'src/tools/rbook/dashboard-client.ts:2630':
     'The create-only server incorrectly returns a re-registration success. The router matrix does not drive background first registration or synthesize that unsafe response; the focused client test verifies refusal without granting oracle-site credit.',
   'src/tools/rbook/rbook-project-init.ts:827':
     'A second initializer wins the id claim after the first read, with an id that conflicts with this caller explicit projectId. This single-call router matrix has no competing connection at that boundary; deterministic real-SQLite claim tests and two-process probes confer no oracle-site credit.',
@@ -6522,12 +6532,12 @@ const RESIDUAL_REASONS: Readonly<Record<string, string>> = {
     'invalid values before this handler, and normalizes top-level null to omission. Those focused ' +
     'tests give this matrix no examined-site or wire credit.',
   // ── s100-m02: a share refused before any upload could put the project there ──
-  'src/tools/rbook/record-dashboard-share-state.ts:167':
+  'src/tools/rbook/record-dashboard-share-state.ts:177':
     'A share through the dashboard of a project the dashboard does not hold yet, from a machine with no dashboard credential. rbook_project reaches it; dashboard-sharing.test.ts shares from a machine that never signed in.',
-  'src/tools/rbook/record-dashboard-share-state.ts:173':
+  'src/tools/rbook/record-dashboard-share-state.ts:183':
     'The same share on a signed-in machine with RBOOK_CHECKPOINT_SYNC=off. rbook_project reaches it; dashboard-sharing.test.ts shares with uploads off.',
   // ── s100-m01: the sharing fixes ──
-  'src/tools/rbook/record-dashboard-share-state.ts:94':
+  'src/tools/rbook/record-dashboard-share-state.ts:95':
     'A share through the dashboard while another uncut owner copy has written, has an SSH route, has called (including a file join), or has a completed non-dashboard exchange, including used former-authority or predecessor identities. This offline refusal makes an irreversible set-aside conditional on referee 4.5.0 or later; the separate confirmed refusal checks capabilities before prescribing the cut. This router matrix creates no such copy evidence; separate owner-copy tests grant no examined-site or wire credit.',
   'src/tools/rbook/record-dashboard-peer.ts:265':
     "A removed member's dashboard sync answered 404 with no project listed for its account. The dashboard peer only; dashboard-sharing.test.ts answers it through a double of the deployed dashboard.",
@@ -6543,7 +6553,7 @@ const RESIDUAL_REASONS: Readonly<Record<string, string>> = {
     "A handover over SSH from a copy behind the far copy's move, which a fork of the owner copy's moves makes. reasonbook handover only, never routed; no test constructs the fork, and the far copy's own check refuses it first in every one that does.",
   'src/tools/rbook/record-sync.ts:196':
     "A sync from a copy told its member was removed whose route ended. rbook_project reaches it; dashboard-sharing.test.ts syncs such a copy after the dashboard's 404.",
-  'src/tools/rbook/rbook-db-backfill.ts:487':
+  'src/tools/rbook/rbook-db-backfill.ts:528':
     "A reconcile on a member's copy of a shared record, which has no dashboard mirror of its own. rbook_db reaches it with a dashboard credential; dashboard-sharing.test.ts reconciles a member's copy.",
   // ── s97-m11: sharing, joining and moving back through the dashboard ──
   'src/referee/handover.ts:291':
@@ -6566,17 +6576,17 @@ const RESIDUAL_REASONS: Readonly<Record<string, string>> = {
     'A dashboard that lists the project but no longer shares it, after its owner moved it back. A sync through the dashboard only; dashboard-sharing.test.ts syncs a member after the move back.',
   'src/tools/rbook/record-dashboard-share.ts:107':
     "A share or a join through the dashboard on a machine whose switch is not on. rbook_project reaches it; dashboard-sharing.test.ts shares and joins with the switch off, and the healthy-store matrix runs without the dashboard's routes.",
-  'src/tools/rbook/record-dashboard-share-state.ts:67':
+  'src/tools/rbook/record-dashboard-share-state.ts:68':
     'A share through the dashboard of a project it already referees, with no answer kept from a share that stopped. rbook_project reaches it; dashboard-sharing.test.ts shares a second time only to finish one that stopped.',
-  'src/tools/rbook/record-dashboard-share-state.ts:84':
+  'src/tools/rbook/record-dashboard-share-state.ts:85':
     'A share through the dashboard with members whose admission is not proved to belong to its ' +
     'former referee terms, including a copy whose old client erased that route history. ' +
     'rbook_project reaches it, but this matrix establishes no shared member copy. ' +
     'dashboard-sharing.test.ts and dashboard-reshare-history.test.ts cover direct and carried ' +
     'members; their separate coverage gives this matrix no examined-site or wire credit.',
-  'src/tools/rbook/record-dashboard-share-state.ts:105':
+  'src/tools/rbook/record-dashboard-share-state.ts:106':
     "A share through the dashboard from a member's copy. rbook_project reaches it; no test shares from one.",
-  'src/tools/rbook/record-dashboard-share-state.ts:178':
+  'src/tools/rbook/record-dashboard-share-state.ts:188':
     'A share through the dashboard of a project the dashboard does not know yet. rbook_project reaches it; dashboard-sharing.test.ts shares one before its first upload.',
   'src/tools/rbook/record-membership.ts:270':
     "A role no member can hold, such as viewer. The referee library's setRole only; roles.test.ts names a viewer.",
@@ -6820,7 +6830,7 @@ const RESIDUAL_REASONS: Readonly<Record<string, string>> = {
   'src/tools/rbook/session-owner.ts:189':
     "A write to, or a close of, a session another copy started. A peer's session arrives only by a merge from another copy; record-derived.test.ts completes and captures into a peer's session on the owner's copy.",
   // ── s96-m13: the sync, sharing and joining refusals a single store cannot reach ──────────────
-  'src/tools/rbook/rbook-db-backfill.ts:170':
+  'src/tools/rbook/rbook-db-backfill.ts:185':
     "The old backfill on a member's copy of a shared record, which never uploads. The healthy-store matrix drives routed calls on one store, and builds no member's copy; record-gates.test.ts joins one and drives the backfill to this refusal.",
   'src/tools/rbook/record-bundle.ts:120':
     'A bundle file that is not JSON. Bundles travel through reasonbook sync --bundle-in, no routed tool; record-refusals.test.ts reads one.',
@@ -6914,13 +6924,13 @@ const RESIDUAL_REASONS: Readonly<Record<string, string>> = {
     'A project_identity update that sets an address breaking the address rule (s110-m01). The ' +
     'healthy-store matrix sends no address update; address-rule.test.ts drives each refused shape ' +
     'and checks that a refused call writes none of its fields, which gives this matrix no credit.',
-  'src/tools/rbook/rbook-db-backfill.ts:951':
+  'src/tools/rbook/rbook-db-backfill.ts:992':
     "A purge of a store with no stored dashboard slug while reasonbook.ai's list of the account's projects cannot be read (s110-m01). The healthy-store matrix's store keeps its slug; stored-slug-readers.test.ts drives the unreadable list.",
-  'src/tools/rbook/rbook-db-backfill.ts:972':
+  'src/tools/rbook/rbook-db-backfill.ts:1013':
     "A purge of a store with no stored dashboard slug whose file reasonbook.ai lists under another slug (s110-m01, critic round 1, F3). The healthy-store matrix's store keeps its slug; stored-slug-readers.test.ts drives both remedies.",
-  'src/tools/rbook/rbook-db-backfill.ts:981':
+  'src/tools/rbook/rbook-db-backfill.ts:1023':
     "A purge of a store with no stored dashboard slug whose derived slug reasonbook.ai does not tie to this store's file (s110-m01). The healthy-store matrix's store keeps its slug; stored-slug-readers.test.ts and stored-slug-real-store.test.ts drive the refusal.",
-  'src/tools/rbook/rbook-db-backfill.ts:895':
+  'src/tools/rbook/rbook-db-backfill.ts:936':
     "A purge of the dashboard mirror from a member's copy. The healthy-store matrix drives routed calls on one store, and only a member's copy reaches this; record-gates.test.ts purges from one.",
   'src/tools/rbook/record-admit-successor.ts:136':
     'A join a recovery never saw, for an invite it never saw either. The healthy-store matrix builds no recovery; record-recovery.test.ts drives it, invites the member again, and the copy then re-identifies.',
@@ -7625,7 +7635,7 @@ PRIVATE.describe(
       const multiValueSites = distinctValues.filter(([, values]) => values.size > 1);
       // eslint-disable-next-line no-console
       console.log(
-        `[s89-m08 ledger] sites=${CENSUS.length + 2} authored=${CENSUS.length} driveable=${DRIVEABLE.length} ` +
+        `[s89-m08 ledger] sites=${countAllSuggestionSites().sites} authored=${CENSUS.length} driveable=${DRIVEABLE.length} ` +
           `examined=${examinedDriveable.length} residual=${residualDriveable.length} ` +
           `outside-driveable-examined=${CENSUS.length - examinedDriveable.length} (not Arc debt)`
       );

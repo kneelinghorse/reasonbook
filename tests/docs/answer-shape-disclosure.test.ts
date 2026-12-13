@@ -295,7 +295,8 @@ const EXPECTED_TOTALS = {
   // s114-m07: registration-checks.ts holds the close's registration refusals; it declares no answer type.
   // s114-m08: revoke-dead-key.ts holds revoke's drop of a key the dashboard no longer has.
   // s117-m01: draft-decision-answer.ts checks private evidence without adding an answer field.
-  files: 361,
+  // s118-m01: dashboard-upload-policy.ts verifies the live database before sending.
+  files: 362,
   // s110-m03: the internal RenameProjectResult adds one root/declaration and five string fields.
   roots: 153,
   // s113-m05: review row facts and runnable commands add two reachable declarations.
@@ -340,7 +341,8 @@ const EXPECTED_TOTALS = {
   // s113-m04: RecallItem.dueForReview and RbookDecisionsShowResult.supersession are additive.
   // s114-m08: RevokeActionResult.removedLocally and DeadKeyDrop's three fields (four rows), and
   // revokedAt widened to string | null, disclosed in the CHANGELOG.
-  rows: 2103,
+  // s118-m01: DashboardUploadReceipt adds projectPolicy and a project-off reason.
+  rows: 2104,
 } as const;
 const EXPLICIT_OPAQUE_LEDGER = [
   'RbookToolError.providedValue = ANY',

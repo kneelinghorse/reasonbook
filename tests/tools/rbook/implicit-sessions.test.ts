@@ -702,7 +702,8 @@ describe('s92-m03 — the server closes implicit sessions without syncing', () =
   });
 
   it('positive control: a complete through the rbook_session router does trigger the upload', async () => {
-    const trigger = jest.spyOn(checkpointBackfill, 'triggerCheckpointBackfill');
+    jest.spyOn(checkpointBackfill, 'whyCloseUploadsNothing').mockResolvedValue(null);
+    const trigger = jest.spyOn(checkpointBackfill, 'triggerCheckpointBackfill').mockResolvedValue();
     const store = buildStore();
     setSessionOwnerForTesting(ownerA);
     await rbookSessionCapture({
@@ -717,6 +718,26 @@ describe('s92-m03 — the server closes implicit sessions without syncing', () =
     });
     expect(completed.success).toBe(true);
     expect(trigger).toHaveBeenCalledTimes(1);
+    expect(trigger).toHaveBeenCalledWith(
+      expect.objectContaining({ projectRoot: store.projectRoot, force: false })
+    );
+  });
+
+  it('a signed-out close cannot launch detached work even if a credential appears later', async () => {
+    jest.spyOn(checkpointBackfill, 'whyCloseUploadsNothing').mockResolvedValue('signed-out');
+    const trigger = jest.spyOn(checkpointBackfill, 'triggerCheckpointBackfill').mockResolvedValue();
+    const { projectRoot } = buildStore();
+    await rbookSessionCapture({ category: 'context', content: 'save locally', projectRoot });
+    const completed = await rbookSession({
+      action: 'complete',
+      summary: 'local close',
+      projectRoot,
+    });
+    expect(completed.success).toBe(true);
+    expect(completed.data).toMatchObject({
+      dashboardUpload: { started: false, why: 'signed-out' },
+    });
+    expect(trigger).not.toHaveBeenCalled();
   });
 });
 

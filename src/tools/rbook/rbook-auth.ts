@@ -94,6 +94,7 @@ import {
 import { appendWarnings } from './format-warnings';
 import { ERROR_FIELD_LIMIT } from './error-bounds';
 import { dashboardOwnerError } from '../../auth/dashboard-owner';
+import { uploadPolicyRefusal } from './dashboard-upload-policy';
 
 export const RBOOK_AUTH_ACTIONS = [
   'rotate',
@@ -925,6 +926,7 @@ async function handleReissue(
             // s114-m07 critic rounds 1 to 3: names the route, deleting only on the pause a key refused
             // for 15 minutes sets, within the dispatch's 512-character bound (error-bounds.ts).
             suggestion:
+              uploadPolicyRefusal(params.projectRoot)?.advice ??
               'Close a session here: a working project key for this folder can mark the store registered. If it says authentication failed, sign in again with rbook_auth(action="login_init"), then login_complete, and close again. If rbook_status() then shows uploads paused with reason project-key and the project is this store\'s own, delete it on reasonbook.ai and close again, with no manual upload between: this store registers anew, the project\'s copy, shares and keys go, and other copies stop uploading.',
           }
         : {

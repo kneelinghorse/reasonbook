@@ -16,6 +16,7 @@
  * @module tools/rbook/checkpoint-backfill
  */
 
+import { requireUploadSource, type UploadSource } from './dashboard-upload-policy';
 import { isDirectoryEdition } from '../../edition';
 import { getSetting, settingIsOff } from '../../intelligence/legacy-compat';
 import { attemptDashboardUpload, probeDashboardUpload } from './dashboard-upload-attempt';
@@ -62,8 +63,8 @@ function log(line: string): void {
 /**
  * s86-m01 — kill switch for the fire-and-forget checkpoint sync.
  *
- * Set to the exact string `'off'` to disable it; any other value (including
- * `'on'`) leaves normal behaviour untouched. Exported so tests reference the name
+ * The shared settingIsOff reader accepts off, false, 0 and no, ignoring case.
+ * Exported so tests reference the name
  * rather than re-spelling the literal.
  */
 export const RBOOK_CHECKPOINT_SYNC_ENV = 'RBOOK_CHECKPOINT_SYNC';
@@ -164,29 +165,27 @@ export function triggerCheckpointBackfill(options: {
   projectRoot?: string;
   force: boolean;
   automatic?: boolean;
+  source?: UploadSource;
 }): Promise<void> {
   if (isDirectoryEdition() || settingIsOff(RBOOK_CHECKPOINT_SYNC_ENV) || isReadOnlyAgentSession()) {
     return Promise.resolve();
   }
   const inFlight = trackDashboardUpload(async () => {
-    if ((await whyCloseUploadsNothing()) === 'signed-out') return;
-    // Freeze resolution before detached work. Production dispatch always passes its resolved root.
-    const projectRoot = options.projectRoot ?? (await resolveSenderContext({})).projectRoot;
-    // s96-m13 (design §s96-m13 item 3): a member's copy of a shared record never registers, names
-    // the dashboard project or uploads, at a checkpoint or on the timer; only the owner's copy does.
-    let membersCopy = false;
-    try {
-      const project = readUploadProject(projectRoot);
-      membersCopy = project ? await isMembersStore(project) : false;
-    } catch {
-      // A store the read cannot open is reported by the upload below, as before.
-    }
-    if (membersCopy) return;
-    if (options.automatic) await probeDashboardUpload(projectRoot);
+    const projectRoot =
+      options.projectRoot ??
+      (await resolveSenderContext({ requireSenderIdentity: false, heal: false })).projectRoot;
+    const source = requireUploadSource(projectRoot, options.source);
+    if (await whyCloseUploadsNothing()) return;
+    const project = readUploadProject(projectRoot);
+    if (!project || (await isMembersStore(project))) return;
+    if (options.automatic) await probeDashboardUpload(projectRoot, source);
     await withUploadLease(
       projectRoot,
       options.automatic !== true,
-      async () => (await attemptDashboardUpload(projectRoot, options.automatic !== true)).outcome
+      async (live) =>
+        (await attemptDashboardUpload(projectRoot, options.automatic !== true, undefined, live))
+          .outcome,
+      { source }
     );
   })
     .then(() => undefined)

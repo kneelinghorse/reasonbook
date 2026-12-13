@@ -597,8 +597,12 @@ export class ProjectGraphRegistry {
     projectId: string,
     explicit = false,
     now: number = this.now()
-  ): uploads.UploadLease | null {
+  ): uploads.ClaimedUpload | null {
     return uploads.claimUpload(this.connection(), projectId, now, explicit);
+  }
+
+  cancelUpload(projectId: string, lease: uploads.ClaimedUpload, now?: number): boolean {
+    return uploads.cancelUpload(this.connection(), projectId, lease, now ?? this.now);
   }
 
   renewUploadLease(projectId: string, token: string, now: number = this.now()): boolean {

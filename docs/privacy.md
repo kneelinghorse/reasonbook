@@ -131,10 +131,22 @@ in an owner/member star over SSH or through reasonbook.ai. A second person's col
 privacy experience remain unvalidated. See the [sharing steps](getting-started.md#share-a-projects-record)
 and [trust boundary](trust.md#shared-copies).
 
+## Keeping one project out of whole-file uploads
+
+In the full CLI, preview `reasonbook config dashboard-upload off --project-root /path/to/project`.
+Check the folder and ID, then add `--apply` to block new whole-file registration and upload
+requests for this local record. Update and restart older servers first. They ignore the marker.
+Already admitted requests can finish. This setting neither removes hosted history nor prevents
+requested messages, lookups, sharing or recovery transfers. An existing share can still carry
+your work to another copy and the owner's mirror. If the owner restores `inherit`, an earlier
+queued upload may send the entire file, including work done while off. A database-only copy
+does not carry the setting. See [the folder and recovery instructions](sharing.md#choose-uploads-for-one-project).
+
 ## Sharing through reasonbook.ai
 
 **What goes up before the share.** Sharing needs the project on reasonbook.ai, and a project gets
-there at its first upload: an explicit session close on a machine signed in to the dashboard
+there at its first upload. When both the project and server allow it, a successful first
+upload from an explicit session close on a machine signed in to the dashboard
 registers the project and uploads its whole SQLite file. Every later upload sends the whole file
 again. These uploads hold everything the store holds, including session events, agent feedback,
 proposals (pending, declined and expired), context documents and snapshots, telemetry events,

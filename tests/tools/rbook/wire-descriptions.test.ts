@@ -225,7 +225,7 @@ describe('s92-m08 — tools/list', () => {
     ],
     [
       'rbook_db',
-      'Database admin. snapshot creates unless listOnly=true; retention deletes oldest files. restore backs up then replaces the local store; shared stores refuse. purge deletes only the dashboard mirror. prune_snapshots previews unless confirmed; empties content, keeps rows, references and milestones. conflicts lists divergent shared fields; settle keeps one value. pull/clone retired: use reasonbook sync. backfill uploads owner stores; force is ignored; dryRun=true refuses retired replay.',
+      'Database admin. snapshot creates unless listOnly=true; retention deletes oldest files. restore backs up then replaces the local store; shared stores refuse. purge deletes only the dashboard mirror. prune_snapshots previews unless confirmed; empties content, keeps rows, references and milestones. conflicts lists divergent shared fields; settle keeps one value. pull/clone retired: use reasonbook sync. backfill uploads eligible owner stores; force is ignored; dryRun=true refuses retired replay.',
     ],
   ])('%s exposes the requirements and effects needed to choose an action', (name, guidance) => {
     const description = wire().find((tool) => tool.name === name)?.description;

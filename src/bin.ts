@@ -88,8 +88,9 @@ if (require.main === module) {
     });
   } else if (
     (target.argv.includes('--help') || target.argv.includes('-h')) &&
-    // Mixed settlement operands must reach the same strict parser as a real write.
-    !(target.argv[0] === 'drafts' && target.argv[1] === 'settle' && target.argv.length > 3)
+    // Let each strict parser distinguish standalone help from an operand on a real write.
+    !(target.argv[0] === 'drafts' && target.argv[1] === 'settle' && target.argv.length > 3) &&
+    !(target.argv[0] === 'config' && target.argv.includes('dashboard-upload'))
   ) {
     void import('./cli/usage').then(({ USAGE }) => {
       process.stdout.write(USAGE);

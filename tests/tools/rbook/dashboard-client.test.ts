@@ -12,6 +12,7 @@ import {
   RBOOK_DASHBOARD_PASSWORD_ENV,
   RBOOK_DASHBOARD_API_KEY_ENV,
 } from '../../../src/tools/rbook/dashboard-client';
+import { requireUploadSource } from '../../../src/tools/rbook/dashboard-upload-policy';
 import type { DashboardClientConfig } from '../../../src/tools/rbook/dashboard-client';
 import { LEGACY } from '../../../src/intelligence/legacy-compat';
 import { ADDRESS_SCHEME } from '../../../src/intelligence/product-names';
@@ -1269,7 +1270,8 @@ describe('registerProject', () => {
   beforeEach(() => {
     // Create a small temporary file to simulate a SQLite database
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rbook-test-register-'));
-    tmpFilePath = path.join(tmpDir, 'rbook.sqlite');
+    tmpFilePath = path.join(tmpDir, 'rbook', 'db', 'rbook.sqlite');
+    fs.mkdirSync(path.dirname(tmpFilePath), { recursive: true });
     fs.writeFileSync(tmpFilePath, 'fake-sqlite-data');
   });
 
@@ -1299,6 +1301,7 @@ describe('registerProject', () => {
     });
 
     const result = await client.registerProject({
+      source: requireUploadSource(tmpDir),
       projectName: 'My Project',
       sqlitePath: tmpFilePath,
     });
@@ -1346,6 +1349,7 @@ describe('registerProject', () => {
     });
 
     const result = await client.registerProject({
+      source: requireUploadSource(tmpDir),
       projectName: 'My Project',
       sqlitePath: tmpFilePath,
     });
@@ -1372,6 +1376,7 @@ describe('registerProject', () => {
     });
 
     await client.registerProject({
+      source: requireUploadSource(tmpDir),
       projectName: 'My Project',
       sqlitePath: tmpFilePath,
       localDbPath: ['', 'home', 'user', 'project', 'rbook', 'db', 'rbook.sqlite'].join('/'),
@@ -1392,6 +1397,7 @@ describe('registerProject', () => {
     });
 
     const result = await client.registerProject({
+      source: requireUploadSource(tmpDir),
       projectName: 'My Project',
       sqlitePath: tmpFilePath,
       expectedSlug: 'different-project',
@@ -1409,6 +1415,7 @@ describe('registerProject', () => {
     });
 
     const result = await client.registerProject({
+      source: requireUploadSource(tmpDir),
       projectName: 'My Project',
       sqlitePath: '/nonexistent/path/rbook.sqlite',
     });
@@ -1429,6 +1436,7 @@ describe('registerProject', () => {
     });
 
     const result = await client.registerProject({
+      source: requireUploadSource(tmpDir),
       projectName: 'My Project',
       sqlitePath: tmpFilePath,
     });
@@ -1446,6 +1454,7 @@ describe('registerProject', () => {
     });
 
     const result = await client.registerProject({
+      source: requireUploadSource(tmpDir),
       projectName: 'My Project',
       sqlitePath: tmpFilePath,
     });
@@ -1464,6 +1473,7 @@ describe('registerProject', () => {
     });
 
     const result = await client.registerProject({
+      source: requireUploadSource(tmpDir),
       projectName: 'My Project',
       sqlitePath: tmpFilePath,
     });
@@ -1484,6 +1494,7 @@ describe('registerProject', () => {
     });
 
     const result = await client.registerProject({
+      source: requireUploadSource(tmpDir),
       projectName: 'My Project',
       sqlitePath: tmpFilePath,
     });
@@ -1508,6 +1519,7 @@ describe('registerProject', () => {
 
     const client = createClient();
     const result = await client.registerProject({
+      source: requireUploadSource(tmpDir),
       projectName: 'My Project',
       sqlitePath: tmpFilePath,
     });
@@ -1527,7 +1539,8 @@ describe('syncSqliteFile', () => {
   beforeEach(() => {
     // Create a small temporary file to simulate a SQLite database
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rbook-test-sync-'));
-    tmpFilePath = path.join(tmpDir, 'rbook.sqlite');
+    tmpFilePath = path.join(tmpDir, 'rbook', 'db', 'rbook.sqlite');
+    fs.mkdirSync(path.dirname(tmpFilePath), { recursive: true });
     fs.writeFileSync(tmpFilePath, 'fake-sqlite-data');
   });
 
@@ -1555,7 +1568,11 @@ describe('syncSqliteFile', () => {
       apiKey: 'cmk_test-key',
     });
 
-    const result = await client.syncSqliteFile(tmpFilePath, 'my-project');
+    const result = await client.syncSqliteFile(
+      tmpFilePath,
+      'my-project',
+      requireUploadSource(tmpDir)
+    );
 
     expect(result.success).toBe(true);
     expect(result.data?.counts).toEqual(syncData.counts);
@@ -1587,7 +1604,11 @@ describe('syncSqliteFile', () => {
       apiKey: 'cmk_test-key',
     });
 
-    const result = await client.syncSqliteFile('/nonexistent/path/rbook.sqlite', 'my-project');
+    const result = await client.syncSqliteFile(
+      '/nonexistent/path/rbook.sqlite',
+      'my-project',
+      requireUploadSource(tmpDir)
+    );
 
     expect(result.success).toBe(false);
     expect(result.error?.code).toBe('DASHBOARD_ERROR');
@@ -1603,7 +1624,11 @@ describe('syncSqliteFile', () => {
       apiKey: 'cmk_bad-key',
     });
 
-    const result = await client.syncSqliteFile(tmpFilePath, 'my-project');
+    const result = await client.syncSqliteFile(
+      tmpFilePath,
+      'my-project',
+      requireUploadSource(tmpDir)
+    );
 
     expect(result.success).toBe(false);
     expect(result.error?.code).toBe('DASHBOARD_AUTH_FAILED');
@@ -1617,7 +1642,11 @@ describe('syncSqliteFile', () => {
       apiKey: 'cmk_test-key',
     });
 
-    const result = await client.syncSqliteFile(tmpFilePath, 'my-project');
+    const result = await client.syncSqliteFile(
+      tmpFilePath,
+      'my-project',
+      requireUploadSource(tmpDir)
+    );
 
     expect(result.success).toBe(false);
     expect(result.error?.code).toBe('DASHBOARD_ERROR');
@@ -1633,7 +1662,11 @@ describe('syncSqliteFile', () => {
       apiKey: 'cmk_test-key',
     });
 
-    const result = await client.syncSqliteFile(tmpFilePath, 'my-project');
+    const result = await client.syncSqliteFile(
+      tmpFilePath,
+      'my-project',
+      requireUploadSource(tmpDir)
+    );
 
     expect(result.success).toBe(false);
     expect(result.error?.code).toBe('DASHBOARD_UNREACHABLE');
@@ -1650,7 +1683,11 @@ describe('syncSqliteFile', () => {
       timeoutMs: 100,
     });
 
-    const result = await client.syncSqliteFile(tmpFilePath, 'my-project');
+    const result = await client.syncSqliteFile(
+      tmpFilePath,
+      'my-project',
+      requireUploadSource(tmpDir)
+    );
 
     expect(result.success).toBe(false);
     expect(result.error?.code).toBe('DASHBOARD_UNREACHABLE');
@@ -1671,7 +1708,11 @@ describe('syncSqliteFile', () => {
     );
 
     const client = createClient();
-    const result = await client.syncSqliteFile(tmpFilePath, 'my-project');
+    const result = await client.syncSqliteFile(
+      tmpFilePath,
+      'my-project',
+      requireUploadSource(tmpDir)
+    );
 
     expect(result.success).toBe(true);
     expect(mockFetch).toHaveBeenCalledTimes(2);
@@ -1685,7 +1726,12 @@ describe('syncSqliteFile', () => {
       apiKey: 'cmk_test-key',
     });
 
-    const result = await client.syncSqliteFile(tmpFilePath, 'my-project', 'other-project');
+    const result = await client.syncSqliteFile(
+      tmpFilePath,
+      'my-project',
+      requireUploadSource(tmpDir),
+      'other-project'
+    );
 
     expect(result.success).toBe(false);
     expect(result.error?.code).toBe('EXPECTED_SLUG_MISMATCH');

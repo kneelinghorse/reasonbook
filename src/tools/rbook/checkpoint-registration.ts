@@ -15,6 +15,14 @@ import type { KeySource } from '../../intelligence/credential-store';
 import { REGISTRATION_CONFLICT_PREFIX } from '../../intelligence/project-upload-reader';
 import { registrationRefusal, storeReadFailure } from './registration-checks';
 import { withUploadSnapshot, uploadLog as log } from './dashboard-upload';
+import {
+  assertUploadSource,
+  assertUploadIdentity,
+  requireUploadSource,
+  uploadErrorDetail,
+  UploadPolicyError,
+  type UploadSource,
+} from './dashboard-upload-policy';
 import { boundErrorValue } from './error-bounds';
 
 interface CheckResult {
@@ -25,18 +33,9 @@ interface CheckResult {
   expectedSlug: string | null;
   /** s81-m03 — the store's stable metadata.project_id (registry key for last_synced_at). */
   projectId: string | null;
-  /**
-   * s86-m02b — DB errors from the registration-state writes below. This path has no Reasonbook
-   * answer to attach to (it is the fire-and-forget checkpoint), so its reporting channel is
-   * this module's `log` to fd 2 — the same channel that already carries "Registration
-   * failed" and "File sync failed". Without it, a failed `dashboard_registered` write is
-   * followed by an "Auto-registered project ..." line asserting a row that was never stored.
-   */
+  /** s86-m02b — report any failed local registration writes on stderr alongside remote success. */
   warnings: string[];
-  /**
-   * s109-m04 (#907): the store takes the registered path as a heal, and its flag is written once the
-   * dashboard has taken this close's upload (`markRegistered`), never before (round 3, NEW-1).
-   */
+  /** Write the healed flag only after an admitted upload succeeds for this store. */
   healPending?: boolean;
 }
 
@@ -44,18 +43,18 @@ function deriveProjectSlug(projectName: string): string {
   return projectName.trim().toLowerCase().replace(/\s+/g, '-');
 }
 
-/**
- * s109-m04 (round 3, NEW-1): once the dashboard has taken a healing close's upload, signed by the
- * folder's own project key, the store records that it is registered. Returns why it could not, or
- * null; a store that could not is healed again by its next close with that key.
- */
-export async function markRegistered(projectRoot: string | undefined): Promise<string | null> {
+/** Record a successful project-key upload on the original store or return the reason it could not be saved. */
+export async function markRegistered(
+  projectRoot: string,
+  source?: UploadSource
+): Promise<string | null> {
   const warnings: string[] = [];
   let saved = false;
   try {
-    // s114-m07 (next step 937, W2): a store that cannot be opened says so.
+    if (source) assertUploadIdentity(source);
     const opened = await withClientAsync(
       async (client) => {
+        if (source) assertUploadIdentity(source, client.path);
         checkWrite(
           client.execute(
             `INSERT OR REPLACE INTO metadata (key, value) VALUES ('dashboard_registered', 'true')`
@@ -69,7 +68,7 @@ export async function markRegistered(projectRoot: string | undefined): Promise<s
         saved = read.success && read.data?.value === 'true';
         return createSuccess(undefined);
       },
-      { projectRoot }
+      source ? { dbPath: source.dbPath, registerProject: false } : { projectRoot }
     );
     if (!opened.success) warnings.push(opened.error?.message ?? 'the store could not be opened');
   } catch (error) {
@@ -78,22 +77,19 @@ export async function markRegistered(projectRoot: string | undefined): Promise<s
   return saved ? null : warnings.join('; ') || 'the flag could not be read back';
 }
 
-/**
- * Check if the project is registered with the dashboard.
- * If not, register it by uploading the SQLite database.
- * Returns the SQLite path and project slug (null if unavailable).
- * Non-fatal — errors are logged and swallowed.
- */
+/** Policy refusals reach the lease holder intact so it can cancel without changing retry state. */
 export async function checkAndRegister(
-  projectRoot: string | undefined,
+  projectRoot: string,
   dashClient: DashboardClient,
   // s86-m06 — which resolution arm supplied `dashClient`. Threaded in because the
   // honest capture-failure log depends on it: `captureRegisterResponse` receives a
   // bare parentKeyId and structurally cannot know WHY it is absent, but its caller
   // can. Deriving the reason here rather than guessing there is the whole point.
   keySource: KeySource,
-  allowRegister = true
+  allowRegister = true,
+  expectedSource?: UploadSource
 ): Promise<CheckResult | null> {
+  const source = requireUploadSource(projectRoot, expectedSource);
   let captured: CheckResult | null = null;
   // s86-m02b — declared out here so pushes made after `captured` is built still reach the
   // caller: the same array instance is handed to the CheckResult below.
@@ -102,6 +98,7 @@ export async function checkAndRegister(
   try {
     await withClientAsync(
       async (client) => {
+        assertUploadSource(source, client.path);
         // s96-m13 (design §s96-m13 item 3): a member's copy of a shared record never registers or
         // names the dashboard project; the owner's copy does. Nothing is captured, so nothing uploads.
         if (isMembersCopy(client)) return createSuccess(undefined);
@@ -230,7 +227,7 @@ export async function checkAndRegister(
         // removes it as well as signing in; revoke by folder reads the very row closes sign with,
         // which list can hide (critic A, F2).
         if (keySource === 'project-scoped') {
-          const folder = projectRoot ?? '<project folder>';
+          const folder = projectRoot;
           // Round 2, verifier A, N2: the listing names this store's id as owned, under another name,
           // so it is not "not registered", and registering it would make a second record. A listing
           // that gives no name offers no name to take (round 3, NEW-3).
@@ -285,17 +282,20 @@ export async function checkAndRegister(
         const storedId = priorId.data?.value?.trim();
         // s114-m07 and s114-m08: the owned-id refusal, the first registration's owner guard and the
         // credentials file a user key's capture writes, checked before anything is sent.
+        assertUploadSource(source);
         const refused = await registrationRefusal(client, dashClient, storedId, projectRoot);
         if (refused) {
           captured.error = refused;
-          log(refused.message);
+          log(uploadErrorDetail(source, refused, 'Registration check failed'));
           return createSuccess(undefined);
         }
 
         const sqlitePath = client.path;
         const expectedSlug = captured.expectedSlug ?? undefined;
-        const result = await withUploadSnapshot(sqlitePath, (snapshot) =>
+        assertUploadSource(source, sqlitePath);
+        const result = await withUploadSnapshot(source, (snapshot) =>
           dashClient.registerProject({
+            source,
             projectName,
             sqlitePath: snapshot,
             localDbPath: sqlitePath,
@@ -342,6 +342,7 @@ export async function checkAndRegister(
           // fromEnvForProject() without relying on the user-scoped fallback.
           if (projectRoot) {
             try {
+              assertUploadIdentity(source);
               const captureStatus = await captureRegisterResponse({
                 projectRoot,
                 response: result.data,
@@ -370,7 +371,9 @@ export async function checkAndRegister(
           }
         } else if (!result.success) {
           captured.error = result.error;
-          log(`Registration failed: ${result.error?.message ?? 'unknown'}`);
+          log(
+            `Registration failed: ${uploadErrorDetail(source, result.error, 'Dashboard request failed')}`
+          );
         }
 
         return createSuccess(undefined);
@@ -378,6 +381,7 @@ export async function checkAndRegister(
       { projectRoot }
     );
   } catch (error) {
+    if (error instanceof UploadPolicyError) throw error;
     const message = `Registration check failed: ${error instanceof Error ? error.message : String(error)}`;
     log(message);
     return {

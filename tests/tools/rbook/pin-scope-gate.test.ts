@@ -35,7 +35,9 @@
  */
 
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
+import { seedRbookDb } from '../../helpers/seedRbookDb';
 import { ProjectGraphRegistry } from '../../../src/intelligence/project-graph-registry';
 import { readDashboardUploadStatus } from '../../../src/tools/rbook/dashboard-upload-scheduler';
 
@@ -178,27 +180,29 @@ describe('pin-scope convergence gate (Sprint 80 m04)', () => {
   });
 
   it('upload status reads only the requested root and never falls back to another project', async () => {
-    const getByStorePath = jest.fn((root: string) =>
-      root === '/missing/pinned-project' ? 'pinned' : null
-    );
-    const readUploadState = jest.fn(() => ({ lastSyncedAt: null, firstOwedAt: null }));
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rbook-pin-status-'));
+    seedRbookDb(root, { projectId: 'pinned' });
+    const copy = path.join(root, 'copy');
+    seedRbookDb(copy, { projectId: 'pinned' });
+    const get = jest.fn(() => ({ project_id: 'pinned', store_path: root, archived_at: null }));
+    const readUploadState = jest.fn(() => ({ lastSyncedAt: null, firstOwedAt: Date.now() }));
     const create = jest.spyOn(ProjectGraphRegistry, 'create').mockResolvedValue({
-      getByStorePath,
+      get,
       readUploadState,
     } as unknown as ProjectGraphRegistry);
     try {
-      // These roots deliberately have no database. A presentation read needs only its registry row.
-      expect(await readDashboardUploadStatus('/missing/pinned-project')).toBe(
-        'Dashboard upload: last success never.'
-      );
-      expect(await readDashboardUploadStatus('/missing/other-project')).toBeNull();
-      expect(getByStorePath.mock.calls).toEqual([
-        ['/missing/pinned-project'],
-        ['/missing/other-project'],
-      ]);
+      // Even an identical project ID cannot borrow the history of another folder.
+      const pinned = await readDashboardUploadStatus(root);
+      const other = await readDashboardUploadStatus(copy);
+      expect(pinned).toContain('project uploads inherit');
+      expect(pinned).toContain('pending');
+      expect(other).toContain('project uploads inherit');
+      expect(other).not.toContain('pending');
+      expect(get.mock.calls).toEqual([['pinned'], ['pinned']]);
       expect(readUploadState.mock.calls).toEqual([['pinned']]);
     } finally {
       create.mockRestore();
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 

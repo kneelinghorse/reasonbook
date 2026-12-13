@@ -56,6 +56,12 @@ It needs Node.js 20 or newer on your machine.
   installation finishes to load the record and, in Codex, the tools.
 - **Your record stays local by default.** With a stored user-scoped key or environment credentials,
   closes and registered-project writes can upload the whole database to the optional dashboard.
+  To block these uploads for one project, update and restart older servers first. They ignore
+  this control. Preview `reasonbook config dashboard-upload off --project-root /path/to/project`
+  in the full CLI and add `--apply` after checking the folder and ID. Already admitted requests
+  can finish. The choice stays with this record folder. Requested messages still need a valid
+  sender and carry their contents. Sharing and hosted recovery remain separate. Only restore
+  `inherit` on the owner's explicit request because queued uploads can send work done while off.
   Requested dashboard calls can also use a project key, which remains valid after logout.
   Direct sharing exchanges records with configured peers without dashboard sign-in.
   `RBOOK_CHECKPOINT_SYNC=off` stops automatic uploads and manual backfill when supplied to the
@@ -100,7 +106,7 @@ outlast that turn.
 Deleting an excerpt row can leave its text in SQLite free pages in the user-only runtime file.
 This cleanup does not guarantee physical erasure.
 
-To turn the hooks off in one project, run `npx --prefer-offline -y @aquex/reasonbook@4.18.1 ambient off` in that
+To turn the hooks off in one project, run `npx --prefer-offline -y @aquex/reasonbook@4.19.0 ambient off` in that
 project, with the version this plugin installed; `ambient on` turns them back on. To turn everything
 off, disable or uninstall the plugin.
 

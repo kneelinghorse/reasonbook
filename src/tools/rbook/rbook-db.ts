@@ -211,7 +211,7 @@ export const rbookDbToolDefinition = {
   description:
     'Consolidated database admin tool with action parameter support. ' +
     'Actions: health, snapshot, restore, backfill, reconcile, purge, identify_orphans, pull, clone, prune_snapshots, conflicts, settle. ' +
-    'pull and clone are retired and return LEGACY_SYNC_RETIRED; use reasonbook sync. backfill retains registered owner SQLite upload; event replay and its dry run are retired. ' +
+    'pull and clone are retired and return LEGACY_SYNC_RETIRED; use reasonbook sync. backfill sends a registered owner’s whole SQLite file when both the local project and the server permit uploads; event replay and its dry run are retired. ' +
     'On a shared project, conflicts lists each field that holds values from copies that had not seen each other, and settle keeps one value for it. ' +
     'prune_snapshots reclaims the content of automatic context-snapshot copies: a dry run unless confirm=true, which takes a database snapshot first and empties content without deleting any row; referenced snapshots, sprint milestones and snapshots someone named are always kept. ' +
     'Routes to the existing DB handlers without changing DB business logic.',

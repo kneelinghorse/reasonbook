@@ -1,3 +1,6 @@
+// ABOUTME: Checkpoint dispatch preserves credential selection, expected slugs and recovery failures.
+// ABOUTME: The physical source and snapshot are doubles here. Loopback tests exercise real stores.
+
 import { beforeEach, afterEach, describe, expect, it, jest } from '@jest/globals';
 
 jest.mock('../../../src/tools/rbook/rbook-db-backfill', () => ({
@@ -10,14 +13,32 @@ jest.mock('../../../src/tools/rbook/client', () => ({
 
 // Lease fencing and physical SQLite backups have their own real-store/child-process suites.
 // These tests retain their registration, attribution and failure-path focus.
+jest.mock('../../../src/tools/rbook/dashboard-upload-policy', () => ({
+  ...jest.requireActual<typeof import('../../../src/tools/rbook/dashboard-upload-policy')>(
+    '../../../src/tools/rbook/dashboard-upload-policy'
+  ),
+  requireUploadSource: (projectRoot: string) => ({
+    projectRoot,
+    dbPath: projectRoot + '/rbook/db/rbook.sqlite',
+  }),
+  assertUploadSource: jest.fn(),
+  assertUploadIdentity: jest.fn(),
+}));
 jest.mock('../../../src/tools/rbook/dashboard-upload', () => ({
+  readUploadProject: jest.fn((projectRoot: string) => ({
+    projectRoot,
+    dbPath: projectRoot + '/rbook/db/rbook.sqlite',
+  })),
+  isMembersStore: jest.fn(async () => false),
   uploadLog: jest.fn(),
   trackDashboardUpload: jest.fn((work: () => Promise<unknown>) => work()),
   withUploadLease: jest.fn(
-    async (_root: string, _explicit: boolean, send: () => Promise<unknown>) => send()
+    async (projectRoot: string, _explicit: boolean, send: (source: unknown) => Promise<unknown>) =>
+      send({ projectRoot, dbPath: projectRoot + '/rbook/db/rbook.sqlite' })
   ),
-  withUploadSnapshot: jest.fn(async (file: string, send: (file: string) => Promise<unknown>) =>
-    send(file)
+  withUploadSnapshot: jest.fn(
+    async (source: { dbPath: string }, send: (file: string) => Promise<unknown>) =>
+      send(source.dbPath)
   ),
 }));
 jest.mock('../../../src/tools/rbook/dashboard-upload-auth', () => ({
@@ -231,6 +252,7 @@ describe('checkpoint-backfill', () => {
     expect(mockSyncSqliteFile).toHaveBeenCalledWith(
       '/tmp/test/rbook/db/rbook.sqlite',
       'test-project',
+      expect.objectContaining({ projectRoot: '/tmp/test' }),
       undefined
     );
     expect(mockBackfill).not.toHaveBeenCalled();
@@ -245,6 +267,7 @@ describe('checkpoint-backfill', () => {
     expect(mockSyncSqliteFile).toHaveBeenCalledWith(
       '/tmp/test/rbook/db/rbook.sqlite',
       'test-project',
+      expect.objectContaining({ projectRoot: '/tmp/test' }),
       undefined
     );
     expect(mockBackfill).not.toHaveBeenCalled();
@@ -442,6 +465,7 @@ describe('checkpoint-backfill auto-registration', () => {
     expect(mockSyncSqliteFile).toHaveBeenCalledWith(
       '/tmp/test/rbook/db/rbook.sqlite',
       'my-project',
+      expect.objectContaining({ projectRoot: '/tmp/test' }),
       undefined
     );
   });
@@ -507,6 +531,7 @@ describe('checkpoint-backfill auto-registration', () => {
     expect(confirmingSync).toHaveBeenCalledWith(
       '/tmp/test/rbook/db/rbook.sqlite',
       'test-project',
+      expect.objectContaining({ projectRoot: '/tmp/test' }),
       'test-project'
     );
   });
@@ -546,6 +571,7 @@ describe('checkpoint-backfill auto-registration', () => {
 
     // Should have called registerProject
     expect(mockRegister).toHaveBeenCalledWith({
+      source: expect.objectContaining({ projectRoot: '/tmp/test' }),
       projectName: 'My Project',
       sqlitePath: '/tmp/test/rbook/db/rbook.sqlite',
       localDbPath: '/tmp/test/rbook/db/rbook.sqlite',
@@ -565,6 +591,7 @@ describe('checkpoint-backfill auto-registration', () => {
     expect(mockSyncSqliteFile).toHaveBeenCalledWith(
       '/tmp/test/rbook/db/rbook.sqlite',
       'my-project',
+      expect.objectContaining({ projectRoot: '/tmp/test' }),
       'my-project'
     );
   });
@@ -592,6 +619,7 @@ describe('checkpoint-backfill auto-registration', () => {
     expect(mockSyncSqliteFile).toHaveBeenCalledWith(
       '/tmp/test/rbook/db/rbook.sqlite',
       'my-project',
+      expect.objectContaining({ projectRoot: '/tmp/test' }),
       'my-project'
     );
   });
@@ -848,6 +876,7 @@ describe('checkpoint-backfill auto-registration', () => {
       expect(mockSync).toHaveBeenCalledWith(
         '/tmp/test/rbook/db/rbook.sqlite',
         'test-project',
+        expect.objectContaining({ projectRoot: '/tmp/test' }),
         undefined
       );
     });

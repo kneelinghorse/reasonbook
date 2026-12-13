@@ -35,18 +35,19 @@ rbook_project(action="share", via="dashboard", projectRoot="/owner/project")
 rbook_project(action="share", via="dashboard", confirm=true, projectRoot="/owner/project")
 ```
 
-Until the share hands the record over, the project's uploads to reasonbook.ai still send its whole
+Until the share hands the record over, any permitted uploads to reasonbook.ai still send its whole
 file; [Privacy](privacy.md#sharing-through-reasonbookai) says what each upload holds and what the
 dashboard keeps.
 
-A project reaches reasonbook.ai at its first upload. If sharing says the project is not on the
-dashboard yet, start and close a session on that machine, signed in and with uploads on, which
-uploads it, and share again a few seconds later. With `RBOOK_CHECKPOINT_SYNC=off`, a project that
-was never uploaded cannot be shared through the dashboard:
+A first share requires an earlier upload. If the project is still local, check
+[its upload setting](#choose-uploads-for-one-project). With project uploads off or
+`RBOOK_CHECKPOINT_SYNC=off`, closing a session cannot put the project on the dashboard.
+Only if the owner wants the whole file uploaded and both settings permit it, sign in on that
+machine, start and close a session, and check `rbook_status(projectRoot="/owner/project")` for delivery before sharing.
 
 ```text
 rbook_session(action="start", type="custom", title="Share through the dashboard", projectRoot="/owner/project")
-rbook_session(action="complete", summary="Uploaded to share it", projectRoot="/owner/project")
+rbook_session(action="complete", summary="Requested an upload for sharing", projectRoot="/owner/project")
 ```
 
 On reasonbook.ai, open the project's Access page and share it with the editor, using their exact
@@ -220,7 +221,75 @@ This polls until the device is approved (or 30s, whichever comes first; agents r
 
 Without a dashboard credential, dashboard operations return a structured `DASHBOARD_NOT_CONFIGURED` error that names `rbook_auth(action="login_init")`. Local tools and direct shared-record exchanges work without the dashboard.
 
+### Choose uploads for one project
+
+Use the full Reasonbook CLI in 4.19.0 or later. Update and restart **every** server
+that opens this record first. Older servers ignore the setting. Stop them before
+relying on it. The local directory edition has no Dashboard uploads or command for them.
+
+To keep one project's SQLite file local while another project uploads on the same
+server, check the folder and project ID, preview the change, then apply it.
+
+```bash
+reasonbook config dashboard-upload --project-root /path/to/project
+reasonbook config dashboard-upload off --project-root /path/to/project
+reasonbook config dashboard-upload off --project-root /path/to/project --apply
+```
+
+Use the folder that holds `rbook/` or the legacy `cmos/`. Relative paths start in
+the current directory. Use the exact folder and omit `..` segments. A root alias
+refers to the same physical record. The command reports the process switch for
+this CLI. A running server can have a different environment. The command itself
+makes no network request.
+
+Overlapping commands take effect in the order they acquire the folder guard.
+A command still starting can apply after another returns. Let outstanding
+commands finish, then check the saved setting in the intended folder.
+
+**Off** blocks new whole-record registration and upload requests, including timed
+work, retries, explicit closes and manual backfill. It also prevents rename and
+the fork registration script from starting their remote changes. Requests already
+admitted can start or finish after the setting changes. A completed registration
+can remain even if the following upload is withheld. Off leaves hosted history,
+existing credentials, pending work and prior holds intact.
+
+**Inherit** is the default. Only restore it at the owner's explicit request.
+An agent must never enable uploads on its own. Preview with the following command.
+
+```bash
+reasonbook config dashboard-upload inherit --project-root /path/to/project
+```
+
+Adding `--apply` can let old queued work send the **entire record**, including work
+done while uploads were off, as soon as a server next checks. Inherit leaves
+the server's process switch, sign-in, ownership and other holds in force.
+It cannot guarantee delivery.
+
+**What can still leave the folder.** An established sender can send requested
+messages and read its inbox. Messages carry their contents. An unregistered
+project still needs a valid sender identity. Account and status requests, lookups,
+exports, copies, explicit sharing, exchanges with peers and hosted recovery use
+separate controls. An existing share can still transfer record contents. A member's
+work can reach the owner's mirror. Other tools can copy the file independently.
+
+**Where the setting lives.** Off creates `dashboard-uploads.off` beside the live
+database. An in-place snapshot restore leaves it there. A folder migration moves
+it with the database. Git may see the marker. A checkout, cleanup or copy that
+loses the marker also loses this protection. Check every new folder or database-only
+copy before opening it with uploads enabled.
+
+**If the setting is unavailable**, stop all processes that could upload or change
+the record. Have the owner inspect the database folder offline and preserve any
+unexpected files. A damaged marker or a remaining `dashboard-uploads.lock` blocks
+uploads. Never remove a live guard. After checking that no setter or migration
+is active, preserve a backup, set aside any damaged marker and remove only a
+verified abandoned empty guard directory. While all uploaders remain stopped,
+apply `off` again and check the saved value before restarting. If the folder,
+permissions or filesystem cannot be verified, leave uploaders stopped.
+
 ### What happens next
+
+The following timing applies when the project inherits and its server allows uploads.
 
 With a stored user-scoped dashboard key or legacy environment credentials, the next explicit `rbook_session(action="complete")` or `rbook_sprint(action="complete")` attempts to register the project, store its project-scoped key and upload the whole SQLite file in the background. Later explicit closes attempt another upload. For a registered project, an MCP tool call that actually writes its store also schedules an upload. It becomes due after 5 quiet minutes or 30 minutes of continuous writes, and starts within the next 60 seconds when no upload lease or failure backoff blocks it. Transfer time follows dispatch. A running server must have opened the project; an owed upload survives a short-lived process for the next server, and concurrent servers share one upload lease per project.
 

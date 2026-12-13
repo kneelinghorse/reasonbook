@@ -3,6 +3,8 @@
 // ABOUTME: upload removes only this user's day-old copies, never a fresh, foreign or linked one.
 
 import { afterEach, beforeEach, expect, it, jest } from '@jest/globals';
+import { requireUploadSource } from '../../../src/tools/rbook/dashboard-upload-policy';
+import { seedRbookDb } from '../../helpers/seedRbookDb';
 import Database from 'better-sqlite3';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -128,13 +130,13 @@ it('a copy it cannot read is reported and left, and the rest are still swept', (
 
 it('an upload sweeps before it copies, and removes its own copy after', async () => {
   const stale = copy('rbook-dashboard-upload-stale', 2 * DAY);
-  const store = path.join(tmp, 'store.sqlite');
+  const store = seedRbookDb(tmp);
   const db = new Database(store);
   db.exec('CREATE TABLE t(x)');
   db.close();
   let sent = '';
   await withUploadSnapshot(
-    store,
+    requireUploadSource(tmp),
     async (file) => {
       sent = file;
       expect(path.basename(path.dirname(file))).toMatch(/^rbook-dashboard-upload-/);

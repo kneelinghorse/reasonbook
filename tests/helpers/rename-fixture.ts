@@ -100,9 +100,13 @@ export async function renameFixture() {
     username: 'tester',
     archivedAt: null as string | null,
     listed: true,
+    beforeMine: undefined as (() => void) | undefined,
     patchStatus: 200,
+    patchHint: undefined as string | undefined,
+    patchLocation: undefined as string | undefined,
     patchMode: 'normal' as 'normal' | 'commit-disconnect' | 'commit-timeout' | 'disconnect',
     uploadStatus: 200,
+    beforeLogin: undefined as (() => void | 'deny') | undefined,
     beforePatch: undefined as (() => void | Promise<void>) | undefined,
     beforeUpload: undefined as (() => void | Promise<void>) | undefined,
   };
@@ -129,6 +133,17 @@ export async function renameFixture() {
           address: `rbook://${remote.username}/${remote.slug}`,
           archivedAt: remote.archivedAt,
         };
+        if (url === '/api/auth/login') {
+          if (remote.beforeLogin?.() === 'deny') return reply(401, { error: 'denied' });
+          // Expire within the client's safety buffer so each request waits for its own token.
+          return reply(200, {
+            data: {
+              user: { id: 'user-tester', username: remote.username },
+              token: 'rename-token',
+              expiresAt: new Date(Date.now() + 1000).toISOString(),
+            },
+          });
+        }
         if (url === '/api/projects/me')
           return reply(200, {
             data: {
@@ -136,6 +151,13 @@ export async function renameFixture() {
               projects: remote.listed ? [project] : [],
             },
           });
+        if (url === '/api/projects/mine' && remote.beforeMine) {
+          remote.beforeMine();
+          return reply(400, {
+            error: 'Project not listed',
+            hint: 'Delete the old project and close again.',
+          });
+        }
         if (url === '/api/projects/mine')
           return reply(200, { data: { projects: remote.listed ? [project] : [] } });
         if (url === '/api/projects/directory/public') return reply(200, { projects: [project] });
@@ -179,8 +201,9 @@ export async function renameFixture() {
           });
         if (req.method === 'PATCH' && url === `/api/projects/${remote.id}`) {
           await remote.beforePatch?.();
+          if (remote.patchLocation) res.setHeader('Location', remote.patchLocation);
           if (remote.patchStatus !== 200)
-            return reply(remote.patchStatus, { error: 'Rename refused' });
+            return reply(remote.patchStatus, { error: 'Rename refused', hint: remote.patchHint });
           if (remote.patchMode === 'disconnect') return req.socket.destroy();
           const next = JSON.parse(body) as { name: string; slug: string };
           const updated = {

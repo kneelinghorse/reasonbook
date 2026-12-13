@@ -38,7 +38,7 @@ Requires Node.js 20 or newer.
 1. Install the pinned CLI:
 
    ```sh
-   npm install -g @aquex/reasonbook@4.18.1
+   npm install -g @aquex/reasonbook@4.19.0
    ```
 
    Ensure the global npm bin directory is on your PATH. If the former package is installed globally, run `npm uninstall -g @aquex/cmos-mcp` first. Version 4 provides only the `reasonbook` command; update scripts and MCP configurations that use the old command.
@@ -65,8 +65,8 @@ of Git. Init preserves an existing ignore file. Shared records require the store
 untracked; exchange those records through Reasonbook's sharing commands.
 
 A plugin installation does not put `reasonbook` on your terminal PATH. Plugin-only users can
-replace `reasonbook` in these commands with `npx --prefer-offline -y @aquex/reasonbook@4.18.1`,
-for example `npx --prefer-offline -y @aquex/reasonbook@4.18.1 review --format=context`.
+replace `reasonbook` in these commands with `npx --prefer-offline -y @aquex/reasonbook@4.19.0`,
+for example `npx --prefer-offline -y @aquex/reasonbook@4.19.0 review --format=context`.
 
 ## Codex plugins
 
@@ -125,7 +125,16 @@ how to move up; the [starter templates](https://github.com/kneelinghorse/reasonb
 
 ## What leaves your machine
 
-The record stays in your project's SQLite file. With a stored user-scoped key or legacy
+**To stop whole-file uploads for one project**, update and restart older servers first.
+They ignore the project setting. In the full CLI, run
+`reasonbook config dashboard-upload off --project-root /path/to/project` to preview.
+Check the folder and project ID, then add `--apply`. Requests already admitted can finish.
+Requested messages still carry their contents, and sharing and recovery have their own
+controls. The marker stays beside the database. A database-only copy loses that protection.
+Only the owner should choose to restore `inherit`. Old queued work can then upload the
+entire record, including work done while off. See [project controls and recovery](docs/sharing.md#choose-uploads-for-one-project).
+
+The record stays in your project's SQLite file. When uploads are permitted, with a stored user-scoped key or legacy
 environment credentials, explicit session and sprint closes attempt a background
 upload of the **whole file**, including pending and declined proposals. For a registered project,
 MCP tool writes also schedule an upload after 5 quiet minutes or 30 minutes of continuous writes;
@@ -135,7 +144,7 @@ Transfer time follows. See the timing and failure details under [Optional: hoste
 uploads. Other requested network actions and shared-record exchanges remain available.
 Logging out leaves project keys valid for other requested dashboard calls, but closes and manual
 backfill also require a stored user-scoped key or environment credentials. Implicit process-exit closes do not upload. A project shared through
-reasonbook.ai keeps uploading its whole file until the share hands its record to the dashboard's
+reasonbook.ai can upload its whole file until the share hands its record to the dashboard's
 referee copy, then sends the shared record's changes until it is moved back. The client also supports a
 member uploading a scrubbed SQLite copy when reasonbook.ai begins hosted recovery. The owner
 reviews and confirms the recovery plan on the Shared record page. Either `RBOOK_SHARED_SYNC=off` or `RBOOK_DASHBOARD_SHARING=off`
@@ -163,7 +172,7 @@ Recommended: a global install of this release. The server then starts from disk,
 lookup on launch:
 
 ```bash
-npm install -g @aquex/reasonbook@4.18.1
+npm install -g @aquex/reasonbook@4.19.0
 ```
 
 If the former package is installed globally, run `npm uninstall -g @aquex/cmos-mcp` first. Version 4 provides only the `reasonbook` command; update scripts and MCP configurations that use the old command.
@@ -172,7 +181,7 @@ Or run it on demand with `npx`. Pin the version and prefer the local cache: an u
 can look the package up again on every launch.
 
 ```bash
-npx --prefer-offline -y @aquex/reasonbook@4.18.1
+npx --prefer-offline -y @aquex/reasonbook@4.19.0
 ```
 
 Semantic (vector) search is optional. Without it, retrieval is keyword-only, and the install is
@@ -191,7 +200,7 @@ arguments (keep `--project-root` where an example has it).
 ### Claude Code
 
 ```bash
-claude mcp add-json rbook '{"command":"npx","args":["--prefer-offline","-y","@aquex/reasonbook@4.18.1"]}'
+claude mcp add-json rbook '{"command":"npx","args":["--prefer-offline","-y","@aquex/reasonbook@4.19.0"]}'
 ```
 
 ### Claude Desktop
@@ -206,7 +215,7 @@ Add to `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS)
       "args": [
         "--prefer-offline",
         "-y",
-        "@aquex/reasonbook@4.18.1",
+        "@aquex/reasonbook@4.19.0",
         "--project-root",
         "/absolute/path/to/your/project"
       ]
@@ -230,7 +239,7 @@ Add to `~/.cursor/mcp.json`:
   "mcpServers": {
     "rbook": {
       "command": "npx",
-      "args": ["--prefer-offline", "-y", "@aquex/reasonbook@4.18.1"]
+      "args": ["--prefer-offline", "-y", "@aquex/reasonbook@4.19.0"]
     }
   }
 }
@@ -243,7 +252,7 @@ Add to `~/.cursor/mcp.json`:
   "context_servers": {
     "rbook": {
       "command": "npx",
-      "args": ["--prefer-offline", "-y", "@aquex/reasonbook@4.18.1"]
+      "args": ["--prefer-offline", "-y", "@aquex/reasonbook@4.19.0"]
     }
   }
 }
@@ -264,7 +273,7 @@ your terminal PATH, so the terminal route needs the standalone Claude CLI.
   "mcpServers": {
     "rbook": {
       "command": "npx",
-      "args": ["--prefer-offline", "-y", "@aquex/reasonbook@4.18.1"]
+      "args": ["--prefer-offline", "-y", "@aquex/reasonbook@4.19.0"]
     }
   }
 }
@@ -466,7 +475,7 @@ Every tool returns a uniform envelope:
 
 - Shared records switch to protocol 2 only after every active copy reports support; `rbook_review` names blocking copies. Before the switch, id claims use their existing clock order. Afterwards, the first counted acceptance fixes a claim's position, pre-switch claims outrank later ones, and an accepted id is final once the copy holds every earlier-positioned claim's data. A predictable id can still be claimed first; recovery judges previously unjudged transactions in clock order. A gone copy must be set aside to stop blocking the switch. On reasonbook.ai, the owner uses **Set aside this copy** on the Shared record page.
 - After a protocol-2 switch, older readers receive each stream only before the whole transaction containing its first protocol-2 change. Joins, successors and planned moves to old or unreported readers refuse. **Downgrading can rename ids locally:** the old copy still sends its own writes but receives nothing past that boundary; an old authority holds members' protocol-2 writes. Upgrade every copy before continuing shared work. Recovery keeps the switch only when it is in the adopted authority prefix.
-- Registered projects with dashboard credentials upload snapshots after writes and explicit closes while a server is running; manual `rbook_db(action="backfill")` requests a whole-file upload immediately. Shared-record exchanges use their own hooks, timer and `RBOOK_SHARED_SYNC` control.
+- When uploads are permitted, registered projects with dashboard credentials can upload snapshots after writes and explicit closes while a server is running. Manual `rbook_db(action="backfill")` requests a whole-file upload immediately. Shared-record exchanges use their own hooks, timer and `RBOOK_SHARED_SYNC` control.
 - SQLite is the source of truth; the dashboard holds the owner's uploaded mirror. Shared copies exchange their record with `reasonbook sync`, through reasonbook.ai, over SSH or by bundle.
 - Through reasonbook.ai, moving a project back was measured with one member and automatic syncs off: the owner's copy caught the member's copy up over SSH before that copy had synced with the dashboard since the move. With automatic syncs on, the member's copy may well sync first. Not measured: a member's copy that syncs with the dashboard first, whose sync then says to sync with the owner's copy over SSH or with a bundle, and a member's copy the owner's machine cannot reach over SSH. The dashboard's activity feed shows 50 entries a page by default and at most 100, and its decisions page 20 decisions a page; older entries are on later pages.
 - A project shared through reasonbook.ai changes through its members' agents; the dashboard's pages show the record. Hosted recovery collects surviving copies after a call discovers a lost or behind referee, and the owner reviews and confirms its plan. A same-record re-share after a move back retains member/account bindings, including removed members; members admitted only through direct sharing afterwards are refused. Every member keeps their local copy. [Privacy](docs/privacy.md#sharing-through-reasonbookai) describes the deployed membership reconciliation and its valid-census requirement.

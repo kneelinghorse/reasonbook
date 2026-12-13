@@ -208,6 +208,11 @@ beforeEach(() => {
   script = path.join(checkout, 'scripts', 'rbook-call-current.js');
   fs.copyFileSync(SCRIPT, script);
   fs.writeFileSync(path.join(checkout, 'dist', 'index.js'), SERVER);
+  fs.mkdirSync(path.join(checkout, 'dist/tools/rbook'), { recursive: true });
+  fs.writeFileSync(
+    path.join(checkout, 'dist/tools/rbook/dashboard-upload-policy.js'),
+    `module.exports = require(${JSON.stringify(path.join(ROOT, 'src/tools/rbook/dashboard-upload-policy.ts'))});`
+  );
   // The helper reads the registry with the server's own modules, which the built dist holds.
   fs.mkdirSync(path.join(checkout, 'dist', 'intelligence'));
   for (const name of ['legacy-compat', 'project-upload-reader']) {
@@ -606,6 +611,22 @@ describe('s109-m04 (#799): a close’s upload is reported by the generation it m
     expectClosed();
   });
 
+  it.each(['off', 'damaged'])(
+    'the helper shows the failed delivery but hides saved advice when the setting is %s',
+    async (state) => {
+      const env = await registered(path.join(checkout, 'config'));
+      fs.writeFileSync(
+        path.join(checkout, 'rbook/db/dashboard-uploads.off'),
+        state === 'off' ? 'Reasonbook dashboard uploads off\n' : '?'
+      );
+      const report = await run(request(), 'upload-fails', env);
+      expect(reported(report)).toMatch(/^Dashboard upload: not confirmed within 3 s.*failed/);
+      expect(reported(report)).not.toContain('File sync failed: HTTP 500');
+      expect(reported(report)).toMatch(state === 'off' ? /uploads are off/i : /withheld/i);
+      expectClosed();
+    }
+  );
+
   it('the close’s own write moves the latest write past its claim, and the attempt fails: not confirmed', async () => {
     const report = await run(
       request(),
@@ -732,6 +753,8 @@ describe('s109-m04 (#799): a close’s upload is reported by the generation it m
     // Stopping at the first failed read reads "not observed — … database is locked" here.
     const report = await run(request(), 'upload-busy', {
       ...env,
+      // The cap starts with the mark window. Allow for the lock, completion and a later poll.
+      RBOOK_CALL_UPLOAD_CAP_MS: '8000',
       RBOOK_CALL_UPLOAD_MARK_MS: '8000',
     });
     expect(order()).toContain('registry-released');

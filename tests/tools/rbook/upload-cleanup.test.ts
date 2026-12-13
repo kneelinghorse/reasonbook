@@ -2,6 +2,8 @@
 // ABOUTME: Prevents work awaiting registration from creating another snapshot after shutdown starts.
 // ABOUTME: Active cleanup is repeatable and the upload's later finally can still finish safely.
 
+import { requireUploadSource } from '../../../src/tools/rbook/dashboard-upload-policy';
+import { seedRbookDb } from '../../helpers/seedRbookDb';
 import Database from 'better-sqlite3';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -13,7 +15,7 @@ import {
 
 it('cleans a pending copy and refuses snapshots that reach the upload stage after shutdown', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rbook-upload-cleanup-'));
-  const source = path.join(directory, 'source.sqlite');
+  const source = seedRbookDb(directory);
   const db = new Database(source);
   db.exec('CREATE TABLE witness(value TEXT)');
   db.close();
@@ -26,7 +28,7 @@ it('cleans a pending copy and refuses snapshots that reach the upload stage afte
     finish = resolve;
   });
   const upload = withUploadSnapshot(
-    source,
+    requireUploadSource(directory),
     (file) => {
       started(file);
       return stalled;
@@ -41,9 +43,9 @@ it('cleans a pending copy and refuses snapshots that reach the upload stage afte
     expect(fs.existsSync(path.dirname(copy))).toBe(false);
 
     const send = jest.fn(async () => undefined);
-    await expect(withUploadSnapshot(source, send, { tmpdir: directory })).rejects.toThrow(
-      'shutting down'
-    );
+    await expect(
+      withUploadSnapshot(requireUploadSource(directory), send, { tmpdir: directory })
+    ).rejects.toThrow('shutting down');
     expect(send).not.toHaveBeenCalled();
   } finally {
     finish();

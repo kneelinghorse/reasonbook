@@ -2,8 +2,18 @@
 // ABOUTME: Pays durable dashboard upload debt for projects opened by this running server.
 // ABOUTME: A single unref timer uses a fresh request context; reads never mark a project dirty.
 
+import {
+  requireUploadSource,
+  assertUploadSource,
+  uploadPolicyRefusal,
+  UploadPolicyError,
+} from './dashboard-upload-policy';
 import { isDirectoryEdition } from '../../edition';
-import { formatUploadNotice } from './dashboard-upload-notice';
+import {
+  formatUploadNotice,
+  unavailableUploadHistory,
+  uploadHistoryProjectId,
+} from './dashboard-upload-notice';
 import { settingIsOff } from '../../intelligence/legacy-compat';
 import { ProjectGraphRegistry } from '../../intelligence/project-graph-registry';
 import { isSameDirectory } from '../../intelligence/resolution-policy';
@@ -16,7 +26,7 @@ import {
   __resetDashboardUploadLifecycle,
 } from './dashboard-upload';
 import { isReadOnlyAgentSession } from './read-only-agent-guard';
-import { captureToolCall } from './tool-call-context';
+import { captureToolCall, unwrapCapturedToolCallError } from './tool-call-context';
 import { withoutCodexRequest } from '../../codex-request-context';
 
 const opened = new Set<string>();
@@ -30,12 +40,15 @@ function launch(projectRoot: string): void {
   // never write into the read/write call that happened to open this project first.
   const job = withoutCodexRequest(() =>
     captureToolCall('write', async () => {
-      if (enabled())
-        await triggerCheckpointBackfill({ projectRoot, force: false, automatic: true });
+      if (!enabled()) return;
+      const source = requireUploadSource(projectRoot);
+      await triggerCheckpointBackfill({ projectRoot, force: false, automatic: true, source });
     })
-  ).catch((error: unknown) =>
-    uploadLog(`Automatic upload failed: ${error instanceof Error ? error.message : String(error)}`)
-  );
+  ).catch((caught: unknown) => {
+    const error = unwrapCapturedToolCallError(caught);
+    if (error instanceof UploadPolicyError && error.code === 'PROJECT_UPLOAD_OFF') return;
+    uploadLog(`Automatic upload failed: ${error instanceof Error ? error.message : String(error)}`);
+  });
   pending.add(job);
   void job.finally(() => pending.delete(job));
 }
@@ -55,14 +68,20 @@ export async function observeDashboardUploadProject(projectRoot: string): Promis
   launch(projectRoot);
 }
 
-export async function markDashboardUploadOwed(projectRoot: string): Promise<void> {
+export async function markDashboardUploadOwed(
+  projectRoot: string,
+  writtenPath?: string
+): Promise<void> {
   if (!enabled()) return;
   try {
+    const source = requireUploadSource(projectRoot);
+    assertUploadSource(source, writtenPath);
     const project = readUploadProject(projectRoot);
     // s96-m13: a member's copy of a shared record never uploads; only the owner's copy does.
     if (!project?.registered || (await isMembersStore(project))) return;
     const graph = await ProjectGraphRegistry.create();
     const entry = graph.get(project.projectId);
+    assertUploadSource(source, project.dbPath);
     if (
       !entry ||
       !isSameDirectory(entry.store_path, project.projectRoot) ||
@@ -71,6 +90,7 @@ export async function markDashboardUploadOwed(projectRoot: string): Promise<void
       throw new Error('Written store does not match an active project registry row.');
     await observeDashboardUploadProject(projectRoot);
   } catch (error) {
+    if (error instanceof UploadPolicyError && error.code === 'PROJECT_UPLOAD_OFF') return;
     uploadLog(
       `Could not mark upload owed: ${error instanceof Error ? error.message : String(error)}`
     );
@@ -80,13 +100,15 @@ export async function markDashboardUploadOwed(projectRoot: string): Promise<void
 export async function readDashboardUploadStatus(projectRoot: string): Promise<string | null> {
   try {
     const graph = await ProjectGraphRegistry.create();
-    const projectId = graph.getByStorePath(projectRoot);
-    if (!projectId) return null;
-    const state = graph.readUploadState(projectId);
-    if (!state) return null;
-    return formatUploadNotice(state);
+    const projectId = uploadHistoryProjectId(projectRoot);
+    const entry = projectId ? graph.get(projectId) : undefined;
+    const state =
+      projectId && entry?.archived_at === null && isSameDirectory(entry.store_path, projectRoot)
+        ? graph.readUploadState(projectId)
+        : null;
+    return formatUploadNotice(state, Date.now(), uploadPolicyRefusal(projectRoot));
   } catch (error) {
-    return `Dashboard upload status unavailable: ${(error instanceof Error ? error.message : String(error)).replace(/[\r\n\t]+/g, ' ')}`;
+    return unavailableUploadHistory(projectRoot, error);
   }
 }
 

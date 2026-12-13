@@ -327,6 +327,11 @@ export async function readDigestV2(
         return {
           ...result.data,
           legacyRecord: resolveRecordPaths(root).legacy,
+          feedback:
+            isDirectoryEdition(env) || result.data.emptyRecord
+              ? null
+              : await feedbackDigestLine(env, deadlineAtMs, fleetBudgetMs),
+          // Read the live setting after waiting for feedback so old retry advice cannot race it.
           dashboardUpload: isDirectoryEdition(env)
             ? null
             : (readUploadNotice(root, {
@@ -334,10 +339,6 @@ export async function readDigestV2(
                 sessionStart: options.sessionStart,
                 attentionOnly: true,
               })?.text ?? null),
-          feedback:
-            isDirectoryEdition(env) || result.data.emptyRecord
-              ? null
-              : await feedbackDigestLine(env, deadlineAtMs, fleetBudgetMs),
         };
       } finally {
         client.close();

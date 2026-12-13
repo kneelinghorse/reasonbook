@@ -8,6 +8,12 @@ import path from 'path';
 import Database from 'better-sqlite3';
 import { RbookDatabaseClient } from '../tools/rbook/client';
 import { DashboardClient } from '../tools/rbook/dashboard-client';
+import type { RbookToolResult } from '../tools/rbook/types';
+import {
+  assertUploadSource,
+  uploadErrorDetail,
+  type UploadSource,
+} from '../tools/rbook/dashboard-upload-policy';
 import { checkAddressWrite, SLUG_GRAMMAR } from '../tools/rbook/address-rule';
 import { deriveProjectSlug } from '../tools/rbook/project-identity';
 import { storeRecordedAt } from '../tools/rbook/dashboard-path-tie';
@@ -51,12 +57,13 @@ export function renameRegistry(
 }
 
 export async function renamePreflight(
-  root: string,
+  source: UploadSource,
   dbPath: string,
   name: string,
   slug: string,
   env: NodeJS.ProcessEnv
 ) {
+  const root = source.projectRoot;
   if (
     !name.trim() ||
     name !== name.trim() ||
@@ -89,13 +96,19 @@ export async function renamePreflight(
     );
   previousAddresses(local, address);
   const registry = renameRegistry(root, metadata.project_id, env);
-  const { client } = checked(await DashboardClient.fromEnvForProject(root));
-  const account = checked(await client.getMyProjects());
+  function checkRemote<T>(result: RbookToolResult<T>): T {
+    if (!result.success)
+      throw new Error(uploadErrorDetail(source, result.error, 'Dashboard rename preflight failed'));
+    return checked(result);
+  }
+  const { client } = checkRemote(await DashboardClient.fromEnvForProject(root));
+  assertUploadSource(source, dbPath);
+  const account = checkRemote(await client.getMyProjects());
   if (account.user?.username !== metadata.owner)
     throw new Error(
       `Sign in as this store's owner (${metadata.owner}) before renaming; the current account does not match.`
     );
-  const owned = checked(await client.listOwnedProjects());
+  const owned = checkRemote(await client.listOwnedProjects());
   const remote = owned.projects.find((project) => project.id === metadata.dashboard_project_id);
   if (!remote || ![metadata.dashboard_slug, slug].includes(remote.slug))
     throw new Error(
@@ -105,7 +118,7 @@ export async function renamePreflight(
     throw new Error(
       `The dashboard's Local Database Path (${remote.localDbPath ?? 'unset'}) does not name ${dbPath}. In the intended project's dashboard form, set that exact store path, or finish reasonbook migrate before renaming.`
     );
-  const directory = checked(await client.listDirectory());
+  const directory = checkRemote(await client.listDirectory());
   const listed = directory.projects.find((project) => project.id === remote.id);
   if (!listed || listed.archivedAt)
     throw new Error(

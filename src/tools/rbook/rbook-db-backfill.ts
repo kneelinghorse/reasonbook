@@ -25,6 +25,12 @@ import { settingIsOff } from '../../intelligence/legacy-compat';
 import { withUploadLease, trackDashboardUpload } from './dashboard-upload';
 import { attemptDashboardUpload, type UploadAttempt } from './dashboard-upload-attempt';
 import { ProjectGraphRegistry } from '../../intelligence/project-graph-registry';
+import {
+  requireUploadSource,
+  assertUploadSource,
+  uploadPolicyRefusal,
+  UploadPolicyError,
+} from './dashboard-upload-policy';
 import { whyCloseUploadsNothing } from './checkpoint-backfill';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -136,14 +142,19 @@ async function resolveSyncClient(
 export async function rbookDbBackfill(
   params: RbookDbBackfillParams
 ): Promise<RbookToolResult<RbookDbBackfillResult>> {
-  return (
-    (await trackDashboardUpload(() => runBackfill(params))) ??
-    createError({
-      code: 'UPLOAD_INTERRUPTED',
-      message: 'The server is ending; nothing was uploaded.',
-      suggestion: 'Retry backfill from the next server session.',
-    })
-  );
+  try {
+    return (
+      (await trackDashboardUpload(() => runBackfill(params))) ??
+      createError({
+        code: 'UPLOAD_INTERRUPTED',
+        message: 'The server is ending; nothing was uploaded.',
+        suggestion: 'Retry backfill from the next server session.',
+      })
+    );
+  } catch (error) {
+    if (!(error instanceof UploadPolicyError)) throw error;
+    return createError({ code: error.code, message: error.message, suggestion: error.suggestion });
+  }
 }
 
 async function runBackfill(
@@ -157,10 +168,14 @@ async function runBackfill(
       suggestion:
         "Change the server's setting only when a whole-record dashboard upload is intended.",
     });
+  const selected = params.projectRoot ? requireUploadSource(params.projectRoot) : undefined;
   if ((await whyCloseUploadsNothing()) === 'signed-out')
     return createError(RbookErrors.dashboardNotConfigured());
   return withClientAsync<RbookDbBackfillResult>(
     async (db) => {
+      const resolvedProjectRoot = path.resolve(db.path, '..', '..', '..');
+      const source = requireUploadSource(resolvedProjectRoot, selected);
+      assertUploadSource(source, db.path);
       if (isMembersCopy(db))
         return createError<RbookDbBackfillResult>({
           code: REPLICA_ERROR_CODES.WRITE_REFUSED,
@@ -179,14 +194,14 @@ async function runBackfill(
           code: 'DASHBOARD_NOT_UPLOADED',
           message: 'This project has no recorded dashboard upload address yet.',
           suggestion:
-            'If this project has no stored name, name the existing record first: rbook_project(action="init", projectRoot="<project folder>", projectName="<project name>"). Then an explicit session close uploads it: rbook_session(action="start", type="custom", title="Upload to the dashboard"), then rbook_session(action="complete", summary="Uploaded the project to the dashboard"). Wait for that upload to finish, then retry backfill if needed.',
+            'If unnamed, name this record first with rbook_project(action="init", projectRoot="<project folder>", projectName="<project name>"). To request an upload, use rbook_session(action="start", type="custom", title="Upload to the dashboard", projectRoot="<project folder>"), then rbook_session(action="complete", summary="Requested a Dashboard upload", projectRoot="<project folder>"). Check delivery before retrying.',
         });
       // Backfill owns a legacy identity-repair sequence (dashboard_slug before directory). Suppress
       // the generic pre-open UUID mint, perform that authoritative repair first, then register
       // before any dashboard publish. No transaction is open, so the registration connection
       // cannot recreate the lock inversion s88-m08 removes.
+      assertUploadSource(source);
       const identity = getProjectIdentity(db);
-      const resolvedProjectRoot = path.resolve(db.path, '..', '..', '..');
       try {
         const entry = await registerResolvedProjectStore(resolvedProjectRoot, {
           requireStoredIdentity: true,
@@ -209,20 +224,26 @@ async function runBackfill(
       const outcome = await withUploadLease(
         resolvedProjectRoot,
         true,
-        async () => {
-          attempt = await attemptDashboardUpload(resolvedProjectRoot, false, {
-            sqlitePath: db.path,
-            projectSlug: slug,
-            expectedSlug: deriveProjectSlug(identity.projectName),
-          });
+        async (live) => {
+          attempt = await attemptDashboardUpload(
+            resolvedProjectRoot,
+            false,
+            {
+              sqlitePath: db.path,
+              projectSlug: slug,
+              expectedSlug: deriveProjectSlug(identity.projectName),
+            },
+            live
+          );
           return attempt.outcome;
         },
-        { waitForLease: false }
+        { waitForLease: false, source }
       );
       if (!outcome) {
         const graph = await ProjectGraphRegistry.create();
         const state = graph.readUploadState(identity.projectId);
         const held = state?.blocked && ['deleted', 'replaced'].includes(state.pauseReason ?? '');
+        if (!held) assertUploadSource(source);
         return createError({
           code: held ? 'UPLOAD_HELD' : 'UPLOAD_IN_PROGRESS',
           message: held
@@ -233,14 +254,33 @@ async function runBackfill(
             : 'Wait for that upload to finish, then retry backfill.',
         });
       }
-      if (!outcome.success || !attempt?.data)
-        return createError(
-          attempt?.error ?? {
-            code: 'DASHBOARD_UPLOAD_FAILED',
-            message: outcome.error ?? 'The upload did not finish.',
-            suggestion: 'Read rbook_status for the upload reason and the next automatic attempt.',
-          }
-        );
+      const policy = uploadPolicyRefusal(resolvedProjectRoot, source);
+      if (outcome.unrecordedSuccess)
+        return createError({
+          code: 'DASHBOARD_UPLOAD_UNRECORDED',
+          message: outcome.error!,
+          suggestion:
+            policy?.advice ??
+            'Check this project’s Dashboard history and local upload status before trying again.',
+        });
+      if (!outcome.success || !attempt?.data) {
+        const error = attempt?.error ?? {
+          code: 'DASHBOARD_UPLOAD_FAILED',
+          message: outcome.error ?? 'The upload did not finish.',
+          suggestion: 'Read rbook_status for the upload reason and the next automatic attempt.',
+        };
+        if (!policy) return createError(error);
+        // Remote error text can contain a remedy that no longer applies. Keep it in history.
+        const state = attempt?.error?.currentState;
+        const status = typeof state === 'object' ? state?.httpStatus : undefined;
+        const message =
+          typeof status === 'number'
+            ? `Dashboard upload failed (HTTP ${status}).`
+            : attempt?.data?.errors.length
+              ? 'The Dashboard reported errors during the upload.'
+              : 'The Dashboard upload did not finish successfully.';
+        return createError({ ...error, message, suggestion: policy.advice });
+      }
       const d = attempt.data;
       const counts = d.counts ?? {};
       const total = Object.values(counts).reduce((a, b) => a + b, 0);
@@ -266,7 +306,8 @@ async function runBackfill(
           message:
             `File-based sync complete (${d.durationMs}ms): ${total} record(s) synced` +
             (d.errors.length > 0 ? `, ${d.errors.length} error(s)` : '') +
-            `. Dashboard upload: success; automatic uploads resumed. Sprints: ${counts['sprints'] ?? 0}, missions: ${counts['missions'] ?? 0}, sessions: ${counts['sessions'] ?? 0}, decisions: ${counts['decisions'] ?? 0}, learnings: ${counts['learnings'] ?? 0}.`,
+            `. Dashboard upload: success. Sprints: ${counts['sprints'] ?? 0}, missions: ${counts['missions'] ?? 0}, sessions: ${counts['sessions'] ?? 0}, decisions: ${counts['decisions'] ?? 0}, learnings: ${counts['learnings'] ?? 0}.` +
+            (policy ? ` ${policy.advice}` : ''),
         }),
         identity.warnings
       );
@@ -970,7 +1011,8 @@ async function derivedSlugRefusal(
       code: 'PURGE_SLUG_UNCONFIRMED',
       message: `This store has no stored dashboard slug, and the one derived from its name ('${slug}') is not the slug reasonbook.ai lists for this store's file, '${listed.slug}'. Nothing was purged.`,
       suggestion: holdsId
-        ? `Store '${listed.slug}' first: this store's next upload stores it, so close a session (rbook_session(action="start", type="custom", title="Store the dashboard slug", projectRoot="${folder}"), then rbook_session(action="complete", summary="Stored the dashboard slug", projectRoot="${folder}")), then retry the purge.`
+        ? (uploadPolicyRefusal(folder)?.advice ??
+          `Store '${listed.slug}' first: this store's next upload stores it, so close a session (rbook_session(action="start", type="custom", title="Store the dashboard slug", projectRoot="${folder}"), then rbook_session(action="complete", summary="Stored the dashboard slug", projectRoot="${folder}")), then retry the purge.`)
         : `Store '${listed.slug}' first: give the project a name that derives it, rbook_project(action="init", projectRoot="${folder}", projectName="${listed.slug}"), then retry the purge.`,
     });
   }

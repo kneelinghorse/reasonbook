@@ -4,6 +4,14 @@
 import { resolve } from 'path';
 import { DashboardClient } from '../src/tools/rbook/dashboard-client';
 import { withClientAsync } from '../src/tools/rbook/client';
+import {
+  assertUploadSource,
+  assertUploadIdentity,
+  requireUploadSource,
+  uploadErrorDetail,
+  UploadPolicyError,
+} from '../src/tools/rbook/dashboard-upload-policy';
+import { isReadOnlyAgentSession } from '../src/tools/rbook/read-only-agent-guard';
 import { captureRegisterResponse } from '../src/auth/project-key-capture';
 
 function deriveProjectSlug(projectName: string): string {
@@ -13,6 +21,8 @@ function deriveProjectSlug(projectName: string): string {
 async function main(): Promise<void> {
   const projectRoot = resolve(process.cwd());
   process.stderr.write(`Project root: ${projectRoot}\n`);
+  if (isReadOnlyAgentSession()) throw new Error('A read-only session cannot register a project.');
+  const source = requireUploadSource(projectRoot);
 
   // Pass undefined so arm 2 (project-scoped key, bound to old UUID) is skipped
   // and arm 3 (user-scoped, with authenticatingKeyId stamped) wins.
@@ -25,8 +35,10 @@ async function main(): Promise<void> {
     `Dashboard client built. parentKeyId=${dashClient.authenticatingKeyId ?? 'none'}\n`
   );
 
-  await withClientAsync(
+  const registration = await withClientAsync(
     async (client) => {
+      const sqlitePath = client.path;
+      assertUploadSource(source, sqlitePath);
       const nameRow = client.getOne<{ value: string }>(
         `SELECT value FROM metadata WHERE key = 'project_name'`
       );
@@ -46,9 +58,9 @@ async function main(): Promise<void> {
         );
       }
 
-      const sqlitePath = client.path;
       process.stderr.write(`Calling POST /api/projects/register-new with sqlite=${sqlitePath}\n`);
       const result = await dashClient.registerProject({
+        source,
         projectName,
         sqlitePath,
         localDbPath: sqlitePath,
@@ -56,7 +68,9 @@ async function main(): Promise<void> {
       });
 
       if (!result.success || !result.data) {
-        throw new Error(`registerProject failed: ${result.error?.message ?? 'unknown'}`);
+        throw new Error(
+          `registerProject failed: ${uploadErrorDetail(source, result.error, 'Dashboard request failed')}`
+        );
       }
       const data = result.data;
       process.stderr.write(
@@ -99,6 +113,7 @@ async function main(): Promise<void> {
         process.exitCode = 1;
       }
 
+      assertUploadIdentity(source);
       const captureStatus = await captureRegisterResponse({
         projectRoot,
         response: data,
@@ -106,16 +121,25 @@ async function main(): Promise<void> {
       });
       process.stderr.write(`Key capture status: ${captureStatus}\n`);
 
-      process.stdout.write(
-        `SUCCESS slug=${data.slug} projectId=${data.projectId} keyId=${data.keyId}\n`
-      );
+      return { success: true, data };
     },
     { projectRoot }
   );
+  if (!registration.success || !registration.data)
+    throw new Error(
+      registration.error?.message ?? 'The registration client could not open the database.'
+    );
+  const data = registration.data;
+  if (!process.exitCode)
+    process.stdout.write(
+      `SUCCESS slug=${data.slug} projectId=${data.projectId} keyId=${data.keyId}\n`
+    );
 }
 
 main().catch((err) => {
   const msg = err instanceof Error ? err.message : String(err);
-  process.stdout.write(`FAILED ${msg}\n`);
+  process.stdout.write(
+    `FAILED ${msg}${err instanceof UploadPolicyError ? ' ' + err.suggestion : ''}\n`
+  );
   process.exit(1);
 });

@@ -2,6 +2,35 @@
 
 All notable changes to Reasonbook (published as `@aquex/cmos-mcp` before 4.0.0) are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.19.0] — 2026-12-12
+
+You can turn off Dashboard uploads for one project and keep sending messages from it.
+Other projects on the same machine can still upload their records.
+
+### Added
+
+- The full CLI can keep one project's whole SQLite file out of Dashboard
+  registration and uploads while other projects continue uploading. Preview
+  `reasonbook config dashboard-upload off --project-root /path/to/project`
+  and append `--apply` after checking the folder and project ID. Update and
+  restart older servers first. Returning to `inherit` can send all earlier
+  work. Messaging and shared-record exchanges keep their own controls.
+
+### Changed
+
+- Status and review show the local upload choice. When it blocks an upload,
+  recovery advice no longer suggests closing a session or deleting a hosted record.
+- Session and sprint closes still succeed locally when a project declines whole-record
+  Dashboard uploads. The `dashboardUpload` receipt can report `why: "project-off"`.
+  Its optional `projectPolicy` field shows `off` or `unavailable` even when another
+  restriction takes priority. A started receipt means the close launched background
+  work. Each request checks the live store again before sending. Requests already
+  admitted can finish after uploads are turned off.
+- Manual backfill distinguishes `PROJECT_UPLOAD_OFF` from `UPLOAD_POLICY_UNAVAILABLE`.
+  `DASHBOARD_UPLOAD_UNRECORDED` means the Dashboard accepted the file but this
+  machine could not record the result. Check delivery before retrying.
+  Registration, whole-record uploads and the rename request refuse HTTP redirects.
+
 ## [4.18.1] — 2026-12-12
 
 When you answer one of several drafts, a later decision can no longer quote that

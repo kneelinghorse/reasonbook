@@ -10,8 +10,13 @@ import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport, Server } from '@modelcontextprotocol/server';
-import { buildMissionProtocolContext, registerToolHandlers } from '../../../src/index';
+import {
+  buildMissionProtocolContext,
+  executeMissionProtocolTool,
+  registerToolHandlers,
+} from '../../../src/index';
 import { DashboardClient } from '../../../src/tools/rbook/dashboard-client';
+import { requireUploadSource } from '../../../src/tools/rbook/dashboard-upload-policy';
 import { uploadFailure } from '../../../src/tools/rbook/dashboard-upload-attempt';
 import { formatUploadNotice } from '../../../src/tools/rbook/dashboard-upload-notice';
 import { checkAndRegister, markRegistered } from '../../../src/tools/rbook/checkpoint-registration';
@@ -66,6 +71,7 @@ let projectKeyScope: string | null;
 let purges: number;
 let missingCreateRoute: boolean;
 let mineStatus: number;
+let vetoAtListing: string | undefined;
 /** s114-m07: who /me says is signed in (null: no user), and its status. */
 let meUser: string | null;
 let meStatus: number;
@@ -167,6 +173,7 @@ beforeEach(async () => {
   purges = 0;
   missingCreateRoute = false;
   mineStatus = 200;
+  vetoAtListing = undefined;
   meUser = 'tester';
   meStatus = 200;
   meOverride = undefined;
@@ -216,6 +223,14 @@ beforeEach(async () => {
           return;
         }
         if (url === '/api/projects/mine') {
+          if (vetoAtListing) {
+            fs.writeFileSync(vetoAtListing, 'Reasonbook dashboard uploads off\n');
+            answer(400, {
+              error: 'Project not listed',
+              hint: 'Delete the old project and close again.',
+            });
+            return;
+          }
           answer(mineStatus, {
             data: {
               projects: projects
@@ -476,6 +491,7 @@ it('an older dashboard refusing the create-only route never causes a legacy regi
   missingCreateRoute = true;
   const project = await local('older-dashboard');
   const result = await client.registerProject({
+    source: requireUploadSource(project.root),
     projectName: 'Same Name',
     sqlitePath: project.file,
   });
@@ -676,6 +692,23 @@ describe('#907: a store the dashboard lists as owned uploads instead of register
       expect(incumbent.snapshot).toEqual(before);
     }
   );
+
+  it('suppresses an obsolete listing hint in registration logs while retaining the HTTP error', async () => {
+    const project = await local('owned', 'Current');
+    known(project, remote('Current'));
+    vetoAtListing = path.join(path.dirname(project.file), 'dashboard-uploads.off');
+    const log = jest.spyOn(process.stderr, 'write');
+    try {
+      const result = await checkAndRegister(project.root, client, 'legacy-env');
+      expect(registrations()).toEqual([]);
+      expect(result?.error?.currentState).toMatchObject({ httpStatus: 400 });
+      const text = log.mock.calls.map(([line]) => String(line)).join(' ');
+      expect(text).not.toMatch(/delete the old|close again/i);
+      expect(text).toMatch(/HTTP 400.*uploads are off/i);
+    } finally {
+      log.mockRestore();
+    }
+  });
 
   it('an unavailable owned-project listing refuses registration rather than creating a second record', async () => {
     const incumbent = remote('Old Name');
@@ -1567,6 +1600,40 @@ describe('s114-m07: no registration under the wrong account, and refusals that c
       expect(registrations()).toEqual([]);
       expect(metadata(project).dashboard_project_id).toBe(`${incumbent.id} `);
     });
+
+    it.each(['off', 'damaged'])(
+      'reissue preserves a project-key hold without suggesting deletion while uploads are %s',
+      async (state) => {
+        const incumbent = remote('Alpha');
+        const project = await local('reissue-hold', 'Alpha');
+        known(project, incumbent);
+        await useProjectKey(project.root);
+        deadProjectKey = true;
+        await closeSession(project.root);
+        await closeLater(project.root, 16);
+        const hold = graph.readUploadState(project.id);
+        expect(hold?.pauseReason).toBe('project-key');
+        fs.writeFileSync(
+          path.join(path.dirname(project.file), 'dashboard-uploads.off'),
+          state === 'off' ? 'Reasonbook dashboard uploads off\n' : 'partial'
+        );
+        const reply = await executeMissionProtocolTool(
+          'rbook_auth',
+          { action: 'reissue', projectRoot: project.root },
+          await buildMissionProtocolContext()
+        );
+        const rendered = reply.content.map((c) => (c.type === 'text' ? c.text : '')).join('\n');
+        expect(reply.structuredContent).toMatchObject({
+          success: false,
+          error: { code: 'PROJECT_NOT_REGISTERED', message: expect.stringContaining(incumbent.id) },
+        });
+        for (const answer of [rendered, JSON.stringify(reply.structuredContent)]) {
+          expect(answer).not.toMatch(/delete it|close a session|close again/i);
+          expect(answer).toMatch(state === 'off' ? /uploads are off/i : /withheld/i);
+        }
+        expect(graph.readUploadState(project.id)).toEqual(hold);
+      }
+    );
 
     it('reissue says the store records its dashboard id without its flag', async () => {
       const incumbent = remote('Alpha');

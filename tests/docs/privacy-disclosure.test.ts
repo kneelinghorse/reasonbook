@@ -15,6 +15,33 @@ describe('public privacy disclosure', () => {
     'SECURITY.md',
     'docs/privacy.md',
     'docs/trust.md',
+    'docs/getting-started.md',
+    'docs/sharing.md',
+    'plugins/reasonbook/README.md',
+  ])('names the local whole-record control separately from messaging in %s', (file) => {
+    const text = read(file).replace(/\s+/g, ' ');
+    expect(text).toMatch(/config dashboard-upload off --project-root/);
+    expect(text).toMatch(/\bmessag(?:es|ing)\b/i);
+    expect(text).toMatch(/older (?:servers|clients|versions)/i);
+  });
+
+  it('discloses old work, in-flight sends, folder copies and offline recovery before opting in', () => {
+    const guide = read('docs/sharing.md').replace(/\s+/g, ' ');
+    expect(guide).toContain('config dashboard-upload inherit --project-root');
+    expect(guide).toMatch(/entire record.{0,85}while (?:uploads were )?off/i);
+    expect(guide).toMatch(/already admitted.{0,65}finish/i);
+    expect(guide).toContain('dashboard-uploads.off');
+    expect(guide).toContain('dashboard-uploads.lock');
+    expect(guide).toMatch(/stop all.{0,36}upload/i);
+    expect(guide).toMatch(/Git.{0,40}marker/i);
+    expect(guide).toMatch(/hosted history/i);
+  });
+
+  it.each([
+    'README.md',
+    'SECURITY.md',
+    'docs/privacy.md',
+    'docs/trust.md',
     'plugins/reasonbook/README.md',
     'plugins/reasonbook/skills/record-decision/SKILL.md',
   ])('distinguishes the decision approval window from excerpt storage in %s', (file) => {

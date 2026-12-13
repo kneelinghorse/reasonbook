@@ -99,6 +99,18 @@ function readUpload(projectRoot) {
   }
 }
 
+// A saved error can suggest deleting a record and closing again. Check before displaying it.
+function lastUploadDetail(projectRoot, lastError) {
+  if (!lastError) return '';
+  try {
+    const policy = require(path.join(checkout, 'dist/tools/rbook/dashboard-upload-policy.js'));
+    const refusal = policy.uploadPolicyRefusal(projectRoot);
+    return ` (${refusal?.message ?? lastError})`;
+  } catch (error) {
+    return ` (cannot verify the upload setting: ${message(error)})`;
+  }
+}
+
 /**
  * Waits for the close's own upload and says what was seen. A success any process claimed after the
  * close's mark reads delivered, since that upload carries the close's commit; the last recorded
@@ -144,7 +156,7 @@ async function awaitCloseUpload(projectRoot, before, transport) {
       const last = unread
         ? `At the last read, ${unread}.`
         : state
-          ? `Last recorded outcome, by any process: ${state.lastOutcome ?? 'none'}${state.lastError ? ` (${state.lastError})` : ''}.`
+          ? `Last recorded outcome, by any process: ${state.lastOutcome ?? 'none'}${lastUploadDetail(projectRoot, state.lastError)}.`
           : 'The registry has no row for this project now.';
       return `not confirmed ${exited ? '— the server exited before the registry showed' : `within ${CAP_MS / 1000} s — the registry did not show`} this close's upload (generation ${mark}) delivered. ${last}`;
     }

@@ -495,8 +495,9 @@ export async function rbookSession(
         projectRoot: params.projectRoot,
       } as RbookSessionCompleteParams);
       if (result.success && result.data) {
-        result.data.dashboardUpload = await closeUploadReceipt(params.projectRoot);
-        triggerCheckpointBackfill({ projectRoot: params.projectRoot, force: false });
+        result.data.dashboardUpload = await closeUploadReceipt(params.projectRoot, (source) => {
+          triggerCheckpointBackfill({ projectRoot: source.projectRoot, source, force: false });
+        });
       }
       return result;
     }

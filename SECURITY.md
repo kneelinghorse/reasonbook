@@ -83,7 +83,15 @@ Reasonbook runtime and plugin installation make outbound requests in these situa
    - **Sign-in.** `rbook_auth(action="login")` or `login_init` contacts that host even when no URL
      variable or credential exists. `login_complete` polls only when given a `deviceCode`; without
      one it returns a local `MISSING_PARAMETER` and sends nothing.
-   - **Registered-project writes and explicit completion calls start background uploads.**
+   - **One project's whole-file uploads.** Preview
+     `reasonbook config dashboard-upload off --project-root /path/to/project` and add
+     `--apply` after checking the folder and project ID. Update and restart older servers
+     first. They ignore the local marker. Off blocks new whole-file registration and
+     upload requests. Already admitted requests can finish. Requested messages, account
+     operations, shared-record transfers, hosted recovery and exports remain possible.
+     Off deletes no hosted data. A copy without the marker loses protection, and returning
+     to `inherit` can send all previous work. See [the folder controls](docs/sharing.md#choose-uploads-for-one-project).
+   - **When permitted, registered-project writes and explicit completion calls can start background uploads.**
      `rbook_session(action="complete")` and `rbook_sprint(action="complete")` start this best-effort
      work when a nonempty stored user-scoped key, `RBOOK_DASHBOARD_API_KEY`, or the complete
      `RBOOK_DASHBOARD_USER` / `RBOOK_DASHBOARD_PASSWORD` pair exists. A project key alone does not
@@ -103,7 +111,7 @@ Reasonbook runtime and plugin installation make outbound requests in these situa
      including explicit closes and manual backfill. Restoring it as a new project is not available
      in this version. Tier and confirmed forbidden responses pause until an explicit success. Event replay is retired: a missing project slug or a failed file upload never
      falls back to replay. A later checkpoint can retry the file upload. Implicit process-exit closes do not upload; explicitly completing an
-     implicit session through the tool does. Set
+     implicit session through the tool can. Set
      **`RBOOK_CHECKPOINT_SYNC=off`** to disable these automatic upload paths and manual backfill
      (`triggerCheckpointBackfill` in [checkpoint-backfill.ts](https://github.com/kneelinghorse/reasonbook/blob/main/src/tools/rbook/checkpoint-backfill.ts)).
    - **Calls you make.** Messaging, status and sync health, `rbook_db` dashboard actions (backfill and purge), sprint carry-forward, and the onboard and review summaries of messages. Backfill honors `RBOOK_CHECKPOINT_SYNC=off`; the other calls remain available. Logout leaves project keys valid for these calls until separately revoked.
@@ -610,4 +618,4 @@ subagent type (e.g. the `Explore` agent) — that is a mitigation, not the machi
 
 ---
 
-_Last verified against the source for release 4.18.1._
+_Last verified against the source for release 4.19.0._

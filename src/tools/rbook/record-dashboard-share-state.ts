@@ -6,6 +6,7 @@ import { getSetting } from '../../intelligence/legacy-compat';
 import { RBOOK_CHECKPOINT_SYNC_ENV } from './checkpoint-backfill';
 import type { RbookDatabaseClient } from './client';
 import { DashboardClient, resolveDashboardBaseUrl } from './dashboard-client';
+import { uploadPolicyRefusal } from './dashboard-upload-policy';
 import { formerDashboardReferees, libraryAtLeast } from './record-dashboard-history';
 import type { JoinAnswer } from './record-join';
 import { namedCopies, ownersOtherCopies } from './record-owner-copies';
@@ -14,7 +15,7 @@ import { isRecordedStore } from './record-recording';
 import { mergeContext } from './record-standing';
 import { refereeingDashboard } from './record-wire';
 import { COPY_KEYS } from './replica-copy-keys';
-import { REPLICA_ERROR_CODES } from './replica-identity';
+import { REPLICA_ERROR_CODES, storeFolder } from './replica-identity';
 import type { RbookToolError } from './types';
 
 /** The join answer this copy gave the referee, kept until the referee applies it (#1494). */
@@ -105,7 +106,7 @@ export function shareProblem(
         suggestion: "Share it from the owner's copy.",
       };
   }
-  if (!known) return notUploaded(uploadsNothing);
+  if (!known) return notUploaded(uploadsNothing, storeFolder(client.path));
   return { projectId: known };
 }
 
@@ -154,9 +155,18 @@ export async function confirmedShareProblem(
 }
 
 /** Why a project the dashboard does not hold yet is not there, and the step that puts it there. */
-function notUploaded(uploadsNothing: 'off' | 'signed-out' | null): RbookToolError {
+function notUploaded(uploadsNothing: 'off' | 'signed-out' | null, root: string): RbookToolError {
+  const policy = uploadPolicyRefusal(root);
+  if (policy)
+    return {
+      code: REPLICA_ERROR_CODES.WRITE_REFUSED,
+      message:
+        'This project is not on the dashboard yet. Sharing through the dashboard requires an earlier upload.',
+      suggestion: policy.advice,
+    };
+  // Repeating a long absolute path can truncate the remedy on the wire.
   const close =
-    'rbook_session(action="start", type="custom", title="Share through the dashboard"), then rbook_session(action="complete", summary="Uploaded to share it")';
+    'Use this same folder for all three calls. rbook_session(action="start", type="custom", title="Share through the dashboard", projectRoot="<same folder>"), then rbook_session(action="complete", summary="Requested an upload for sharing", projectRoot="<same folder>"). Check rbook_status(projectRoot="<same folder>") for delivery before sharing.';
   // s100-m02 (the s97 review's finding 7): a close uploads nothing signed out or with uploads off,
   // so prescribing one alone left the next share refused the same way.
   if (uploadsNothing === 'signed-out')
@@ -164,17 +174,17 @@ function notUploaded(uploadsNothing: 'off' | 'signed-out' | null): RbookToolErro
       code: REPLICA_ERROR_CODES.WRITE_REFUSED,
       message:
         'This project is not on the dashboard yet, and this machine is not signed in to it, so nothing has uploaded it there.',
-      suggestion: `Sign in on this machine first: rbook_auth(action="login_init"), then rbook_auth(action="login_complete"). An explicit session close then uploads it: ${close}; share again once that upload is done, a few seconds later.`,
+      suggestion: `Sign in on this machine first: rbook_auth(action="login_init"), then rbook_auth(action="login_complete"). ${close}`,
     };
   if (uploadsNothing === 'off')
     return {
       code: REPLICA_ERROR_CODES.WRITE_REFUSED,
       message: `This project is not on the dashboard yet, and uploads are off on this machine (${RBOOK_CHECKPOINT_SYNC_ENV}=${getSetting(RBOOK_CHECKPOINT_SYNC_ENV)}), so nothing puts it there.`,
-      suggestion: `A project is shared through the dashboard only once it has been uploaded there, and turning uploads on is the person's setting to decide on, not an agent's. With ${RBOOK_CHECKPOINT_SYNC_ENV} unset where Reasonbook runs, an explicit session close on this machine, signed in, uploads it: ${close}; then share again.`,
+      suggestion: `Uploads are the person's setting to decide on, not an agent's. Wait until enabled and signed in. ${close}`,
     };
   return {
     code: REPLICA_ERROR_CODES.WRITE_REFUSED,
     message: 'This project is not on the dashboard yet, so it has no address there.',
-    suggestion: `An explicit session close uploads it there: ${close}, on this machine signed in; share again once that upload is done, a few seconds later.`,
+    suggestion: `An explicit session close can request the first upload. ${close}`,
   };
 }

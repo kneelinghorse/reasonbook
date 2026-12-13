@@ -8,6 +8,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as http from 'http';
+import { buildMissionProtocolContext, executeMissionProtocolTool } from '../../../src/index';
 import { createHash } from 'crypto';
 import { ProjectGraphRegistry } from '../../../src/intelligence/project-graph-registry';
 import { RbookDetector } from '../../../src/intelligence/rbook-detector';
@@ -17,10 +18,14 @@ import {
 } from '../../../src/tools/rbook/checkpoint-backfill';
 import {
   __resetDashboardUploadScheduler,
+  markDashboardUploadOwed,
   readDashboardUploadStatus,
 } from '../../../src/tools/rbook/dashboard-upload-scheduler';
 import { CredentialStore } from '../../../src/intelligence/credential-store';
-import { closeUploadReceipt } from '../../../src/tools/rbook/dashboard-upload-receipt';
+import {
+  closeUploadReceipt,
+  formatUploadReceipt,
+} from '../../../src/tools/rbook/dashboard-upload-receipt';
 import { seedRbookDb } from '../../helpers/seedRbookDb';
 import { rbookDbBackfill } from '../../../src/tools/rbook/rbook-db-backfill';
 import { call } from '../../helpers/replica-fixture';
@@ -32,6 +37,9 @@ let graph: ProjectGraphRegistry;
 let server: http.Server;
 let requests: Array<{ url: string; body: Buffer; contentType: string }>;
 let failStatus: number;
+let beforeRegisterReply: (() => void) | undefined;
+let responseAdvice: string | undefined;
+let beforeSyncReply: (() => void) | undefined;
 let listingStatus: number;
 let listingUser: string;
 let listedId: string | null;
@@ -110,6 +118,9 @@ beforeEach(async () => {
   graph.register({ project_id: 'upload-test', store_path: root, name: 'Upload Test' });
   RbookDetector.resetInstance();
   requests = [];
+  beforeSyncReply = undefined;
+  responseAdvice = undefined;
+  beforeRegisterReply = undefined;
   failStatus = 0;
   listingStatus = 0;
   listingUser = 'tester';
@@ -128,6 +139,8 @@ beforeEach(async () => {
         body: Buffer.concat(chunks),
         contentType: String(req.headers['content-type'] ?? ''),
       });
+      if (url === '/api/sync/sqlite-backfill') beforeSyncReply?.();
+      if (url === '/api/projects/register-new') beforeRegisterReply?.();
       res.setHeader('content-type', 'application/json');
       if (
         (projectKeyDead && req.headers.authorization === 'Bearer project-key') ||
@@ -161,6 +174,7 @@ beforeEach(async () => {
           JSON.stringify({
             success: false,
             error: 'loopback refusal',
+            hint: responseAdvice,
             code: failStatus === 410 ? 'PROJECT_DELETED' : 'FORBIDDEN',
           })
         );
@@ -173,7 +187,12 @@ beforeEach(async () => {
       else
         res.end(
           JSON.stringify({
-            data: { success: true, counts: { witness: 1 }, errors: [], durationMs: 1 },
+            data: {
+              success: true,
+              counts: { witness: 1 },
+              errors: responseAdvice ? [responseAdvice] : [],
+              durationMs: 1,
+            },
           })
         );
     });
@@ -254,7 +273,11 @@ it.each(['named', 'unnamed'])(
     delete process.env.RBOOK_CHECKPOINT_SYNC;
     const refused = await rbookDbBackfill({ projectRoot: root });
     expect(refused.error?.code).toBe('DASHBOARD_NOT_UPLOADED');
-    expect(refused.error?.suggestion).toContain('rbook_session(action="complete"');
+    expect(refused.error?.suggestion).toMatch(
+      /rbook_session\(action="start".*projectRoot=.*rbook_session\(action="complete".*projectRoot=/
+    );
+    expect(refused.error?.suggestion).not.toContain('Uploaded the project');
+    expect(JSON.stringify(refused.error?.suggestion).length).toBeLessThanOrEqual(512);
     expect(requests).toHaveLength(0);
     if (naming === 'unnamed') {
       expect(refused.error?.suggestion).toContain(
@@ -540,7 +563,7 @@ it('an explicit outage attempt happens once, owed debt honors max(step, Retry-Af
   });
 });
 
-it.each(['off', 'review', 'signed-out'])(
+it.each(['off', 'review', 'signed-out', 'project-off', 'unavailable'])(
   'the %s gate also prevents probes on an old auth pause',
   async (gate) => {
     const lease = graph.claimUpload('upload-test', true)!;
@@ -550,10 +573,316 @@ it.each(['off', 'review', 'signed-out'])(
       { success: false, blocked: true, error: 'HTTP 401' },
       Date.now() - 61 * 60000
     );
+    const before = graph.readUploadState('upload-test');
+    if (gate === 'project-off' || gate === 'unavailable')
+      fs.writeFileSync(
+        path.join(path.dirname(dbPath), 'dashboard-uploads.off'),
+        gate === 'project-off' ? 'Reasonbook dashboard uploads off\n' : 'partial'
+      );
     if (gate === 'off') process.env.RBOOK_CHECKPOINT_SYNC = 'off';
     if (gate === 'review') process.env.RBOOK_AGENT_ROLE = 'review';
     if (gate === 'signed-out') delete process.env.RBOOK_DASHBOARD_API_KEY;
     await triggerCheckpointBackfill({ projectRoot: root, force: false, automatic: true });
+    expect(graph.readUploadState('upload-test')).toEqual(before);
     expect(requests).toHaveLength(0);
+  }
+);
+
+it.each([
+  ['Reasonbook dashboard uploads off\n', 'project-off', 'PROJECT_UPLOAD_OFF'],
+  ['truncated', 'unavailable', 'UPLOAD_POLICY_UNAVAILABLE'],
+])(
+  'the project veto (%s) preserves debt, stops manual and automatic work and lets local closes succeed',
+  async (bytes, why, code) => {
+    const marker = path.join(path.dirname(dbPath), 'dashboard-uploads.off');
+    graph.markUploadOwed('upload-test', Date.now() - 400_000);
+    const before = graph.readUploadState('upload-test');
+    fs.writeFileSync(marker, bytes);
+    delete process.env.RBOOK_CHECKPOINT_SYNC;
+    await markDashboardUploadOwed(root);
+    await triggerCheckpointBackfill({ projectRoot: root, force: false, automatic: true });
+    await triggerCheckpointBackfill({ projectRoot: root, force: true });
+    const manual = await rbookDbBackfill({ projectRoot: root });
+    const started = await call('rbook_session', {
+      action: 'start',
+      type: 'check-in',
+      title: 'local',
+      projectRoot: root,
+    });
+    const close = await call('rbook_session', {
+      action: 'complete',
+      sessionId: started.data!.sessionId,
+      summary: 'Keep local',
+      projectRoot: root,
+    });
+    await __drainCheckpointBackfill();
+    expect(requests.map((r) => r.url)).toEqual([]);
+    expect(manual.error?.code).toBe(code);
+    expect(close.success).toBe(true);
+    expect(close.data!.dashboardUpload).toMatchObject({ started: false, why, nextAttemptAt: null });
+    expect(graph.readUploadState('upload-test')).toEqual(before);
+    fs.unlinkSync(marker);
+    await triggerCheckpointBackfill({ projectRoot: root, force: false, automatic: true });
+    expect(requests.filter((r) => r.url === '/api/sync/sqlite-backfill')).toHaveLength(1);
+  }
+);
+
+it('off prevents identity repair and upload advice even on a store needing a first registration', async () => {
+  writer.exec(
+    "DELETE FROM metadata WHERE key IN ('dashboard_slug','dashboard_project_id','dashboard_registered','project_id')"
+  );
+  fs.writeFileSync(
+    path.join(path.dirname(dbPath), 'dashboard-uploads.off'),
+    'Reasonbook dashboard uploads off\n'
+  );
+  expect((await rbookDbBackfill({ projectRoot: root })).error?.code).toBe('PROJECT_UPLOAD_OFF');
+  expect(writer.prepare("SELECT value FROM metadata WHERE key='project_id'").get()).toBeUndefined();
+  expect(requests).toHaveLength(0);
+});
+
+it('a missing metadata table and a NULL identity cannot send or preclude a later valid upload', async () => {
+  writer.exec('ALTER TABLE metadata RENAME TO original_metadata');
+  await triggerCheckpointBackfill({ projectRoot: root, force: true });
+  writer.exec(
+    "CREATE TABLE metadata (key TEXT, value TEXT); INSERT INTO metadata VALUES('project_id',NULL)"
+  );
+  await triggerCheckpointBackfill({ projectRoot: root, force: true });
+  expect(requests).toHaveLength(0);
+  writer.exec('DROP TABLE metadata; ALTER TABLE original_metadata RENAME TO metadata');
+  await triggerCheckpointBackfill({ projectRoot: root, force: true });
+  expect(requests.filter((r) => r.url === '/api/sync/sqlite-backfill')).toHaveLength(1);
+});
+
+it('the written file must belong to the selected layout before marking the registered store', async () => {
+  const before = graph.readUploadState('upload-test');
+  const other = seedRbookDb(path.join(root, 'other'));
+  await markDashboardUploadOwed(root, other);
+  expect(graph.readUploadState('upload-test')).toEqual(before);
+  await markDashboardUploadOwed(root, dbPath);
+  expect(graph.readUploadState('upload-test')!.generation).toBe(before!.generation + 1);
+});
+
+it('a positive receipt cannot carry admission past a new veto and a refused receipt starts no job', async () => {
+  const marker = path.join(path.dirname(dbPath), 'dashboard-uploads.off');
+  const start = jest.fn(
+    (source: import('../../../src/tools/rbook/dashboard-upload-policy').UploadSource) => {
+      fs.writeFileSync(marker, 'Reasonbook dashboard uploads off\n');
+      return triggerCheckpointBackfill({ projectRoot: root, source, force: true });
+    }
+  );
+  const before = graph.readUploadState('upload-test');
+  expect((await closeUploadReceipt(root, start)).started).toBe(true);
+  await __drainCheckpointBackfill();
+  expect(await closeUploadReceipt(root, start)).toMatchObject({
+    started: false,
+    why: 'project-off',
+  });
+  fs.writeFileSync(marker, 'damaged');
+  expect(await closeUploadReceipt(root, start)).toMatchObject({
+    started: false,
+    why: 'unavailable',
+    error: expect.stringMatching(/withheld/),
+  });
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(requests).toHaveLength(0);
+  expect(graph.readUploadState('upload-test')).toEqual(before);
+});
+
+it.each(['OFF', 'fAlSe', '0', 'No'])(
+  'a legacy %s switch still vetoes inheritance, and an explicit current setting wins',
+  async (value) => {
+    const legacy = LEGACY.envPrefix + 'CHECKPOINT_SYNC';
+    const saved = process.env[legacy];
+    try {
+      delete process.env.RBOOK_CHECKPOINT_SYNC;
+      process.env[legacy] = value;
+      expect(await closeUploadReceipt(root)).toMatchObject({ started: false, why: 'off' });
+      await triggerCheckpointBackfill({ projectRoot: root, force: true });
+      expect(requests).toHaveLength(0);
+      process.env.RBOOK_CHECKPOINT_SYNC = 'on';
+      await triggerCheckpointBackfill({ projectRoot: root, force: true });
+      expect(requests.filter((r) => r.url === '/api/sync/sqlite-backfill')).toHaveLength(1);
+    } finally {
+      if (saved === undefined) delete process.env[legacy];
+      else process.env[legacy] = saved;
+    }
+  }
+);
+
+it.each(['off', 'damaged', 'guard', 'inherit'])(
+  'dispatched backfill checks %s before any sender address repair',
+  async (mode) => {
+    const address = 'rbook://unknown/upload-test';
+    const read = () =>
+      writer
+        .prepare("SELECT content FROM contexts WHERE id='project_identity'")
+        .pluck()
+        .get() as string;
+    writer
+      .prepare("UPDATE contexts SET content=? WHERE id='project_identity'")
+      .run(JSON.stringify({ ...JSON.parse(read()), [LEGACY.identityAddressKey]: address }));
+    const before = read();
+    const directory = path.dirname(dbPath);
+    if (mode === 'guard') fs.mkdirSync(path.join(directory, 'dashboard-uploads.lock'));
+    else if (mode !== 'inherit')
+      fs.writeFileSync(
+        path.join(directory, 'dashboard-uploads.off'),
+        mode === 'off' ? 'Reasonbook dashboard uploads off\n' : 'partial'
+      );
+    const result = await call('rbook_db', { action: 'backfill', projectRoot: root });
+    if (mode === 'inherit') {
+      expect(result.success).toBe(true);
+      expect(requests.filter((r) => r.url === '/api/sync/sqlite-backfill')).toHaveLength(1);
+      expect(JSON.parse(read())[LEGACY.identityAddressKey]).toBe(
+        LEGACY.addressScheme + 'tester/upload-test'
+      );
+    } else {
+      expect(result.error?.code).toBe(
+        mode === 'off' ? 'PROJECT_UPLOAD_OFF' : 'UPLOAD_POLICY_UNAVAILABLE'
+      );
+      expect(requests).toHaveLength(0);
+      expect(read()).toBe(before);
+    }
+  }
+);
+
+it('a damaged setting has one bounded diagnostic in the close answer', async () => {
+  fs.writeFileSync(path.join(path.dirname(dbPath), 'dashboard-uploads.off'), 'partial');
+  const text = formatUploadReceipt(await closeUploadReceipt(root));
+  expect(text).toContain('not started (unavailable)');
+  expect(text).toContain('Unexpected dashboard-uploads.off');
+  expect(text).not.toMatch(/\.\.$/);
+});
+
+it.each([
+  [0, 'off'],
+  [503, 'off'],
+  [0, 'damaged'],
+  [503, 'damaged'],
+  [0, 'inherit'],
+] as const)(
+  'backfill reports an admitted HTTP result (%i) while the project is now %s',
+  async (failure, state) => {
+    failStatus = failure;
+    if (state !== 'inherit')
+      beforeSyncReply = () =>
+        fs.writeFileSync(
+          path.join(path.dirname(dbPath), 'dashboard-uploads.off'),
+          state === 'off' ? 'Reasonbook dashboard uploads off\n' : 'partial'
+        );
+    const reply = await executeMissionProtocolTool(
+      'rbook_db',
+      { action: 'backfill', projectRoot: root },
+      await buildMissionProtocolContext()
+    );
+    expect(reply.structuredContent).toMatchObject({ success: !failure });
+    expect(requests.filter((r) => r.url === '/api/sync/sqlite-backfill')).toHaveLength(1);
+    const rendered = reply.content.map((c) => (c.type === 'text' ? c.text : '')).join('\n');
+    for (const answer of [rendered, JSON.stringify(reply.structuredContent)]) {
+      expect(answer).not.toMatch(/automatic uploads resumed|next automatic attempt/i);
+      if (!failure) expect(answer).toMatch(/Dashboard upload: success/);
+      if (state !== 'inherit')
+        expect(answer).toMatch(state === 'off' ? /uploads are off/i : /withheld/i);
+    }
+    expect(graph.readUploadState('upload-test')?.lastOutcome).toBe(failure ? 'failed' : 'success');
+  }
+);
+
+it.each([401, 500, 200])(
+  'keeps the admitted HTTP %i failure but hides obsolete remedies after off',
+  async (status) => {
+    responseAdvice = 'Delete the old project and close again.';
+    failStatus = status === 200 ? 0 : status;
+    let atSend = 0;
+    beforeSyncReply = () => {
+      atSend = requests.length;
+      fs.writeFileSync(
+        path.join(path.dirname(dbPath), 'dashboard-uploads.off'),
+        'Reasonbook dashboard uploads off\n'
+      );
+    };
+    const reply = await executeMissionProtocolTool(
+      'rbook_db',
+      { action: 'backfill', projectRoot: root },
+      await buildMissionProtocolContext()
+    );
+    expect(requests[requests.length - 1]?.body.includes('SQLite format 3')).toBe(true);
+    expect(requests).toHaveLength(atSend);
+    const state = graph.readUploadState('upload-test');
+    expect(state?.lastOutcome).toBe('failed');
+    if (status !== 401) expect(state?.lastError).toContain(responseAdvice);
+    expect(reply.structuredContent).toMatchObject({ success: false });
+    if (status === 401)
+      expect(reply.structuredContent).toMatchObject({ error: { code: 'DASHBOARD_AUTH_FAILED' } });
+    for (const text of [
+      JSON.stringify(reply.structuredContent),
+      reply.content.map((c) => (c.type === 'text' ? c.text : '')).join(' '),
+    ]) {
+      expect(text).not.toContain(responseAdvice);
+      expect(text).toMatch(/uploads are off/);
+      expect(text).toContain(status === 200 ? 'reported errors' : 'HTTP ' + status);
+    }
+  }
+);
+
+it.each([401, 500])(
+  'retains the admitted registration failure (%i) without relaying a stale remedy',
+  async (status) => {
+    writer.exec(
+      "DELETE FROM metadata WHERE key IN ('dashboard_slug', 'dashboard_registered', 'dashboard_project_id')"
+    );
+    failStatus = status;
+    responseAdvice = 'Delete the old project and close again.';
+    beforeRegisterReply = () =>
+      fs.writeFileSync(
+        path.join(path.dirname(dbPath), 'dashboard-uploads.off'),
+        'Reasonbook dashboard uploads off\n'
+      );
+    const log = jest.spyOn(process.stderr, 'write');
+    await triggerCheckpointBackfill({ projectRoot: root, force: true });
+    expect(requests[requests.length - 1]?.url).toBe('/api/projects/register-new');
+    expect(graph.readUploadState('upload-test')?.lastOutcome).toBe('failed');
+    if (status === 500)
+      expect(graph.readUploadState('upload-test')?.lastError).toContain(responseAdvice);
+    expect(log.mock.calls.map(([text]) => String(text)).join(' ')).not.toContain(responseAdvice);
+  }
+);
+
+it.each([true, false])(
+  'preserves confirmed transmission when backfill cannot commit its result (off=%s)',
+  async (disabled) => {
+    beforeSyncReply = () => {
+      if (disabled)
+        fs.writeFileSync(
+          path.join(path.dirname(dbPath), 'dashboard-uploads.off'),
+          'Reasonbook dashboard uploads off\n'
+        );
+      const db = new Database(path.join(graph.configDirectory, 'project-graph.sqlite'));
+      try {
+        db.prepare(
+          "UPDATE projects SET upload_lease_expires_at=? WHERE project_id='upload-test'"
+        ).run(Date.now() - 1);
+      } finally {
+        db.close();
+      }
+    };
+    const reply = await executeMissionProtocolTool(
+      'rbook_db',
+      { action: 'backfill', projectRoot: root },
+      await buildMissionProtocolContext()
+    );
+    expect(requests[requests.length - 1]!.body.includes('SQLite format 3')).toBe(true);
+    expect(reply.structuredContent).toMatchObject({
+      success: false,
+      error: { code: 'DASHBOARD_UPLOAD_UNRECORDED' },
+    });
+    for (const text of [
+      JSON.stringify(reply.structuredContent),
+      reply.content.map((c) => (c.type === 'text' ? c.text : '')).join(' '),
+    ]) {
+      expect(text).toMatch(/accepted.*upload.*could not.*(commit|record)/i);
+      if (disabled) expect(text).toMatch(/uploads are off/);
+    }
+    expect(graph.readUploadState('upload-test')?.lastSyncedAt).toBeNull();
   }
 );

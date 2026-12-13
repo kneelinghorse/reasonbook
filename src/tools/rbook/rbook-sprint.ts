@@ -410,8 +410,9 @@ export async function rbookSprint(
         projectRoot: params.projectRoot,
       } satisfies RbookSprintCompleteParams);
       if (result.success && result.data) {
-        result.data.dashboardUpload = await closeUploadReceipt(params.projectRoot);
-        triggerCheckpointBackfill({ projectRoot: params.projectRoot, force: true });
+        result.data.dashboardUpload = await closeUploadReceipt(params.projectRoot, (source) => {
+          triggerCheckpointBackfill({ projectRoot: source.projectRoot, source, force: true });
+        });
       }
       // Sprint 72 m02: a completed sprint flips status → 'Completed'; propagate it.
       return maybePropagateSprintStatus(result, params.sprintId ?? '', params.projectRoot);

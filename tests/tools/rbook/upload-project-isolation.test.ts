@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// ABOUTME: A single real MCP server must hold a deleted project without stopping another project.
-// ABOUTME: Manual upload, explicit close and later status all read the same durable per-project hold.
+// ABOUTME: One stdio server must honor deletion and folder opt-outs without stopping another project.
+// ABOUTME: Exercise real checks at the CLI, MCP, registry and loopback HTTP boundaries.
 
 import Database from 'better-sqlite3';
 import * as fs from 'fs';
@@ -8,6 +8,7 @@ import * as http from 'http';
 import * as os from 'os';
 import * as path from 'path';
 import { RawStdioServer } from '../../helpers/raw-stdio-server';
+import { replayUploadIsolation } from '../../helpers/upload-policy-replay';
 import { seedRbookDb } from '../../helpers/seedRbookDb';
 import {
   prepareUploadServerSources,
@@ -67,6 +68,8 @@ it('one shared MCP server stops only the deleted project across manual uploads a
     );
     child = new RawStdioServer(bootstrap, directory, {
       PATH: process.env.PATH ?? path.dirname(process.execPath),
+      HOME: directory,
+      RBOOK_PROJECT_ROOT: directory,
       RBOOK_CONFIG_DIR: path.join(directory, 'config'),
       RBOOK_DASHBOARD_URL: `http://127.0.0.1:${(dashboard.address() as { port: number }).port}`,
       RBOOK_DASHBOARD_API_KEY: 'owner-key',
@@ -116,3 +119,7 @@ it('one shared MCP server stops only the deleted project across manual uploads a
     fs.rmSync(compiled, { recursive: true, force: true });
   }
 }, 120000);
+
+it('the folder opt-out preserves messaging and overdue work while a second project still uploads', async () => {
+  await replayUploadIsolation();
+}, 180000);

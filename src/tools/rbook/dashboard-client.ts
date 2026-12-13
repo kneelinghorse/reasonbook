@@ -25,6 +25,11 @@ import { pipeline } from 'stream/promises';
 import { gzipSync } from 'zlib';
 import type { RbookToolError, RbookToolResult } from './types';
 import { dashboardHttpError } from './dashboard-http-error';
+import {
+  assertUploadSource,
+  UploadPolicyError,
+  type UploadSource,
+} from './dashboard-upload-policy';
 import { registrationError } from './registration-error';
 import { createError, createSuccess, RBOOK_ERROR_CODES, RbookErrors } from './errors';
 import { compareStoredTimes } from './stored-time';
@@ -1278,10 +1283,15 @@ export class DashboardClient {
     method: string,
     path: string,
     body?: unknown,
-    conflictError?: RbookToolError
+    conflictError?: RbookToolError,
+    renameSource?: UploadSource
   ): Promise<RbookToolResult<T>> {
     const tokenResult = await this.getAuthToken();
     if (!tokenResult.success) {
+      if (renameSource) {
+        assertUploadSource(renameSource);
+        return createError({ ...tokenResult.error!, phase: 'rename-auth' });
+      }
       return createError(tokenResult.error!);
     }
 
@@ -1301,13 +1311,15 @@ export class DashboardClient {
     const projectsListing = path === '/api/projects/me' || path === '/api/projects/mine';
 
     try {
-      let response = await fetch(url, {
+      const request: RequestInit = {
         method,
         headers,
         body: body ? JSON.stringify(body) : undefined,
         signal: controller.signal,
-        ...(projectsListing ? { redirect: 'manual' as const } : {}),
-      });
+        ...(projectsListing || renameSource ? { redirect: 'manual' } : {}),
+      };
+      if (renameSource) assertUploadSource(renameSource);
+      let response = await fetch(url, request);
 
       if (projectsListing) {
         // Keep the deadline alive through the body, including error bodies. Reusing a bounded
@@ -1357,6 +1369,7 @@ export class DashboardClient {
       return createSuccess(data);
     } catch (error: unknown) {
       clearTimeout(timeout);
+      if (error instanceof UploadPolicyError) throw error;
 
       if (controller.signal.aborted)
         return createError(
@@ -1658,12 +1671,20 @@ export class DashboardClient {
   async renameProject(
     projectId: string,
     name: string,
-    slug: string
+    slug: string,
+    source: UploadSource
   ): Promise<RbookToolResult<RenameProjectResult>> {
+    assertUploadSource(source);
     const result = await this.request<{
       success?: boolean;
       updated?: Partial<RenameProjectResult>;
-    }>('PATCH', `/api/projects/${encodeURIComponent(projectId)}`, { name, slug });
+    }>(
+      'PATCH',
+      `/api/projects/${encodeURIComponent(projectId)}`,
+      { name, slug },
+      undefined,
+      source
+    );
     if (!result.success) {
       const error = result.error!;
       const status =
@@ -2430,6 +2451,7 @@ export class DashboardClient {
   async syncSqliteFile(
     filePath: string,
     projectSlug: string,
+    source: UploadSource,
     expectedSlug?: string
   ): Promise<RbookToolResult<SyncSqliteFileResult>> {
     if (expectedSlug && canonicalizeSlug(projectSlug) !== canonicalizeSlug(expectedSlug)) {
@@ -2440,7 +2462,9 @@ export class DashboardClient {
       );
     }
 
+    assertUploadSource(source);
     const tokenResult = await this.getAuthToken();
+    assertUploadSource(source);
     if (!tokenResult.success) {
       return createError(tokenResult.error!);
     }
@@ -2468,8 +2492,10 @@ export class DashboardClient {
     const timeout = setTimeout(() => controller.abort(), uploadTimeoutMs);
 
     try {
+      assertUploadSource(source);
       const response = await fetch(url, {
         method: 'POST',
+        redirect: 'manual',
         headers: {
           Authorization: `Bearer ${token}`,
           Accept: 'application/json',
@@ -2498,6 +2524,7 @@ export class DashboardClient {
       return createSuccess(data);
     } catch (error: unknown) {
       clearTimeout(timeout);
+      if (error instanceof UploadPolicyError) throw error;
 
       if (error instanceof Error) {
         if (error.name === 'AbortError') {
@@ -2518,6 +2545,7 @@ export class DashboardClient {
   async registerProject(params: {
     projectName: string;
     sqlitePath: string;
+    source: UploadSource;
     localDbPath?: string;
     expectedSlug?: string;
   }): Promise<RbookToolResult<RegisterProjectResult>> {
@@ -2530,7 +2558,9 @@ export class DashboardClient {
       );
     }
 
+    assertUploadSource(params.source);
     const tokenResult = await this.getAuthToken();
+    assertUploadSource(params.source);
     if (!tokenResult.success) {
       return createError(tokenResult.error!);
     }
@@ -2562,8 +2592,10 @@ export class DashboardClient {
     const timeout = setTimeout(() => controller.abort(), uploadTimeoutMs);
 
     try {
+      assertUploadSource(params.source);
       const response = await fetch(url, {
         method: 'POST',
+        redirect: 'manual',
         headers: {
           Authorization: `Bearer ${token}`,
           Accept: 'application/json',
@@ -2601,6 +2633,7 @@ export class DashboardClient {
       return createSuccess(data);
     } catch (error: unknown) {
       clearTimeout(timeout);
+      if (error instanceof UploadPolicyError) throw error;
 
       if (error instanceof Error) {
         if (error.name === 'AbortError') {

@@ -9,6 +9,7 @@ import * as path from 'path';
 import { randomUUID } from 'crypto';
 import * as state from '../../src/intelligence/project-upload-state';
 import { readUploadNotice } from '../../src/tools/rbook/dashboard-upload-notice';
+import { seedRbookDb } from '../helpers/seedRbookDb';
 
 let db: Database.Database;
 let directory: string;
@@ -18,7 +19,7 @@ beforeEach(() => {
   now = Date.now();
   directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rbook-upload-mixed-'));
   root = path.join(directory, 'project');
-  fs.mkdirSync(root);
+  seedRbookDb(root, { projectId: 'one' });
   db = new Database(path.join(directory, 'project-graph.sqlite'));
   db.exec(
     'CREATE TABLE projects(project_id TEXT PRIMARY KEY, store_path TEXT, archived_at INTEGER, last_synced_at INTEGER)'
@@ -120,7 +121,7 @@ it.each([false, true])(
     });
     expect(
       readUploadNotice(root, { env: { ...process.env, RBOOK_CONFIG_DIR: directory } })?.state
-        .pauseReason
+        ?.pauseReason
     ).toBe('auth');
     const probe = state.claimUploadProbe(db, 'one', clock + 1)!;
     expect(probe).not.toBeNull();

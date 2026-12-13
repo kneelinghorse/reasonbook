@@ -493,13 +493,14 @@ export async function probeClientRoots(
  */
 async function resolveToolSenderContext(
   explicitRoot: string | undefined,
-  options: { requireSenderIdentity?: boolean } = {}
+  options: { requireSenderIdentity?: boolean; heal?: false } = {}
 ): Promise<SenderContext> {
   const mcpRoots = await getClientProjectRoots(explicitRoot);
   const resolved = await resolveSenderContext({
     explicitProjectRoot: explicitRoot,
     mcpRoots,
     requireSenderIdentity: options.requireSenderIdentity ?? false,
+    heal: options.heal,
   });
   setToolProjectResolution({ projectRoot: resolved.projectRoot, resolvedBy: resolved.source });
   noteTelemetryProject(resolved.projectRoot);
@@ -552,7 +553,7 @@ async function executeWithStoreUpkeep(
       // Every caller write owes an upload, including later writes after upkeep has run.
       // The scheduler persists only the registry mark here; it never waits for the upload.
       if (!settingIsOff(RBOOK_CHECKPOINT_SYNC_ENV)) {
-        await markDashboardUploadOwed(root);
+        await markDashboardUploadOwed(root, dbPath);
       }
     }
   }
@@ -1074,7 +1075,11 @@ export async function executeMissionProtocolTool(
     // Consolidated DB admin tool (Sprint 24)
     case 'rbook_db': {
       const params = args as RbookDbParams;
-      const ctx = await resolveToolSenderContext(params.projectRoot);
+      // Backfill owns its repair sequence after the live project has allowed an upload.
+      const ctx = await resolveToolSenderContext(
+        params.projectRoot,
+        params.action === 'backfill' ? { heal: false } : {}
+      );
       const projectRoot = ctx.projectRoot;
       let result = await rbookDb({ ...params, projectRoot });
       result = boundErrorFields(result);

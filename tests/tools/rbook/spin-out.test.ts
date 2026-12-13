@@ -339,3 +339,12 @@ it('does not borrow a foreign mission_id collision for implicit selection but pe
     { status: 'active' },
   ]);
 });
+
+it('a spin-out cannot promise either store will upload on a write', async () => {
+  writeFileSync(
+    path.join(source, 'rbook/db/dashboard-uploads.off'),
+    'Reasonbook dashboard uploads off\n'
+  );
+  const result = await run(false);
+  expect(result.data?.followUp[0]).toMatch(/eligible.*schedule.*each project/i);
+});

@@ -272,7 +272,7 @@ export const WIRE_TEXT: Readonly<Record<string, WireText>> = {
   },
   rbook_db: {
     description:
-      'Maintain the local store and its dashboard mirror; health and conflicts only read. Database admin. snapshot creates unless listOnly=true; retention deletes oldest files. restore backs up then replaces the local store; shared stores refuse. purge deletes only the dashboard mirror. prune_snapshots previews unless confirmed; empties content, keeps rows, references and milestones. conflicts lists divergent shared fields; settle keeps one value. pull/clone retired: use reasonbook sync. backfill uploads owner stores; force is ignored; dryRun=true refuses retired replay.' +
+      'Maintain the local store and its dashboard mirror; health and conflicts only read. Database admin. snapshot creates unless listOnly=true; retention deletes oldest files. restore backs up then replaces the local store; shared stores refuse. purge deletes only the dashboard mirror. prune_snapshots previews unless confirmed; empties content, keeps rows, references and milestones. conflicts lists divergent shared fields; settle keeps one value. pull/clone retired: use reasonbook sync. backfill uploads eligible owner stores; force is ignored; dryRun=true refuses retired replay.' +
       USAGE_LINE,
     parameters: {
       action: null,
